@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: fmt, clippy, test, corpus gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test workspace (includes the 43-fixture regression gate)
+        run: cargo test --workspace
+
+      # Smoke-test the CI gate directly against the curated corpus and the
+      # batch report against it. Kept to the small corpus so the job stays fast.
+      - name: CLI report over test-shaders
+        run: cargo run -q -p webgpu-milk-cli -- report shaders/test-shaders

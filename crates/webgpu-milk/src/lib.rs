@@ -1,3 +1,7 @@
-//! Placeholder crate: top-level pipeline library.
+//! Top-level library tying the `.milk` -> WGSL pipeline together.
 
-pub fn placeholder() {}
+pub mod pipeline;
+
+pub use milk_ir::{from_preset, MainWave, PresetIR, Shaders, Shape, ShapeCode, Wave, WaveCode};
+pub use milk_parser::Preset;
+pub use pipeline::{parse_preset, transpile, BlockOutcome, Report};
