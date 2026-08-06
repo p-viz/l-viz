@@ -1,3 +1,30 @@
-//! Placeholder crate: NS-EEL2 expression parser/evaluator.
+//! # NS-EEL2 Engine
+//!
+//! A lexer, recursive-descent parser, AST, and reference interpreter for the
+//! NS-EEL2 expression language used by MilkDrop preset equations.
+//!
+//! This crate is deliberately **independent of WGSL/codegen concerns**: it
+//! answers "what does this preset's equation mean" and can be tested on its own.
+//! The `nseel2-to-wgsl` crate later consumes [`Program`] to emit shader code.
+//!
+//! ## Example
+//! ```no_run
+//! use nseel2::{parse, Interpreter, Scope};
+//!
+//! let program = parse("zoom = zoom + 0.1 * sin(time);").unwrap();
+//! let mut scope = Scope::new();
+//! scope.bind("zoom", 1.0);
+//! scope.bind("time", 0.5);
+//! Interpreter::new().eval_program(&program, &mut scope).unwrap();
+//! # let _ = Interpreter::new();
+//! ```
 
-pub fn placeholder() {}
+mod ast;
+mod interp;
+mod parser;
+mod token;
+
+pub use ast::{BinOp, Expr, Program, Stmt, UnOp};
+pub use interp::{EvalError, Interpreter, Scope};
+pub use parser::{parse, ParseError};
+pub use token::{tokenize, LexError, Lexer, Tok};

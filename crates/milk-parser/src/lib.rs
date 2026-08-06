@@ -17,6 +17,10 @@
 //! verbatim (including stray trailing `;`), since value normalization belongs to
 //! the NS-EEL2 / codegen stages.
 
+mod blocks;
+
+pub use blocks::{join_sources, BlockKind, CodeBlock};
+
 /// A single nonblank, non-comment line of a preset.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Param {

@@ -1,0 +1,53 @@
+//! Abstract syntax tree for NS-EEL2 expressions and programs.
+
+/// A program is an ordered sequence of statements.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Program(pub Vec<Stmt>);
+
+/// A statement is currently just an expression (assignments are expressions).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stmt(pub Expr);
+
+/// Unary operators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnOp {
+    Neg,
+    Not,
+}
+
+/// Binary operators, ordered by increasing binding power in the parser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    BoolOr,
+    BoolAnd,
+    BitOr,
+    BitAnd,
+    Eq,
+    Ne,
+    Lt,
+    LtEq,
+    Gt,
+    GtEq,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+}
+
+/// Expressions.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Expr {
+    /// Numeric literal.
+    Num(f64),
+    /// Variable reference.
+    Var(String),
+    /// Unary application.
+    Unary(UnOp, Box<Expr>),
+    /// Binary application.
+    Binary(BinOp, Box<Expr>, Box<Expr>),
+    /// `name = value`.
+    Assign(String, Box<Expr>),
+    /// Function call.
+    Call(String, Vec<Expr>),
+}

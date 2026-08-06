@@ -382,6 +382,8 @@ dependencies = [
 name = "nseel2"
 version = "0.1.0"
 dependencies = [
+ "insta",
+ "milk-parser",
  "thiserror",
 ]
 

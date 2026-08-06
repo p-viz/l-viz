@@ -8,3 +8,7 @@ description = "NS-EEL2 lexer/parser/AST and reference interpreter for MilkDrop e
 
 [dependencies]
 thiserror.workspace = true
+
+[dev-dependencies]
+milk-parser.workspace = true
+insta.workspace = true

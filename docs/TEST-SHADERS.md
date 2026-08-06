@@ -9,17 +9,17 @@
 ### Category 2: Per-Frame Equations
 | File | What It Tests | Status |
 |------|---------------|--------|
-| `100-square.milk` | Preset params only with `per_frame_1000/1001` comment markers 
-| `101-per_frame.milk` | Single `per_frame` equation (`ib_r` oscillating with `sin(time)`) 
-| `102-per_frame3.milk` | Multiple `per_frame` equations (RGB oscillating at different rates) 
-| `103-multiple-eqn.milk` | Multiple equations on a single line (semicolon-separated) 
-| `104-continued-eqn.milk` | Equation spanning two lines 
-| `105-per_frame_init.milk` | `per_frame_init` code (`SPEED` custom variable initialization) 
+| `100-square.milk` | Preset params only with `per_frame_1000/1001` comment markers | NS-EEL2 parse+eval PASS
+| `101-per_frame.milk` | Single `per_frame` equation (`ib_r` oscillating with `sin(time)`) | NS+eval PASS
+| `102-per_frame3.milk` | Multiple `per_frame` equations (RGB oscillating at different rates) | NS+eval PASS
+| `103-multiple-eqn.milk` | Multiple equations on a single line (semicolon-separated) | NS+eval PASS
+| `104-continued-eqn.milk` | Equation spanning two lines | NS+eval PASS
+| `105-per_frame_init.milk` | `per_frame_init` code (`SPEED` custom variable initialization) | NS+eval PASS
 
 ### Category 3: Per-Vertex Equations
 | File | What It Tests | Status |
 |------|---------------|--------|
-| `110-per_pixel.milk` | `per_pixel` equation (`zoom` varies with `rad` for perspective effect) 
+| `110-per_pixel.milk` | `per_pixel` equation (`zoom` varies with `rad` for perspective effect) | NS+eval PASS
 
 ### Category 4: Wave Definitions (per-point)
 | File | What It Tests | Status |
