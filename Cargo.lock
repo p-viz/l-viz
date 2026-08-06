@@ -391,6 +391,10 @@ dependencies = [
 name = "nseel2-to-wgsl"
 version = "0.1.0"
 dependencies = [
+ "insta",
+ "milk-parser",
+ "naga",
+ "nseel2",
  "thiserror",
 ]
 

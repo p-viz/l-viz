@@ -1,0 +1,35 @@
+---
+source: crates/nseel2-to-wgsl/tests/fixture_wgsl.rs
+expression: "emit(\"110-per_pixel.milk\")"
+---
+struct Vars {
+    ib_b: f32,
+    ib_g: f32,
+    ib_r: f32,
+    rad: f32,
+    time: f32,
+    zoom: f32,
+}
+
+@group(0) @binding(0)
+var<storage, read_write> vars: Vars;
+
+fn pass_0_init() {
+}
+
+fn pass_1_frame() {
+    vars.ib_r = (0.7 + (0.4 * sin((3.0 * vars.time))));
+    vars.ib_g = (0.7 + (0.4 * sin((4.0 * vars.time))));
+    vars.ib_b = (0.7 + (0.4 * sin((5.0 * vars.time))));
+}
+
+fn pass_2_pixel() {
+    vars.zoom = (0.9615 - (vars.rad * 0.1));
+}
+
+@compute @workgroup_size(1)
+fn compute_main() {
+    pass_0_init();
+    pass_1_frame();
+    pass_2_pixel();
+}

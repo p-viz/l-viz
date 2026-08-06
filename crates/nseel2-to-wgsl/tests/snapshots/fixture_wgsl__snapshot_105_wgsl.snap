@@ -1,0 +1,30 @@
+---
+source: crates/nseel2-to-wgsl/tests/fixture_wgsl.rs
+expression: "emit(\"105-per_frame_init.milk\")"
+---
+struct Vars {
+    SPEED: f32,
+    ib_r: f32,
+    time: f32,
+}
+
+@group(0) @binding(0)
+var<storage, read_write> vars: Vars;
+
+fn pass_0_init() {
+    vars.SPEED = 10.0;
+}
+
+fn pass_1_frame() {
+    vars.ib_r = (0.7 + (0.4 * sin((vars.time * vars.SPEED))));
+}
+
+fn pass_2_pixel() {
+}
+
+@compute @workgroup_size(1)
+fn compute_main() {
+    pass_0_init();
+    pass_1_frame();
+    pass_2_pixel();
+}
