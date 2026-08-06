@@ -82,15 +82,16 @@ impl Parser {
 
     fn program(&mut self) -> Result<Program, ParseError> {
         let mut stmts = Vec::new();
-        // Skip stray semicolons (empty statements).
-        while self.eat(&Tok::Semi) {}
-        while self.peek().is_some() {
-            let expr = self.assign()?;
-            if !self.eat(&Tok::Semi) {
-                return Err(self.error("expected `;` after expression"));
+        loop {
+            // Skip empty statements (`;;`).
+            while self.eat(&Tok::Semi) {}
+            if self.peek().is_none() {
+                break;
             }
+            let expr = self.assign()?;
             stmts.push(Stmt(expr));
-            // Allow any number of empty statements between real ones.
+            // A trailing `;` is idiomatic but not required: NS-EEL2 also
+            // separates statements by newlines. Swallow any number of `;`.
             while self.eat(&Tok::Semi) {}
         }
         Ok(Program(stmts))
@@ -315,6 +316,13 @@ mod tests {
     fn parses_multiple_statements() {
         let p = parse_ok("a=1; b=2; c=3;");
         assert_eq!(p.0.len(), 3);
+    }
+
+    #[test]
+    fn parses_newline_separated_statements_without_semicolon() {
+        // A statement need not end in `;` when followed by another on a new line.
+        let p = parse_ok("x=x+value1/2\ny=y+value2/2;");
+        assert_eq!(p.0.len(), 2);
     }
 
     #[test]

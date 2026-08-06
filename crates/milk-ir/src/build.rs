@@ -1,0 +1,147 @@
+//! Builder: `milk_parser::Preset` -> `PresetIR`.
+
+use std::collections::BTreeSet;
+
+use milk_parser::{join_sources, BlockKind, Preset};
+
+use crate::model::{MainWave, PresetIR, Wave, WaveCode};
+
+fn join_code(p: &Preset, kind: BlockKind, index: usize) -> String {
+    join_sources(&p.code_group(kind, index))
+}
+
+/// Case-insensitive numeric lookup of a top-level parameter.
+fn fnum(p: &Preset, key: &str) -> Option<f32> {
+    p.get(key).and_then(|v| v.trim().parse::<f32>().ok())
+}
+
+/// Case-insensitive numeric lookup of a `wavecode_N_<suffix>` parameter.
+fn wavecode_fnum(p: &Preset, idx: u32, suffix: &str) -> Option<f32> {
+    let needle = format!("wavecode_{idx}_{suffix}").to_ascii_lowercase();
+    p.params
+        .iter()
+        .find(|q| q.key.to_ascii_lowercase() == needle)
+        .and_then(|q| q.value.trim().parse::<f32>().ok())
+}
+
+fn wavecode_bool(p: &Preset, idx: u32, suffix: &str) -> Option<bool> {
+    wavecode_fnum(p, idx, suffix).map(|x| x != 0.0)
+}
+
+fn boolv(v: Option<f32>) -> bool {
+    v.map(|x| x != 0.0).unwrap_or(false)
+}
+
+fn color(p: &Preset, prefix: &str) -> [f32; 4] {
+    [
+        fnum(p, &format!("{prefix}_r")).unwrap_or(0.0),
+        fnum(p, &format!("{prefix}_g")).unwrap_or(0.0),
+        fnum(p, &format!("{prefix}_b")).unwrap_or(0.0),
+        fnum(p, &format!("{prefix}_a")).unwrap_or(1.0),
+    ]
+}
+
+fn position(p: &Preset, prefix: &str) -> [f32; 2] {
+    [
+        fnum(p, &format!("{prefix}_x")).unwrap_or(0.5),
+        fnum(p, &format!("{prefix}_y")).unwrap_or(0.5),
+    ]
+}
+
+fn main_wave(p: &Preset) -> MainWave {
+    MainWave {
+        mode: fnum(p, "nWaveMode").unwrap_or(0.0),
+        scale: fnum(p, "fWaveScale").unwrap_or(1.0),
+        alpha: fnum(p, "fWaveAlpha").unwrap_or(1.0),
+        smoothing: fnum(p, "fWaveSmoothing").unwrap_or(0.5),
+        param: fnum(p, "fWaveParam").unwrap_or(0.0),
+        color: color(p, "wave"),
+        position: position(p, "wave"),
+        thick: boolv(fnum(p, "bWaveThick")),
+        additive: boolv(fnum(p, "bAdditiveWaves")),
+        dots: boolv(fnum(p, "bWaveDots")),
+    }
+}
+
+/// All custom-wave indices referenced in the preset (params or code).
+fn wave_indices(p: &Preset) -> BTreeSet<u32> {
+    let mut set = BTreeSet::new();
+    for block in p.code_blocks() {
+        if matches!(
+            block.kind,
+            BlockKind::WavePerFrame | BlockKind::WavePerPoint | BlockKind::WaveInit
+        ) {
+            set.insert(block.index as u32);
+        }
+    }
+    for param in &p.params {
+        let key = param.key.to_ascii_lowercase();
+        if let Some(rest) = key.strip_prefix("wavecode_") {
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(i) = digits.parse::<u32>() {
+                set.insert(i);
+            }
+        }
+    }
+    set
+}
+
+fn wave(p: &Preset, idx: u32) -> Wave {
+    let code = WaveCode {
+        init: join_code(p, BlockKind::WaveInit, idx as usize),
+        frame: join_code(p, BlockKind::WavePerFrame, idx as usize),
+        point: join_code(p, BlockKind::WavePerPoint, idx as usize),
+    };
+    let has_code = !code.point.is_empty() || !code.frame.is_empty() || !code.init.is_empty();
+    let enabled_key = wavecode_bool(p, idx, "enabled");
+    let enabled = match enabled_key {
+        Some(v) => v,
+        None => has_code,
+    };
+    let wave_color = [
+        wavecode_fnum(p, idx, "r").unwrap_or(0.0),
+        wavecode_fnum(p, idx, "g").unwrap_or(0.0),
+        wavecode_fnum(p, idx, "b").unwrap_or(0.0),
+        wavecode_fnum(p, idx, "a").unwrap_or(1.0),
+    ];
+    Wave {
+        index: idx,
+        enabled,
+        mode: wavecode_fnum(p, idx, "wavemode").unwrap_or(0.0),
+        spectrum: boolv(wavecode_fnum(p, idx, "bSpectrum")),
+        samples: wavecode_fnum(p, idx, "samples").unwrap_or(512.0),
+        sep: wavecode_fnum(p, idx, "sep").unwrap_or(0.0),
+        use_dots: boolv(wavecode_fnum(p, idx, "bUseDots")),
+        draw_thick: boolv(wavecode_fnum(p, idx, "bDrawThick")),
+        additive: boolv(wavecode_fnum(p, idx, "bAdditive")),
+        scaling: wavecode_fnum(p, idx, "scaling").unwrap_or(1.0),
+        smoothing: wavecode_fnum(p, idx, "smoothing").unwrap_or(0.5),
+        color: wave_color,
+        position: [
+            wavecode_fnum(p, idx, "x").unwrap_or(0.5),
+            wavecode_fnum(p, idx, "y").unwrap_or(0.5),
+        ],
+        code,
+    }
+}
+
+/// Convert a parsed `.milk` preset into the typed render contract.
+pub fn from_preset(p: &Preset) -> PresetIR {
+    let waves = wave_indices(p)
+        .into_iter()
+        .map(|idx| wave(p, idx))
+        .filter(|w| w.enabled)
+        .collect();
+
+    PresetIR {
+        params: p
+            .params()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        per_frame: join_code(p, BlockKind::PerFrame, 0),
+        per_frame_init: join_code(p, BlockKind::PerFrameInit, 0),
+        per_pixel: join_code(p, BlockKind::PerPixel, 0),
+        main_wave: main_wave(p),
+        waves,
+    }
+}

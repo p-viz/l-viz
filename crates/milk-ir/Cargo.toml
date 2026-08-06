@@ -7,5 +7,13 @@ license.workspace = true
 description = "Unified preset IR plus the serializable render contract for host renderers."
 
 [dependencies]
+milk-parser.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+nseel2.workspace = true
+nseel2-to-wgsl.workspace = true
+naga.workspace = true
+insta.workspace = true

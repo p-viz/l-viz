@@ -24,15 +24,15 @@
 ### Category 4: Wave Definitions (per-point)
 | File | What It Tests | Status |
 |------|---------------|--------|
-| `200-wave.milk` through `215-wave.milk` (16 files) | Various wave modes (0-15), different wave parameters 
-| `240-wave-smooth-00.milk` through `245-wave-smooth-100.milk` (6 files) | Smoothing parameter variations (0, 1, 80, 90, 99, 100) 
+| `200-wave.milk` through `215-wave.milk` (16 files) | Various wave modes (0-15), different wave parameters | `WAVE IR PASS` (modes) |
+| `240-wave-smooth-00.milk` through `245-wave-smooth-100.milk` (6 files) | Smoothing parameter variations (0, 1, 80, 90, 99, 100) | `WAVE IR PASS` (smoothing) |
 
 ### Category 5: Wavecode Blocks
 | File | What It Tests | Status |
 |------|---------------|--------|
-| `250-wavecode.milk` | Standard `wavecode_0_enabled` block with `per_point` equations
-| `251-wavecode-spectrum.milk` | Wavecode with spectrum mode (`value1`/`value2` audio samples) 
-| `252-wavecode-spectrum2.milk` | Multi-wave spectrum with RGB channels at different positions 
+| `250-wavecode.milk` | Standard `wavecode_0_enabled` block with `per_point` equations | `WGSL emit + naga PASS` |
+| `251-wavecode-spectrum.milk` | Wavecode with spectrum mode (`value1`/`value2` audio samples) | `WGSL emit + naga PASS` |
+| `252-wavecode-spectrum2.milk` | Multi-wave spectrum with RGB channels at different positions | `WGSL emit + naga PASS` | 
 
 ### Category 6: Composite Shaders (pixel shader bodies)
 | File | What It Tests | Status |

@@ -1,0 +1,297 @@
+---
+source: crates/milk-ir/tests/waves.rs
+expression: json
+---
+{
+  "params": [
+    [
+      "per_frame_1000",
+      "// spectrum vs pcm"
+    ],
+    [
+      "fDecay",
+      "0"
+    ],
+    [
+      "warp",
+      "0.000000"
+    ],
+    [
+      "wave_a",
+      "0"
+    ],
+    [
+      "wavecode_0_enabled",
+      "1"
+    ],
+    [
+      "wavecode_0_bspectrum",
+      "0"
+    ],
+    [
+      "wavecode_0_scaling",
+      "0.1"
+    ],
+    [
+      "wavecode_0_r",
+      "0.000000"
+    ],
+    [
+      "wavecode_0_g",
+      "1.000000"
+    ],
+    [
+      "wavecode_0_b",
+      "1.000000"
+    ],
+    [
+      "wavecode_0_a",
+      "1.000000"
+    ],
+    [
+      "wavecode_0_x",
+      "0.5"
+    ],
+    [
+      "wavecode_0_y",
+      "0.75"
+    ],
+    [
+      "wave_0_per_point1",
+      "x=sample;"
+    ],
+    [
+      "wave_0_per_point2",
+      "y=y+value1;"
+    ],
+    [
+      "wavecode_1_enabled",
+      "1"
+    ],
+    [
+      "wavecode_1_samples",
+      "512"
+    ],
+    [
+      "wavecode_1_sep",
+      "256"
+    ],
+    [
+      "wavecode_1_bSpectrum",
+      "1"
+    ],
+    [
+      "wavecode_1_bUseDots",
+      "0"
+    ],
+    [
+      "wavecode_1_bDrawThick",
+      "1"
+    ],
+    [
+      "wavecode_1_bAdditive",
+      "1"
+    ],
+    [
+      "wavecode_1_scaling",
+      "1.00000"
+    ],
+    [
+      "wavecode_1_smoothing",
+      "0.80000"
+    ],
+    [
+      "wavecode_1_r",
+      "1.000"
+    ],
+    [
+      "wavecode_1_g",
+      "1.000"
+    ],
+    [
+      "wavecode_1_b",
+      "1.000"
+    ],
+    [
+      "wavecode_1_a",
+      "1.000"
+    ],
+    [
+      "wave_1_per_point1",
+      "sw = (1-sw)*below(sample,1);"
+    ],
+    [
+      "wave_1_per_point2",
+      ""
+    ],
+    [
+      "wave_1_per_point3",
+      "osa = sample*above(sample,0);"
+    ],
+    [
+      "wave_1_per_point4",
+      ""
+    ],
+    [
+      "wave_1_per_point5",
+      "//mod = pow((value1-value2)*2,2)*sign(value1-value2)*.5;"
+    ],
+    [
+      "wave_1_per_point6",
+      ""
+    ],
+    [
+      "wave_1_per_point7",
+      "mod = value2-value1;"
+    ],
+    [
+      "wave_1_per_point8",
+      "mod = mod*sw;"
+    ],
+    [
+      "wave_1_per_point9",
+      ""
+    ],
+    [
+      "wave_1_per_point10",
+      "y = if(sw,osa,sample);"
+    ],
+    [
+      "wave_1_per_point11",
+      "y = (1-sample*1.6)*.4+.42;"
+    ],
+    [
+      "wave_1_per_point12",
+      "x = 0 + mod*.5+.5;"
+    ],
+    [
+      "wave_1_per_point13",
+      ""
+    ],
+    [
+      "wave_1_per_point14",
+      "//osa = sample;"
+    ],
+    [
+      "wave_1_per_point15",
+      ""
+    ],
+    [
+      "wave_1_per_point16",
+      "mo = 3.7 + mod*6 + q1;"
+    ],
+    [
+      "wave_1_per_point17",
+      ""
+    ],
+    [
+      "wave_1_per_point18",
+      "r = .5 + sin(mo)*.5;"
+    ],
+    [
+      "wave_1_per_point19",
+      "g = .5 + sin(mo + 1.0472)*.5;"
+    ],
+    [
+      "wave_1_per_point20",
+      "b = .5 + sin(mo + 2.0944)*.5;"
+    ],
+    [
+      "wave_1_per_point21",
+      ""
+    ],
+    [
+      "wave_1_per_point22",
+      "a = 1 - abs(mod)*12;"
+    ],
+    [
+      "wave_1_per_point23",
+      "a = 1-sw;"
+    ],
+    [
+      "wave_1_per_point24",
+      "a = max(0,min(a,1));"
+    ]
+  ],
+  "per_frame": "// spectrum vs pcm",
+  "per_frame_init": "",
+  "per_pixel": "",
+  "main_wave": {
+    "mode": 0.0,
+    "scale": 1.0,
+    "alpha": 1.0,
+    "smoothing": 0.5,
+    "param": 0.0,
+    "color": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "position": [
+      0.5,
+      0.5
+    ],
+    "thick": false,
+    "additive": false,
+    "dots": false
+  },
+  "waves": [
+    {
+      "index": 0,
+      "enabled": true,
+      "mode": 0.0,
+      "spectrum": false,
+      "samples": 512.0,
+      "sep": 0.0,
+      "use_dots": false,
+      "draw_thick": false,
+      "additive": false,
+      "scaling": 0.1,
+      "smoothing": 0.5,
+      "color": [
+        0.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "position": [
+        0.5,
+        0.75
+      ],
+      "code": {
+        "init": "",
+        "frame": "",
+        "point": "x=sample;\ny=y+value1;"
+      }
+    },
+    {
+      "index": 1,
+      "enabled": true,
+      "mode": 0.0,
+      "spectrum": true,
+      "samples": 512.0,
+      "sep": 256.0,
+      "use_dots": false,
+      "draw_thick": true,
+      "additive": true,
+      "scaling": 1.0,
+      "smoothing": 0.8,
+      "color": [
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "position": [
+        0.5,
+        0.5
+      ],
+      "code": {
+        "init": "",
+        "frame": "",
+        "point": "sw = (1-sw)*below(sample,1);\n\nosa = sample*above(sample,0);\n\n//mod = pow((value1-value2)*2,2)*sign(value1-value2)*.5;\n\nmod = value2-value1;\nmod = mod*sw;\n\ny = if(sw,osa,sample);\ny = (1-sample*1.6)*.4+.42;\nx = 0 + mod*.5+.5;\n\n//osa = sample;\n\nmo = 3.7 + mod*6 + q1;\n\nr = .5 + sin(mo)*.5;\ng = .5 + sin(mo + 1.0472)*.5;\nb = .5 + sin(mo + 2.0944)*.5;\n\na = 1 - abs(mod)*12;\na = 1-sw;\na = max(0,min(a,1));"
+      }
+    }
+  ]
+}

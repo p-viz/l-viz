@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use crate::codegen::{referenced_variables, render_statements, GenError, Pass};
+use crate::codegen::{referenced_variables, render_statements, sanitize, GenError, Pass};
 
 /// Render a complete WGSL module for the given passes.
 pub fn render_module(passes: &[Pass]) -> Result<String, GenError> {
@@ -33,24 +33,12 @@ pub fn render_module(passes: &[Pass]) -> Result<String, GenError> {
 fn render_buffer(vars: &BTreeSet<String>) -> String {
     let mut out = String::from("struct Vars {\n");
     for name in vars {
-        let _ = writeln!(out, "    {name}: f32,");
+        let _ = writeln!(out, "    {}: f32,", sanitize(name));
     }
     out.push_str("}\n\n");
     out.push_str("@group(0) @binding(0)\n");
     out.push_str("var<storage, read_write> vars: Vars;\n");
     out
-}
-
-fn sanitize(name: &str) -> String {
-    name.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
 }
 
 fn render_pass(index: usize, pass: &Pass) -> Result<String, GenError> {

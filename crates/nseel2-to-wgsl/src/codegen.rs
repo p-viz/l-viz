@@ -59,10 +59,106 @@ pub fn fmt_f32(x: f64) -> String {
     }
 }
 
+/// WGSL reserved words (keywords, types and future-reserved tokens). Any preset
+/// variable colliding with one of these is deterministically suffixed with `_`.
+/// Renaming is safe because it is applied consistently to both the storage-field
+/// declaration and every reference.
+const WGSL_RESERVED: &[&str] = &[
+    "array",
+    "as",
+    "binding",
+    "block",
+    "bool",
+    "break",
+    "case",
+    "cast",
+    "const",
+    "continue",
+    "default",
+    "demote",
+    "discard",
+    "do",
+    "else",
+    "enable",
+    "false",
+    "f32",
+    "fallthrough",
+    "fn",
+    "for",
+    "function",
+    "i32",
+    "if",
+    "invariant",
+    "let",
+    "loop",
+    "mat2",
+    "mat2x2",
+    "mat2x3",
+    "mat2x4",
+    "mat3",
+    "mat3x2",
+    "mat3x3",
+    "mat3x4",
+    "mat4",
+    "mat4x2",
+    "mat4x3",
+    "mat4x4",
+    "mod",
+    "not",
+    "offset",
+    "override",
+    "pipe",
+    "private",
+    "ptr",
+    "return",
+    "select",
+    "storage",
+    "struct",
+    "switch",
+    "texture",
+    "true",
+    "type",
+    "u32",
+    "uniform",
+    "unless",
+    "var",
+    "vec2",
+    "vec2f",
+    "vec3",
+    "vec3f",
+    "vec4",
+    "vec4f",
+    "vertex",
+    "while",
+    "workgroup",
+    "false",
+];
+
+/// Rename a variable, if needed, so its WGSL identifier is valid (alphanumeric
+/// plus `_`) and not a reserved word. Deterministic and applied consistently to
+/// field declarations and references.
+pub fn sanitize(name: &str) -> String {
+    let base: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if WGSL_RESERVED.contains(&base.as_str()) {
+        format!("{base}_")
+    } else {
+        base
+    }
+}
+
 /// Format a variable reference for WGSL. All values live in the module-level
 /// `vars` storage buffer (see [`crate::module::render_module`]).
 pub fn var_ref(name: &str) -> String {
-    format!("vars.{name}")
+    format!("{}.{}", "vars", sanitize(name))
 }
 
 /// Format an NS-EEL2 expression as a WGSL expression of type `f32`.
