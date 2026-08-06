@@ -67,6 +67,48 @@ pub struct MainWave {
     pub dots: bool,
 }
 
+/// Per-frame / per-point NS-EEL2 code for a custom shape.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct ShapeCode {
+    /// Runs once when the shape is created.
+    pub init: String,
+    /// Runs once per frame (per instance).
+    pub frame: String,
+    /// Runs once per polygon vertex (rarely used by presets).
+    pub point: String,
+}
+
+/// A single custom shape (`shapecode_N_*` params + `shape_N_*` code).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct Shape {
+    /// Shape index (`N` in `shapecode_N_*` / `shape_N_*`).
+    pub index: u32,
+    pub enabled: bool,
+    /// Polygon side count (`nSides` / `sides`).
+    pub sides: f32,
+    pub additive: bool,
+    pub thick: bool,
+    pub textured: bool,
+    /// Instance count (`num_inst`).
+    pub num_inst: f32,
+    /// `(x, y)` screen position.
+    pub position: [f32; 2],
+    /// Radius.
+    pub rad: f32,
+    /// Rotation angle.
+    pub ang: f32,
+    /// Texture rotation / zoom when `textured`.
+    pub tex_ang: f32,
+    pub tex_zoom: f32,
+    /// Center `(r, g, b, a)`.
+    pub color: [f32; 4],
+    /// Edge `(r2, g2, b2, a2)`.
+    pub color2: [f32; 4],
+    /// Border `(border_r, g, b, a)`.
+    pub border: [f32; 4],
+    pub code: ShapeCode,
+}
+
 /// The two classic MilkDrop pixel shaders, as raw source.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct Shaders {
@@ -89,5 +131,6 @@ pub struct PresetIR {
     pub per_pixel: String,
     pub main_wave: MainWave,
     pub waves: Vec<Wave>,
+    pub shapes: Vec<Shape>,
     pub shaders: Shaders,
 }

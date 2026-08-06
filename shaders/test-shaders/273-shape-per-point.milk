@@ -1,0 +1,7 @@
+[preset00]
+shapecode_0_enabled=1
+shapecode_0_sides=5
+
+shape_0_per_point1=x=x+0.05*sin(ang*7)
+shape_0_per_point2=y=y+0.05*cos(ang*7);
+shape_0_per_point3=r=r+0.01*sample;

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use milk_parser::{join_sources, BlockKind, Preset};
 
-use crate::model::{MainWave, PresetIR, Shaders, Wave, WaveCode};
+use crate::model::{MainWave, PresetIR, Shaders, Shape, ShapeCode, Wave, WaveCode};
 
 fn join_code(p: &Preset, kind: BlockKind, index: usize) -> String {
     join_sources(&p.code_group(kind, index))
@@ -26,6 +26,19 @@ fn wavecode_fnum(p: &Preset, idx: u32, suffix: &str) -> Option<f32> {
 
 fn wavecode_bool(p: &Preset, idx: u32, suffix: &str) -> Option<bool> {
     wavecode_fnum(p, idx, suffix).map(|x| x != 0.0)
+}
+
+/// Case-insensitive numeric lookup of a `shapecode_N_<suffix>` parameter.
+fn shapecode_fnum(p: &Preset, idx: u32, suffix: &str) -> Option<f32> {
+    let needle = format!("shapecode_{idx}_{suffix}").to_ascii_lowercase();
+    p.params
+        .iter()
+        .find(|q| q.key.to_ascii_lowercase() == needle)
+        .and_then(|q| q.value.trim().parse::<f32>().ok())
+}
+
+fn shapecode_bool(p: &Preset, idx: u32, suffix: &str) -> Option<bool> {
+    shapecode_fnum(p, idx, suffix).map(|x| x != 0.0)
 }
 
 fn boolv(v: Option<f32>) -> bool {
@@ -125,12 +138,92 @@ fn wave(p: &Preset, idx: u32) -> Wave {
     }
 }
 
+fn shape(p: &Preset, idx: u32) -> Shape {
+    let code = ShapeCode {
+        init: join_code(p, BlockKind::ShapeInit, idx as usize),
+        frame: join_code(p, BlockKind::ShapePerFrame, idx as usize),
+        point: join_code(p, BlockKind::ShapePerPoint, idx as usize),
+    };
+    let has_code = !code.frame.is_empty() || !code.init.is_empty() || !code.point.is_empty();
+    let enabled = match shapecode_bool(p, idx, "enabled") {
+        Some(v) => v,
+        None => has_code,
+    };
+    let center = [
+        shapecode_fnum(p, idx, "r").unwrap_or(1.0),
+        shapecode_fnum(p, idx, "g").unwrap_or(0.0),
+        shapecode_fnum(p, idx, "b").unwrap_or(0.0),
+        shapecode_fnum(p, idx, "a").unwrap_or(1.0),
+    ];
+    let edge = [
+        shapecode_fnum(p, idx, "r2").unwrap_or(0.0),
+        shapecode_fnum(p, idx, "g2").unwrap_or(0.0),
+        shapecode_fnum(p, idx, "b2").unwrap_or(0.0),
+        shapecode_fnum(p, idx, "a2").unwrap_or(0.0),
+    ];
+    let border = [
+        shapecode_fnum(p, idx, "border_r").unwrap_or(1.0),
+        shapecode_fnum(p, idx, "border_g").unwrap_or(1.0),
+        shapecode_fnum(p, idx, "border_b").unwrap_or(1.0),
+        shapecode_fnum(p, idx, "border_a").unwrap_or(0.1),
+    ];
+    Shape {
+        index: idx,
+        enabled,
+        sides: shapecode_fnum(p, idx, "sides").unwrap_or(4.0),
+        additive: boolv(shapecode_fnum(p, idx, "additive")),
+        thick: boolv(shapecode_fnum(p, idx, "thickOutline")),
+        textured: boolv(shapecode_fnum(p, idx, "textured")),
+        num_inst: shapecode_fnum(p, idx, "num_inst").unwrap_or(1.0),
+        position: [
+            shapecode_fnum(p, idx, "x").unwrap_or(0.5),
+            shapecode_fnum(p, idx, "y").unwrap_or(0.5),
+        ],
+        rad: shapecode_fnum(p, idx, "rad").unwrap_or(0.1),
+        ang: shapecode_fnum(p, idx, "ang").unwrap_or(0.0),
+        tex_ang: shapecode_fnum(p, idx, "tex_ang").unwrap_or(0.0),
+        tex_zoom: shapecode_fnum(p, idx, "tex_zoom").unwrap_or(1.0),
+        color: center,
+        color2: edge,
+        border,
+        code,
+    }
+}
+
+/// All custom-shape indices referenced in the preset (params or code).
+fn shape_indices(p: &Preset) -> BTreeSet<u32> {
+    let mut set = BTreeSet::new();
+    for block in p.code_blocks() {
+        if matches!(
+            block.kind,
+            BlockKind::ShapePerFrame | BlockKind::ShapePerPoint | BlockKind::ShapeInit
+        ) {
+            set.insert(block.index as u32);
+        }
+    }
+    for param in &p.params {
+        let key = param.key.to_ascii_lowercase();
+        if let Some(rest) = key.strip_prefix("shapecode_") {
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(i) = digits.parse::<u32>() {
+                set.insert(i);
+            }
+        }
+    }
+    set
+}
+
 /// Convert a parsed `.milk` preset into the typed render contract.
 pub fn from_preset(p: &Preset) -> PresetIR {
     let waves = wave_indices(p)
         .into_iter()
         .map(|idx| wave(p, idx))
         .filter(|w| w.enabled)
+        .collect();
+    let shapes = shape_indices(p)
+        .into_iter()
+        .map(|idx| shape(p, idx))
+        .filter(|s| s.enabled)
         .collect();
 
     PresetIR {
@@ -143,6 +236,7 @@ pub fn from_preset(p: &Preset) -> PresetIR {
         per_pixel: join_code(p, BlockKind::PerPixel, 0),
         main_wave: main_wave(p),
         waves,
+        shapes,
         shaders: Shaders {
             warp: join_code(p, BlockKind::Warp, 0),
             composite: join_code(p, BlockKind::Composite, 0),

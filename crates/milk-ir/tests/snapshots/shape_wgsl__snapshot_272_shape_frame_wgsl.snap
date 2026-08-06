@@ -1,0 +1,35 @@
+---
+source: crates/milk-ir/tests/shape_wgsl.rs
+expression: wgsl
+---
+struct Vars {
+    bass: f32,
+    g: f32,
+    mid: f32,
+    q1: f32,
+    r: f32,
+    rad: f32,
+    sounds: f32,
+    t1: f32,
+    time: f32,
+    treb: f32,
+    x: f32,
+    y: f32,
+}
+
+@group(0) @binding(0)
+var<storage, read_write> vars: Vars;
+
+fn pass_0_shape0_frame() {
+    vars.sounds = (((vars.bass + vars.treb) + vars.mid) / 3.0);
+    vars.rad = ((vars.rad * vars.sounds) * 0.6);
+    vars.r = (vars.r + (sin(vars.bass) * vars.g));
+    vars.x = (vars.x + (0.207 * cos(((vars.time * vars.bass) * 0.1))));
+    vars.y = (vars.y + (0.207 * sin(((vars.time * vars.bass) * 0.1))));
+    vars.t1 = vars.q1;
+}
+
+@compute @workgroup_size(1)
+fn compute_main() {
+    pass_0_shape0_frame();
+}

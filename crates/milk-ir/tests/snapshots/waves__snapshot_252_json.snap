@@ -294,6 +294,7 @@ expression: json
       }
     }
   ],
+  "shapes": [],
   "shaders": {
     "warp": "",
     "composite": ""

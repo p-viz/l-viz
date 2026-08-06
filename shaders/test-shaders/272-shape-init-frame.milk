@@ -1,0 +1,12 @@
+[preset00]
+shapecode_0_enabled=1
+shapecode_0_sides=3
+
+shape_0_init1=vx=0
+shape_0_init2=vy=0.1
+shape_0_per_frame1=sounds=(bass+treb+mid)/3;
+shape_0_per_frame2=rad=rad*sounds*0.6;
+shape_0_per_frame3=r=r+sin(bass)*g;
+shape_0_per_frame4=x=x+0.207*cos(time*bass*0.1);
+shape_0_per_frame5=y=y+0.207*sin(time*bass*0.1);
+shape_0_per_frame6=t1=q1;

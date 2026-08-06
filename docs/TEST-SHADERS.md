@@ -40,7 +40,17 @@
 | `260-compshader-noise_lq.milk` | 2D noise texture sampling via `tex2D(sampler_fw_noise_lq, uv)` | `WGSL emit + naga PASS` |
 | `261-compshader-noisevol_lq.milk` | 3D noise volume texture via `tex3D` with time-based slicing | `WGSL emit + naga PASS` | 
 
-### Category 7: Beat Detection
+### Category 7: Custom Shapes
+| File | What It Tests | Status |
+|------|---------------|--------|
+| `270-shape-simple.milk` | Basic enabled shape with `shapecode_0_*` params | `SHAPE IR PASS` |
+| `271-shape-per-frame.milk` | Per-frame shape code modifying ang/x/y | `SHAPE IR PASS` + `WGSL emit + naga PASS` |
+| `272-shape-init-frame.milk` | Shape init + per-frame code (q1, audio vars) | `SHAPE IR PASS` + `WGSL emit + naga PASS` |
+| `273-shape-per-point.milk` | Shape per-point code | `SHAPE IR PASS` + `WGSL emit + naga PASS` |
+| `274-shape-multi.milk` | Two shapes (indices 0 and 1) | `SHAPE IR PASS` + `WGSL emit + naga PASS` |
+| `275-shape-full-params.milk` | Full shapecode params (sides/edge/border/texture/instancing) | `SHAPE IR PASS` + `WGSL emit + naga PASS` |
+
+### Category 8: Beat Detection
 | File | What It Tests | Status |
 |------|---------------|--------|
 | `300-beatdetect-bassmidtreb.milk` | Bass/mid/treble beat detection in `per_point` wave equations

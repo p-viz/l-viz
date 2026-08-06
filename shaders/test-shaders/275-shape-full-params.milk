@@ -1,0 +1,27 @@
+[preset00]
+shapecode_0_enabled=1
+shapecode_0_sides=7
+shapecode_0_additive=1
+shapecode_0_thickOutline=1
+shapecode_0_textured=1
+shapecode_0_num_inst=64
+shapecode_0_x=0.312
+shapecode_0_y=0.688
+shapecode_0_rad=0.15000
+shapecode_0_ang=0.78540
+shapecode_0_tex_ang=0.39270
+shapecode_0_tex_zoom=2.00000
+shapecode_0_r=0.900
+shapecode_0_g=0.200
+shapecode_0_b=0.400
+shapecode_0_a=0.750
+shapecode_0_r2=0.100
+shapecode_0_g2=0.900
+shapecode_0_b2=0.300
+shapecode_0_a2=0.250
+shapecode_0_border_r=1.000
+shapecode_0_border_g=1.000
+shapecode_0_border_b=1.000
+shapecode_0_border_a=0.050
+
+shape_0_per_frame1=tex_zoom = tex_zoom + 0.1*sin(frame);

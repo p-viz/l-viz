@@ -1,0 +1,20 @@
+[preset00]
+shapecode_0_enabled=1
+shapecode_0_sides=4
+shapecode_0_r=1.000
+shapecode_0_g=0.000
+shapecode_0_b=0.000
+shapecode_0_a=0.500
+
+shapecode_1_enabled=1
+shapecode_1_sides=8
+shapecode_1_additive=1
+shapecode_1_x=0.250
+shapecode_1_y=0.750
+shapecode_1_rad=0.40000
+shapecode_1_r=0.000
+shapecode_1_g=1.000
+shapecode_1_b=1.000
+
+shape_1_per_frame1=ang = ang + 0.05*time;
+shape_1_per_frame2=rad = rad + 0.01*sin(frame);
