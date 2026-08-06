@@ -258,6 +258,11 @@ dependencies = [
 name = "hlsl-to-wgsl"
 version = "0.1.0"
 dependencies = [
+ "hlsl-frontend",
+ "insta",
+ "milk-ir",
+ "milk-parser",
+ "naga",
  "thiserror",
 ]
 

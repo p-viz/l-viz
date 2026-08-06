@@ -293,5 +293,9 @@ expression: json
         "point": "sw = (1-sw)*below(sample,1);\n\nosa = sample*above(sample,0);\n\n//mod = pow((value1-value2)*2,2)*sign(value1-value2)*.5;\n\nmod = value2-value1;\nmod = mod*sw;\n\ny = if(sw,osa,sample);\ny = (1-sample*1.6)*.4+.42;\nx = 0 + mod*.5+.5;\n\n//osa = sample;\n\nmo = 3.7 + mod*6 + q1;\n\nr = .5 + sin(mo)*.5;\ng = .5 + sin(mo + 1.0472)*.5;\nb = .5 + sin(mo + 2.0944)*.5;\n\na = 1 - abs(mod)*12;\na = 1-sw;\na = max(0,min(a,1));"
       }
     }
-  ]
+  ],
+  "shaders": {
+    "warp": "",
+    "composite": ""
+  }
 }

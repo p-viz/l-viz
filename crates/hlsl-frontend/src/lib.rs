@@ -1,3 +1,17 @@
-//! Placeholder crate: MilkDrop-subset HLSL front end.
+//! Lexer/parser/AST for the MilkDrop subset of HLSL shader bodies.
+//!
+//! This stage parses the bodies MilkDrop stores under `warp_*`/`comp_*` keys
+//! (see [`milk_parser::BlockKind::Warp`] / `Composite`). It is split so that a
+//! later stage ([`hlsl_to_wgsl`]) lowers the produced AST to WGSL.
 
-pub fn placeholder() {}
+pub mod ast;
+pub mod parser;
+mod token;
+
+pub use ast::{AssignOp, BinOp, Expr, ShaderProgram, Stmt, Ty, UnOp};
+pub use parser::{parse, ParseError};
+
+/// Parse a shader body string into its statement list.
+pub fn parse_shader(src: &str) -> Result<ShaderProgram, ParseError> {
+    parser::parse(src)
+}

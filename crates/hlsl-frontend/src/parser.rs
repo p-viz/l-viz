@@ -1,0 +1,497 @@
+//! Recursive-descent parser for the MilkDrop subset of HLSL shader bodies.
+
+use crate::ast::{AssignOp, BinOp, Decl, Expr, ShaderProgram, Stmt, Ty, UnOp};
+use crate::token::{Sym, TokKind, Token};
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ParseError {
+    #[error("unexpected token at offset {pos}: expected {expected}")]
+    Unexpected { pos: usize, expected: &'static str },
+    #[error("unmatched `{open}` at offset {pos}")]
+    Unmatched { pos: usize, open: char },
+}
+
+type Result<T> = std::result::Result<T, ParseError>;
+
+/// Parse a full MilkDrop shader body. Normalises the optional `shader_body`
+/// marker and the outer `{ ... }` wrapper into a flat statement list.
+pub fn parse(src: &str) -> Result<ShaderProgram> {
+    let toks = crate::token::lex(src).map_err(|_| ParseError::Unexpected {
+        pos: 0,
+        expected: "lex",
+    })?;
+    let mut p = Parser { toks, idx: 0 };
+
+    // Discard the `shader_body` text marker MilkDrop prepends.
+    if p.peek().is_ident("shader_body") {
+        p.idx += 1;
+    }
+
+    let mut body = Vec::new();
+    if p.peek().is(Sym::LBrace) {
+        p.idx += 1; // consume `{`
+        let mut depth = 1usize;
+        while depth > 0 {
+            match p.peek().kind {
+                TokKind::Sym(Sym::LBrace) => {
+                    depth += 1;
+                    p.idx += 1;
+                }
+                TokKind::Sym(Sym::RBrace) => {
+                    depth -= 1;
+                    p.idx += 1;
+                }
+                TokKind::End => break,
+                _ => {
+                    if let Some(s) = p.statement()? {
+                        body.push(s);
+                    }
+                }
+            }
+        }
+    } else {
+        while p.peek().kind != TokKind::End {
+            if let Some(s) = p.statement()? {
+                body.push(s);
+            }
+        }
+    }
+
+    Ok(ShaderProgram { body })
+}
+
+struct Parser {
+    toks: Vec<Token>,
+    idx: usize,
+}
+
+impl Parser {
+    fn peek(&self) -> &Token {
+        &self.toks[self.idx.min(self.toks.len() - 1)]
+    }
+
+    fn at(&self, sym: Sym) -> bool {
+        self.peek().kind == TokKind::Sym(sym)
+    }
+
+    fn eat(&mut self, sym: Sym) -> bool {
+        if self.at(sym) {
+            self.idx += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect(&mut self, sym: Sym) -> Result<()> {
+        if self.eat(sym) {
+            Ok(())
+        } else {
+            Err(ParseError::Unexpected {
+                pos: self.peek().pos,
+                expected: "symbol",
+            })
+        }
+    }
+
+    fn peek_ident(&self) -> Option<&str> {
+        match &self.peek().kind {
+            TokKind::Ident(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    fn eat_ident(&mut self, word: &str) -> bool {
+        if self.peek_ident() == Some(word) {
+            self.idx += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// `if (cond) then [else else]`.
+    fn parse_if(&mut self) -> Result<Stmt> {
+        self.idx += 1; // `if`
+        self.expect(Sym::LParen)?;
+        let cond = self.expr()?;
+        self.expect(Sym::RParen)?;
+        let then = self.statement()?.unwrap_or(Stmt::Expr(Expr::Num(0.0)));
+        let else_ = if self.eat_ident("else") {
+            Some(Box::new(
+                self.statement()?.unwrap_or(Stmt::Expr(Expr::Num(0.0))),
+            ))
+        } else {
+            None
+        };
+        Ok(Stmt::If {
+            cond,
+            then: Box::new(then),
+            else_,
+        })
+    }
+
+    /// Declare `float a = 1, b = 2;` (or `if`, `{`, or an expression).
+    fn statement(&mut self) -> Result<Option<Stmt>> {
+        if self.eat(Sym::Semi) {
+            return Ok(None); // empty statement
+        }
+        if self.at(Sym::LBrace) {
+            self.idx += 1;
+            let mut list = Vec::new();
+            while !self.at(Sym::RBrace) && self.peek().kind != TokKind::End {
+                if let Some(s) = self.statement()? {
+                    list.push(s);
+                }
+            }
+            self.expect(Sym::RBrace)?;
+            return Ok(Some(Stmt::Block(list)));
+        }
+        if let Some(name) = self.peek_ident() {
+            if name == "if" {
+                return Ok(Some(self.parse_if()?));
+            }
+            if type_keyword(name).is_some() {
+                return self.parse_stmt_decls().map(Some);
+            }
+        }
+
+        let expr = self.expr()?;
+        let is_lvalue = matches!(expr, Expr::Var(_) | Expr::Member { .. });
+        if let Some(op) = self.peek_assign_op() {
+            if !is_lvalue {
+                return Err(ParseError::Unexpected {
+                    pos: self.peek().pos,
+                    expected: "assignment target (variable or member)",
+                });
+            }
+            self.idx += 1;
+            let rhs = self.expr()?;
+            self.expect(Sym::Semi)?;
+            return Ok(Some(Stmt::Assign { lhs: expr, op, rhs }));
+        }
+        self.expect(Sym::Semi)?;
+        Ok(Some(Stmt::Expr(expr)))
+    }
+
+    fn peek_assign_op(&self) -> Option<AssignOp> {
+        let kind = &self.peek().kind;
+        let sym = match kind {
+            TokKind::Sym(s) => *s,
+            _ => return None,
+        };
+        let op = match sym {
+            Sym::Eq => AssignOp::Eq,
+            Sym::PlusEq => AssignOp::AddEq,
+            Sym::MinusEq => AssignOp::SubEq,
+            Sym::StarEq => AssignOp::MulEq,
+            Sym::SlashEq => AssignOp::DivEq,
+            Sym::PercentEq => AssignOp::ModEq,
+            _ => return None,
+        };
+        Some(op)
+    }
+
+    fn parse_stmt_decls(&mut self) -> Result<Stmt> {
+        let ty = type_keyword(self.peek_ident().unwrap()).unwrap();
+        self.idx += 1; // type keyword
+        let mut decls = Vec::new();
+        loop {
+            let name = match self.peek_ident() {
+                Some(n) => {
+                    let n = n.to_string();
+                    self.idx += 1;
+                    n
+                }
+                None => {
+                    return Err(ParseError::Unexpected {
+                        pos: self.peek().pos,
+                        expected: "declaration name",
+                    })
+                }
+            };
+            let init = if self.eat(Sym::Eq) {
+                Some(self.expr()?)
+            } else {
+                None
+            };
+            decls.push(Decl { ty, name, init });
+            if !self.eat(Sym::Comma) {
+                break;
+            }
+        }
+        self.expect(Sym::Semi)?;
+        Ok(Stmt::Decls(decls))
+    }
+
+    fn expr(&mut self) -> Result<Expr> {
+        self.ternary()
+    }
+
+    fn ternary(&mut self) -> Result<Expr> {
+        let cond = self.binary(0)?;
+        if self.eat(Sym::Question) {
+            let t = self.ternary()?;
+            self.expect(Sym::Colon)?;
+            let f = self.ternary()?;
+            Ok(Expr::Ternary {
+                cond: Box::new(cond),
+                t: Box::new(t),
+                f: Box::new(f),
+            })
+        } else {
+            Ok(cond)
+        }
+    }
+
+    fn op_bp(sym: Sym) -> Option<(u8, BinOp, u8)> {
+        // (left_bp, op, right_bp); higher binds tighter.
+        Some(match sym {
+            Sym::PipePipe => (1, BinOp::Or, 2),
+            Sym::AmpAmp => (3, BinOp::And, 4),
+            Sym::Pipe => (5, BinOp::BitOr, 6),
+            Sym::Caret => (7, BinOp::BitXor, 8),
+            Sym::Amp => (9, BinOp::BitAnd, 10),
+            Sym::EqEq => (11, BinOp::EqEq, 12),
+            Sym::NotEq => (11, BinOp::NotEq, 12),
+            Sym::Less => (13, BinOp::Lt, 14),
+            Sym::LessEq => (13, BinOp::LtEq, 14),
+            Sym::Greater => (13, BinOp::Gt, 14),
+            Sym::GreaterEq => (13, BinOp::GtEq, 14),
+            Sym::ShiftL => (15, BinOp::ShiftL, 16),
+            Sym::ShiftR => (15, BinOp::ShiftR, 16),
+            Sym::Plus => (17, BinOp::Add, 18),
+            Sym::Minus => (17, BinOp::Sub, 18),
+            Sym::Star => (19, BinOp::Mul, 20),
+            Sym::Slash => (19, BinOp::Div, 20),
+            Sym::Percent => (19, BinOp::Mod, 20),
+            _ => return None,
+        })
+    }
+
+    fn binary(&mut self, min_bp: u8) -> Result<Expr> {
+        let mut lhs = self.unary()?;
+        while let TokKind::Sym(sym) = self.peek().kind {
+            let Some((lp, op, rp)) = Self::op_bp(sym) else {
+                break;
+            };
+            if lp < min_bp {
+                break;
+            }
+            self.idx += 1;
+            let rhs = self.binary(rp)?;
+            lhs = Expr::Binary {
+                op,
+                l: Box::new(lhs),
+                r: Box::new(rhs),
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn unary(&mut self) -> Result<Expr> {
+        if self.eat(Sym::Minus) {
+            Ok(Expr::Unary {
+                op: UnOp::Neg,
+                inner: Box::new(self.unary()?),
+            })
+        } else if self.eat(Sym::Exclaim) {
+            Ok(Expr::Unary {
+                op: UnOp::Not,
+                inner: Box::new(self.unary()?),
+            })
+        } else {
+            self.postfix()
+        }
+    }
+
+    fn postfix(&mut self) -> Result<Expr> {
+        let mut e = self.primary()?;
+        loop {
+            if self.eat(Sym::LParen) {
+                let name = match e {
+                    Expr::Var(n) => n,
+                    _ => {
+                        return Err(ParseError::Unexpected {
+                            pos: self.toks[self.idx - 1].pos,
+                            expected: "function name",
+                        })
+                    }
+                };
+                let mut args = Vec::new();
+                if !self.at(Sym::RParen) {
+                    loop {
+                        args.push(self.expr()?);
+                        if !self.eat(Sym::Comma) {
+                            break;
+                        }
+                    }
+                }
+                self.expect(Sym::RParen)?;
+                e = Expr::Call { name, args };
+            } else if self.eat(Sym::Period) {
+                let field = match self.peek_ident() {
+                    Some(f) => {
+                        let f = f.to_string();
+                        self.idx += 1;
+                        f
+                    }
+                    None => {
+                        return Err(ParseError::Unexpected {
+                            pos: self.peek().pos,
+                            expected: "field name",
+                        })
+                    }
+                };
+                e = Expr::Member {
+                    base: Box::new(e),
+                    field,
+                };
+            } else {
+                break;
+            }
+        }
+        Ok(e)
+    }
+
+    fn primary(&mut self) -> Result<Expr> {
+        match self.peek().kind.clone() {
+            TokKind::Float(n) => {
+                self.idx += 1;
+                Ok(Expr::Num(n))
+            }
+            TokKind::Int(n) => {
+                self.idx += 1;
+                Ok(Expr::Num(n as f64))
+            }
+            TokKind::Ident(name) => {
+                self.idx += 1;
+                match name.as_str() {
+                    "true" => Ok(Expr::Bool(true)),
+                    "false" => Ok(Expr::Bool(false)),
+                    _ => Ok(Expr::Var(name)),
+                }
+            }
+            TokKind::Sym(Sym::LParen) => {
+                self.idx += 1;
+                let e = self.expr()?;
+                if !self.eat(Sym::RParen) {
+                    return Err(ParseError::Unexpected {
+                        pos: self.peek().pos,
+                        expected: "`)`",
+                    });
+                }
+                Ok(e)
+            }
+            _ => Err(ParseError::Unexpected {
+                pos: self.peek().pos,
+                expected: "expression",
+            }),
+        }
+    }
+}
+
+/// Map an HLSL data-type keyword to a vector/scalar [`Ty`].
+///
+/// Matrices (`float2x2`, ...) are not supported and return `None`.
+fn type_keyword(name: &str) -> Option<Ty> {
+    match name {
+        "float" | "half" | "int" | "bool" => Some(Ty::Scalar),
+        "float2" | "half2" | "int2" | "bool2" => Some(Ty::Vec2),
+        "float3" | "half3" | "int3" | "bool3" => Some(Ty::Vec3),
+        "float4" | "half4" | "int4" | "bool4" => Some(Ty::Vec4),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+fn parse_ok(src: &str) -> ShaderProgram {
+    parse(src).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_basic_composite() {
+        let p = parse_ok(
+            "shader_body
+{
+    ret = tex2D(sampler_fw_noise_lq, uv).xyz;
+}",
+        );
+        assert_eq!(p.body.len(), 1);
+        match &p.body[0] {
+            Stmt::Assign {
+                lhs,
+                op: AssignOp::Eq,
+                rhs,
+            } => {
+                assert_eq!(&crate::ast::expr(lhs), "ret");
+                assert_eq!(crate::ast::expr(rhs), "tex2D(sampler_fw_noise_lq, uv).xyz");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_tex3d_float3_constructor() {
+        let p = parse_ok(
+            "shader_body {
+                ret = tex3D(sampler_fw_noisevol_lq, float3(uv, time / 10.0)).xyz;
+            }",
+        );
+        let Stmt::Assign { rhs, .. } = &p.body[0] else {
+            panic!()
+        };
+        assert_eq!(
+            crate::ast::expr(rhs),
+            "tex3D(sampler_fw_noisevol_lq, float3(uv, (time / 10))).xyz"
+        );
+    }
+
+    #[test]
+    fn parses_declarations_and_compound_assign() {
+        let p = parse_ok(
+            "shader_body {
+        float rad_lq = rad * length(texsize.xy) * 0.5;
+        float2 uv2 = (uv - 0.5);
+        ret *= 0.008;
+    }",
+        );
+        assert!(matches!(&p.body[0], Stmt::Decls(_)));
+        assert!(matches!(&p.body[1], Stmt::Decls(_)));
+        assert!(matches!(
+            &p.body[2],
+            Stmt::Assign {
+                op: AssignOp::MulEq,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn parses_if_else() {
+        let p = parse_ok("shader_body { if (rad > 0.5) { ret = 1.0; } else { ret = 0.0; } }");
+        assert!(matches!(&p.body[0], Stmt::If { .. }));
+    }
+
+    #[test]
+    fn parses_ternary_and_math_consts_as_vars() {
+        let p = parse_ok("float x = rad > 0 ? M_PI : M_PI_2;");
+        match &p.body[0] {
+            Stmt::Decls(d) => {
+                assert_eq!(d[0].ty, Ty::Scalar);
+                assert!(matches!(d[0].init, Some(Expr::Ternary { .. })));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_swizzle_reorder() {
+        let p = parse_ok("float4 d = float4(5,6,7,8); ret = d.wywy;");
+        assert!(matches!(&p.body[1], Stmt::Assign { .. }));
+    }
+}

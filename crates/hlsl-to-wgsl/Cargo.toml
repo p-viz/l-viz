@@ -4,7 +4,14 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Code generation from MilkDrop-HLSL AST to WGSL."
+description = "Code generation from MilkDrop-HLSL AST to naga-valid WGSL."
 
 [dependencies]
 thiserror.workspace = true
+hlsl-frontend.workspace = true
+
+[dev-dependencies]
+milk-parser.workspace = true
+milk-ir.workspace = true
+naga.workspace = true
+insta.workspace = true

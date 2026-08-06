@@ -1,3 +1,5 @@
-//! Placeholder crate: HLSL AST -> WGSL codegen.
+//! Code generation from the MilkDrop-HLSL AST to naga-valid WGSL.
 
-pub fn placeholder() {}
+pub mod codegen;
+
+pub use codegen::{render_wgsl, sanitize, GenError};

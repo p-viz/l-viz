@@ -7,4 +7,4 @@ mod build;
 mod model;
 
 pub use build::from_preset;
-pub use model::{MainWave, PresetIR, Wave, WaveCode};
+pub use model::{MainWave, PresetIR, Shaders, Wave, WaveCode};

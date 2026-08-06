@@ -67,6 +67,15 @@ pub struct MainWave {
     pub dots: bool,
 }
 
+/// The two classic MilkDrop pixel shaders, as raw source.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct Shaders {
+    /// Raw HLSL warp shader body (`warp_*` fragments).
+    pub warp: String,
+    /// Raw HLSL composite shader body (`comp_*` fragments).
+    pub composite: String,
+}
+
 /// The full typed render contract for one preset.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct PresetIR {
@@ -80,4 +89,5 @@ pub struct PresetIR {
     pub per_pixel: String,
     pub main_wave: MainWave,
     pub waves: Vec<Wave>,
+    pub shaders: Shaders,
 }

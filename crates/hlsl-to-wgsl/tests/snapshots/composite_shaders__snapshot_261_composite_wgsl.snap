@@ -1,0 +1,24 @@
+---
+source: crates/hlsl-to-wgsl/tests/composite_shaders.rs
+expression: wgsl
+---
+struct Params {
+    time: f32,
+    uv: vec2f,
+}
+
+@group(0) @binding(0)
+var<uniform> params: Params;
+
+@group(0) @binding(1)
+var tex_sampler_fw_noisevol_lq: texture_3d<f32>;
+@group(0) @binding(2)
+var samp_sampler_fw_noisevol_lq: sampler;
+
+@compute @workgroup_size(1)
+fn compute_main() {
+    let time = params.time;
+    let uv = params.uv;
+    var ret: vec3f = vec3f(0.0);
+    ret = textureSampleLevel(tex_sampler_fw_noisevol_lq, samp_sampler_fw_noisevol_lq, vec3f(uv, (time / 10.0)), 0.0).xyz;
+}

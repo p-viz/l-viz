@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use milk_parser::{join_sources, BlockKind, Preset};
 
-use crate::model::{MainWave, PresetIR, Wave, WaveCode};
+use crate::model::{MainWave, PresetIR, Shaders, Wave, WaveCode};
 
 fn join_code(p: &Preset, kind: BlockKind, index: usize) -> String {
     join_sources(&p.code_group(kind, index))
@@ -143,5 +143,9 @@ pub fn from_preset(p: &Preset) -> PresetIR {
         per_pixel: join_code(p, BlockKind::PerPixel, 0),
         main_wave: main_wave(p),
         waves,
+        shaders: Shaders {
+            warp: join_code(p, BlockKind::Warp, 0),
+            composite: join_code(p, BlockKind::Composite, 0),
+        },
     }
 }

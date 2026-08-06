@@ -37,8 +37,8 @@
 ### Category 6: Composite Shaders (pixel shader bodies)
 | File | What It Tests | Status |
 |------|---------------|--------|
-| `260-compshader-noise_lq.milk` | 2D noise texture sampling via `tex2D(sampler_fw_noise_lq, uv)` 
-| `261-compshader-noisevol_lq.milk` | 3D noise volume texture sampling via `tex3D` with time-based slicing 
+| `260-compshader-noise_lq.milk` | 2D noise texture sampling via `tex2D(sampler_fw_noise_lq, uv)` | `WGSL emit + naga PASS` |
+| `261-compshader-noisevol_lq.milk` | 3D noise volume texture via `tex3D` with time-based slicing | `WGSL emit + naga PASS` | 
 
 ### Category 7: Beat Detection
 | File | What It Tests | Status |

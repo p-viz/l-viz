@@ -140,3 +140,22 @@ fn snapshot_252_json() {
     let json = serde_json::to_string_pretty(&ir).unwrap();
     insta::assert_snapshot!(json);
 }
+
+#[test]
+fn fixture_260_composite_shader_captured() {
+    let ir = ir("260-compshader-noise_lq.milk");
+    assert!(ir
+        .shaders
+        .composite
+        .contains("tex2D(sampler_fw_noise_lq, uv)"));
+    assert!(ir.shaders.warp.is_empty());
+}
+
+#[test]
+fn fixture_261_composite_shader_captured() {
+    let ir = ir("261-compshader-noisevol_lq.milk");
+    assert!(ir
+        .shaders
+        .composite
+        .contains("tex3D(sampler_fw_noisevol_lq"));
+}
