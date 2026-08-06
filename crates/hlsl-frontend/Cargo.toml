@@ -1,0 +1,10 @@
+[package]
+name = "hlsl-frontend"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Lexer/parser/AST for the MilkDrop subset of HLSL shader bodies."
+
+[dependencies]
+thiserror.workspace = true

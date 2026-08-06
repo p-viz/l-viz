@@ -1,0 +1,15 @@
+[package]
+name = "webgpu-milk-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Command-line transpiler for .milk presets with naga validation and batch reports."
+
+[dependencies]
+webgpu-milk.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+naga.workspace = true

@@ -1,0 +1,10 @@
+[package]
+name = "nseel2-to-wgsl"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Code generation from NS-EEL2 AST to WGSL expressions and statements."
+
+[dependencies]
+thiserror.workspace = true

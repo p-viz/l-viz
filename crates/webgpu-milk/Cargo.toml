@@ -1,0 +1,17 @@
+[package]
+name = "webgpu-milk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Top-level library tying the .milk -> WGSL pipeline together."
+
+[dependencies]
+milk-parser.workspace = true
+nseel2.workspace = true
+nseel2-to-wgsl.workspace = true
+hlsl-frontend.workspace = true
+hlsl-to-wgsl.workspace = true
+milk-ir.workspace = true
+naga.workspace = true
+thiserror.workspace = true

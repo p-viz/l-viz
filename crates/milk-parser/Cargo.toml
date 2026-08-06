@@ -1,0 +1,13 @@
+[package]
+name = "milk-parser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Parses the MilkDrop .milk preset text format into a structured preset IR."
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+insta.workspace = true

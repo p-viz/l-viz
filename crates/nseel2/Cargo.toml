@@ -1,0 +1,10 @@
+[package]
+name = "nseel2"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "NS-EEL2 lexer/parser/AST and reference interpreter for MilkDrop equations."
+
+[dependencies]
+thiserror.workspace = true

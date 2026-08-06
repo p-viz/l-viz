@@ -1,0 +1,16 @@
+---
+source: crates/milk-parser/tests/snapshots.rs
+expression: preset
+---
+Preset {
+    name: Some(
+        "preset00",
+    ),
+    params: [
+        Param {
+            key: "wave_r",
+            value: "1",
+            line: 4,
+        },
+    ],
+}

@@ -1,0 +1,39 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/milk-parser",
+    "crates/nseel2",
+    "crates/nseel2-to-wgsl",
+    "crates/hlsl-frontend",
+    "crates/hlsl-to-wgsl",
+    "crates/milk-ir",
+    "crates/webgpu-milk",
+    "crates/webgpu-milk-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.96"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/example/webgpu-milk"
+
+[workspace.dependencies]
+# Shared across crates; each crate opts in with `X.workspace = true`.
+naga = { version = "30", features = ["wgsl-in"] }
+milk-parser = { path = "crates/milk-parser" }
+nseel2 = { path = "crates/nseel2" }
+nseel2-to-wgsl = { path = "crates/nseel2-to-wgsl" }
+hlsl-frontend = { path = "crates/hlsl-frontend" }
+hlsl-to-wgsl = { path = "crates/hlsl-to-wgsl" }
+milk-ir = { path = "crates/milk-ir" }
+webgpu-milk = { path = "crates/webgpu-milk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+insta = "1"
+
+[workspace.lints.clippy]
+all = "warn"

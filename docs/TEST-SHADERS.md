@@ -3,8 +3,8 @@
 ### Category 1: Empty/Basic Presets
 | File | What It Tests | Status |
 |------|---------------|--------|
-| `000-empty.milk` | Minimal preset (single preset param, no equations or shaders) 
-| `001-line.milk` | Basic preset with `fDecay=0`, `nWaveMode=6`, multiple preset params 
+| `000-empty.milk` | Minimal preset (single preset param, no equations or shaders) | parse PASS |
+| `001-line.milk` | Basic preset with `fDecay=0`, `nWaveMode=6`, multiple preset params | parse PASS | 
 
 ### Category 2: Per-Frame Equations
 | File | What It Tests | Status |
