@@ -1,0 +1,118 @@
+################################################################################
+Created with MilkDrop2077 on : 2021-02-19 at 12:13:30
+Code from : bmelgren - Liqurido.milk
+Warp code from : MilkDrop2077.R082.milk
+Comp code from : MilkDrop2077.R074.milk
+Level of RANDOMIZATION >> Around 30% of editable values were changed up to - or + 20%
+Result : A total of 20 out of 46 values have been changed :)
+Randomize colors : ON
+################################################################################
+MILKDROP_PRESET_VERSION=201
+PSVERSION=3
+PSVERSION_WARP=3
+PSVERSION_COMP=3
+[preset00] 
+fGammaAdj=2.000000 
+fDecay=0.980000 
+fVideoEchoZoom=100.000000 
+fVideoEchoAlpha=0.000000 
+nVideoEchoOrientation=1 
+nWaveMode=7 
+bAdditiveWaves=1 
+bWaveDots=0 
+bModWaveAlphaByVolume=0 
+bMaximizeWaveColor=1 
+bTexWrap=0 
+bDarkenCenter=1 
+bMotionVectorsOn=0 
+bRedBlueStereo=0 
+nMotionVectorsX=12 
+nMotionVectorsY=9 
+bBrighten=0 
+bDarken=1 
+bSolarize=0 
+bInvert=0 
+fWaveAlpha=112 
+fWaveScale=118 
+fWaveSmoothing=0.475 
+fWaveParam=1.000000 
+fModWaveAlphaStart=0.750000 
+fModWaveAlphaEnd=0.950000 
+fWarpAnimSpeed=1.000000 
+fWarpScale=2.853000 
+fZoomExponent=1.000000 
+fShader=1.11 
+zoom=1.046000 
+rot=0.020000 
+cx=0.505 
+cy=0.500000 
+dx=0.000000 
+dy=0.000000 
+warp=1.805540 
+sx=1.16 
+sy=1.000000 
+wave_r=0.58 
+wave_g=0.500000 
+wave_b=0.485 
+wave_x=0.42 
+wave_y=0.500000 
+per_frame_1=wave_r = wave_r + 0.400*( 0.60*cos(0.900*time) + 0.40*cos(1.1*time) ); 
+per_frame_2=wave_g = wave_g + 0.336*( 0.6*cos(0.8008*time) + 0.452*cos(1.64*time) ); 
+per_frame_3=wave_b = wave_b + 0.400*( 0.60*cos(0.920*time) + 0.40*cos(2.0*time) ); 
+per_frame_4=zoom = zoom + 0.1*( 0.60*cos(0.339*time) + 0.40*sin(0.276*time) ); 
+per_frame_5=rot = rot + 0.030*( 0.60*sin(0.381*time) + 0.40*sin(0.579*time) ); 
+per_frame_6=cx = cx + 0.070*( 0.60*sin(0.374*time) + 0.40*sin(0.294*time) ); 
+per_frame_7=cy = cy + 0.070*( 0.60*sin(0.393*time) + 0.40*sin(0.223*time) ); 
+per_pixel_1=zoom=zoom-max(0,(mid_att-1.2))*cos(time*1.4+rad*9); 
+
+fRating=5.000000
+warp_1=`sampler sampler_worms;
+warp_2=`float3 color, mus;
+warp_3=`float dx,dy;
+warp_4=`shader_body {
+warp_5=`
+warp_6=`
+warp_7=`float2 uv1 = (uv-.5) * aspect.xy;
+warp_8=`
+warp_9=`float2 uv6 = uv1;
+warp_10=`float z = q27*.55*length(uv1)+q30;
+warp_11=`float2 d = normalize(uv1);
+warp_12=`float2 rs = clamp(tan(z)*d/5,-2,2);
+warp_13=`//vitesse serge
+warp_14=`
+warp_15=`if (q28 ==1) {rs *= sin(uv*2) ;}
+warp_16=`
+warp_17=`uv += rs*dot(rs,rs)/30;
+warp_18=`//coupe serge
+warp_19=`
+warp_20=`uv6 = (uv-0.46)*(1 + 1*q1*q27);
+warp_21=`//uv6 = mul(uv6,float2x2(_qa));
+warp_22=`
+warp_23=`mus = .1/(sqrt(uv6.y+.002));
+warp_24=`mus = abs(mus);
+warp_25=`mus *= float3 (2.2,1.2,2);
+warp_26=`
+warp_27=`
+warp_28=`float3 blur = GetBlur1(frac(uv));
+warp_29=`
+warp_30=`float3 crisp= tex2D(sampler_main,uv);
+warp_31=`
+warp_32=`float3 ret1 = crisp - blur*.05 + .06*mus;
+warp_33=`ret = ret1 * 0.851 -  0.02;
+warp_34=`
+warp_35=`
+warp_36=`}
+comp_1=`float a,b,c;
+comp_2=`shader_body
+comp_3=`{
+comp_4=`    float3 base = GetBlur3(uv) + GetBlur2(uv) + GetBlur1(uv) + tex2D(sampler_main, uv)*0.94 - 0.39 ;
+comp_5=`a =base.x/8;b = base.y/8; c = base.x/3;
+comp_6=`c = c + b + a*b;
+comp_7=`a = a + c + a*c;
+comp_8=`base = 0.22+a;
+comp_9=`ret = base*(.8-base)*(0.7-base)*2*float3(2.8,0.1,1.7) + pow(base,2)*float3(2.9,0.1,0.1);
+comp_10=`//ret.xy = ret.yx;
+comp_11=`ret = lerp(ret,float3(0.2,1.6,1.2),GetPixel(uv).y);
+comp_12=`
+comp_13=`}
+

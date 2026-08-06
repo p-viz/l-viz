@@ -1,0 +1,46 @@
+# Test Shader Suite & Validation Plan — webgpu-milk
+
+### Category 1: Empty/Basic Presets
+| File | What It Tests | Status |
+|------|---------------|--------|
+| `000-empty.milk` | Minimal preset (single preset param, no equations or shaders) 
+| `001-line.milk` | Basic preset with `fDecay=0`, `nWaveMode=6`, multiple preset params 
+
+### Category 2: Per-Frame Equations
+| File | What It Tests | Status |
+|------|---------------|--------|
+| `100-square.milk` | Preset params only with `per_frame_1000/1001` comment markers 
+| `101-per_frame.milk` | Single `per_frame` equation (`ib_r` oscillating with `sin(time)`) 
+| `102-per_frame3.milk` | Multiple `per_frame` equations (RGB oscillating at different rates) 
+| `103-multiple-eqn.milk` | Multiple equations on a single line (semicolon-separated) 
+| `104-continued-eqn.milk` | Equation spanning two lines 
+| `105-per_frame_init.milk` | `per_frame_init` code (`SPEED` custom variable initialization) 
+
+### Category 3: Per-Vertex Equations
+| File | What It Tests | Status |
+|------|---------------|--------|
+| `110-per_pixel.milk` | `per_pixel` equation (`zoom` varies with `rad` for perspective effect) 
+
+### Category 4: Wave Definitions (per-point)
+| File | What It Tests | Status |
+|------|---------------|--------|
+| `200-wave.milk` through `215-wave.milk` (16 files) | Various wave modes (0-15), different wave parameters 
+| `240-wave-smooth-00.milk` through `245-wave-smooth-100.milk` (6 files) | Smoothing parameter variations (0, 1, 80, 90, 99, 100) 
+
+### Category 5: Wavecode Blocks
+| File | What It Tests | Status |
+|------|---------------|--------|
+| `250-wavecode.milk` | Standard `wavecode_0_enabled` block with `per_point` equations
+| `251-wavecode-spectrum.milk` | Wavecode with spectrum mode (`value1`/`value2` audio samples) 
+| `252-wavecode-spectrum2.milk` | Multi-wave spectrum with RGB channels at different positions 
+
+### Category 6: Composite Shaders (pixel shader bodies)
+| File | What It Tests | Status |
+|------|---------------|--------|
+| `260-compshader-noise_lq.milk` | 2D noise texture sampling via `tex2D(sampler_fw_noise_lq, uv)` 
+| `261-compshader-noisevol_lq.milk` | 3D noise volume texture sampling via `tex3D` with time-based slicing 
+
+### Category 7: Beat Detection
+| File | What It Tests | Status |
+|------|---------------|--------|
+| `300-beatdetect-bassmidtreb.milk` | Bass/mid/treble beat detection in `per_point` wave equations
