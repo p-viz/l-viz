@@ -31,7 +31,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use hlsl_frontend::{AssignOp, BinOp, Expr, ShaderProgram, Stmt, Ty, UnOp};
+use hlsl_frontend::{AssignOp, BinOp, Expr, Function, ShaderProgram, Stmt, Ty, UnOp};
 
 /// Errors produced while lowering to WGSL.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -92,6 +92,14 @@ const WGSL_RESERVED: &[&str] = &[
     "false",
     "type",
     "select",
+    // Additional WGSL reserved keywords that crop up as HLSL identifiers.
+    "filter",
+    "move",
+    "sample",
+    "ref",
+    "out",
+    "in",
+    "handle",
 ];
 
 /// Make an identifier safe to emit as a WGSL name.
@@ -284,10 +292,19 @@ fn bool_num(cond: String) -> String {
     format!("select(0.0, 1.0, {cond})")
 }
 
-/// Type environment: name -> shape for declared locals, inputs and `ret`.
-#[derive(Default)]
+/// Signature of a user-defined function.
+#[derive(Debug, Clone, PartialEq)]
+struct FuncSig {
+    ret: Shape,
+    params: Vec<Ty>,
+}
+
+/// Type environment: name -> shape for declared locals, inputs and `ret`, plus
+/// the table of user-defined function signatures.
+#[derive(Default, Clone)]
 struct Env {
     shapes: BTreeMap<String, Shape>,
+    funcs: BTreeMap<String, FuncSig>,
 }
 
 impl Env {
@@ -592,7 +609,12 @@ fn analyse(program: &ShaderProgram, env: &mut Env) -> (BTreeSet<String>, BTreeMa
                 walk_expr(cond, referenced, samplers);
                 walk_stmt(body, env, referenced, samplers);
             }
-            Stmt::For { init, cond, step, body } => {
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
                 if let Some(i) = init {
                     walk_stmt(i, env, referenced, samplers);
                 }
@@ -609,6 +631,11 @@ fn analyse(program: &ShaderProgram, env: &mut Env) -> (BTreeSet<String>, BTreeMa
                 walk_expr(cond, referenced, samplers);
             }
             Stmt::Break | Stmt::Continue => {}
+            Stmt::Return(e) => {
+                if let Some(e) = e {
+                    walk_expr(e, referenced, samplers);
+                }
+            }
             Stmt::Block(list) => {
                 for s in list {
                     walk_stmt(s, env, referenced, samplers);
@@ -620,6 +647,16 @@ fn analyse(program: &ShaderProgram, env: &mut Env) -> (BTreeSet<String>, BTreeMa
     for s in &program.body {
         walk_stmt(s, env, &mut referenced, &mut samplers);
     }
+    // Also collect inputs/samplers referenced from helper-function bodies.
+    for f in &program.functions {
+        let mut fenv = Env::default();
+        for p in &f.params {
+            fenv.shapes.insert(p.name.clone(), shape_of_ty(p.ty));
+        }
+        for s in &f.body {
+            walk_stmt(s, &mut fenv, &mut referenced, &mut samplers);
+        }
+    }
     (referenced, samplers)
 }
 
@@ -627,6 +664,15 @@ fn analyse(program: &ShaderProgram, env: &mut Env) -> (BTreeSet<String>, BTreeMa
 pub fn render_wgsl(program: &ShaderProgram) -> Result<String, GenError> {
     let mut env = Env::default();
     env.shapes.insert("ret".to_string(), Shape::V3);
+    for f in &program.functions {
+        env.funcs.insert(
+            f.name.clone(),
+            FuncSig {
+                ret: shape_of_ty(f.ret_ty),
+                params: f.params.iter().map(|p| p.ty).collect(),
+            },
+        );
+    }
     let (referenced, samplers) = analyse(program, &mut env);
 
     // Inputs: referenced but neither declared nor constants nor `ret`.
@@ -684,37 +730,185 @@ pub fn render_wgsl(program: &ShaderProgram) -> Result<String, GenError> {
         wgsl.push('\n');
     }
 
-    wgsl.push_str("@compute @workgroup_size(1)\nfn compute_main() {\n");
-
-    // Alias the referenced inputs as working copies. `var` (not `let`) so
-    // shaders that mutate inputs (`uv += ...`, `ang = ...`) remain valid.
+    // Module-scope working copies of the inputs (and the `ret` output) so that
+    // helper functions can read them exactly as the (single-invocation) shader
+    // would. They are populated from the uniform block at the start of the
+    // compute entry point.
+    let _ = writeln!(wgsl, "var<private> ret: vec3f = vec3f(0.0);");
     for name in &inputs {
         let _ = writeln!(
             wgsl,
-            "    var {} = params.{};",
+            "var<private> {}: {};",
             sanitize(name),
-            sanitize(name)
+            input_type(name).unwrap()
         );
     }
 
-    // `ret` is the shader output color.
-    wgsl.push_str("    var ret: vec3f = vec3f(0.0);\n");
+    // Emit user-defined helper functions in topological order (WGSL requires a
+    // function to be declared before it is called).
+    for f in topo_order(&program.functions, &env) {
+        emit_function(f, &mut wgsl, &env)?;
+    }
+
+    wgsl.push_str("@compute @workgroup_size(1)\nfn compute_main() {\n");
+
+    for name in &inputs {
+        let _ = writeln!(wgsl, "    {} = params.{};", sanitize(name), sanitize(name));
+    }
 
     let mut declared = BTreeSet::new();
     declared.insert("ret".to_string());
     for s in &program.body {
-        emit_stmt(s, 1, &mut wgsl, &env, &mut declared)?;
+        emit_stmt(s, 1, &mut wgsl, &mut env, &mut declared)?;
     }
 
     wgsl.push_str("}\n");
     Ok(wgsl)
 }
 
+/// Order `functions` so every callee precedes its callers (post-order DFS over
+/// the user-function call graph). Cyclic references are broken arbitrarily.
+fn topo_order<'a>(funcs: &'a [Function], env: &Env) -> Vec<&'a Function> {
+    fn callees(f: &Function, funcs: &BTreeMap<String, FuncSig>) -> Vec<String> {
+        let mut out = Vec::new();
+        for s in &f.body {
+            collect_calls(s, funcs, &mut out);
+        }
+        out.dedup();
+        out
+    }
+    fn collect_calls(s: &Stmt, funcs: &BTreeMap<String, FuncSig>, out: &mut Vec<String>) {
+        match s {
+            Stmt::Expr(e) | Stmt::Assign { rhs: e, .. } => walk_calls_expr(e, funcs, out),
+            Stmt::Decls(ds) => {
+                for d in ds {
+                    if let Some(i) = &d.init {
+                        walk_calls_expr(i, funcs, out);
+                    }
+                }
+            }
+            Stmt::If { cond, then, else_ } => {
+                walk_calls_expr(cond, funcs, out);
+                collect_calls(then, funcs, out);
+                if let Some(e) = else_ {
+                    collect_calls(e, funcs, out);
+                }
+            }
+            Stmt::While { cond, body } => {
+                walk_calls_expr(cond, funcs, out);
+                collect_calls(body, funcs, out);
+            }
+            Stmt::For {
+                init,
+                cond,
+                step,
+                body,
+            } => {
+                if let Some(i) = init {
+                    collect_calls(i, funcs, out);
+                }
+                if let Some(c) = cond {
+                    walk_calls_expr(c, funcs, out);
+                }
+                if let Some(s) = step {
+                    walk_calls_expr(s, funcs, out);
+                }
+                collect_calls(body, funcs, out);
+            }
+            Stmt::DoWhile { body, cond } => {
+                collect_calls(body, funcs, out);
+                walk_calls_expr(cond, funcs, out);
+            }
+            Stmt::Block(list) => {
+                for s in list {
+                    collect_calls(s, funcs, out);
+                }
+            }
+            Stmt::Return(Some(e)) => walk_calls_expr(e, funcs, out),
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+        }
+    }
+    fn walk_calls_expr(e: &Expr, funcs: &BTreeMap<String, FuncSig>, out: &mut Vec<String>) {
+        match e {
+            Expr::Call { name, args } => {
+                if funcs.contains_key(name) {
+                    out.push(name.clone());
+                }
+                for a in args {
+                    walk_calls_expr(a, funcs, out);
+                }
+            }
+            Expr::Member { base, .. } => walk_calls_expr(base, funcs, out),
+            Expr::Index { base, index } => {
+                walk_calls_expr(base, funcs, out);
+                walk_calls_expr(index, funcs, out);
+            }
+            Expr::Unary { inner, .. } => walk_calls_expr(inner, funcs, out),
+            Expr::Binary { l, r, .. } => {
+                walk_calls_expr(l, funcs, out);
+                walk_calls_expr(r, funcs, out);
+            }
+            Expr::Ternary { cond, t, f } => {
+                walk_calls_expr(cond, funcs, out);
+                walk_calls_expr(t, funcs, out);
+                walk_calls_expr(f, funcs, out);
+            }
+            _ => {}
+        }
+    }
+
+    let mut order = Vec::new();
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+    let name_to_idx: BTreeMap<&str, usize> = funcs
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.name.as_str(), i))
+        .collect();
+    fn visit<'a>(
+        idx: usize,
+        funcs: &'a [Function],
+        env: &Env,
+        name_to_idx: &BTreeMap<&str, usize>,
+        visited: &mut BTreeSet<String>,
+        order: &mut Vec<&'a Function>,
+        stack: &mut BTreeSet<String>,
+    ) {
+        let f = &funcs[idx];
+        if visited.contains(&f.name) {
+            return;
+        }
+        if !stack.insert(f.name.clone()) {
+            return; // cycle
+        }
+        for callee in callees(f, &env.funcs) {
+            if let Some(&ci) = name_to_idx.get(callee.as_str()) {
+                visit(ci, funcs, env, name_to_idx, visited, order, stack);
+            }
+        }
+        stack.remove(&f.name);
+        visited.insert(f.name.clone());
+        order.push(&funcs[idx]);
+    }
+    for i in 0..funcs.len() {
+        let mut stack: BTreeSet<String> = BTreeSet::new();
+        visit(
+            i,
+            funcs,
+            env,
+            &name_to_idx,
+            &mut visited,
+            &mut order,
+            &mut stack,
+        );
+    }
+    order
+}
+
 fn emit_stmt(
     s: &Stmt,
     depth: usize,
     wgsl: &mut String,
-    env: &Env,
+    env: &mut Env,
     declared: &mut BTreeSet<String>,
 ) -> Result<(), GenError> {
     let indent = "    ".repeat(depth);
@@ -726,8 +920,9 @@ fn emit_stmt(
                 if !declared.insert(d.name.clone()) {
                     continue;
                 }
-                let ty = ty_wgsl(d.ty);
                 let tsh = shape_of_ty(d.ty);
+                env.shapes.insert(d.name.clone(), tsh);
+                let ty = ty_wgsl(d.ty);
                 match &d.init {
                     Some(init) => {
                         let (v, vsh) = texpr(init, env)?;
@@ -750,6 +945,39 @@ fn emit_stmt(
             let _ = writeln!(wgsl, "{indent}_ = {v};");
         }
         Stmt::Assign { lhs, op, rhs } => {
+            // A non-prefix swizzle (`v.yz = X`, `v.zyx = X`) is not assignable in
+            // WGSL; decompose it into per-component assignments.
+            if let Expr::Member { base, field } = lhs {
+                let wgsl_field: String = field
+                    .chars()
+                    .map(|c| match c {
+                        'r' => 'x',
+                        'g' => 'y',
+                        'b' => 'z',
+                        'a' => 'w',
+                        other => other,
+                    })
+                    .collect();
+                let assignable = ["x", "xy", "xyz", "xyzw"].contains(&wgsl_field.as_str());
+                if !assignable && wgsl_field.chars().count() >= 2 {
+                    let (basev, _) = texpr(base, env)?;
+                    let bv = paren_if_needed(base, basev);
+                    let (rv, rsh) = texpr(rhs, env)?;
+                    let rv = coerce(rv, rsh, Shape::V3); // index into any width
+                    let sym = match op {
+                        AssignOp::Eq => "=",
+                        AssignOp::AddEq => "+=",
+                        AssignOp::SubEq => "-=",
+                        AssignOp::MulEq => "*=",
+                        AssignOp::DivEq => "/=",
+                        AssignOp::ModEq => "%=",
+                    };
+                    for (i, ch) in wgsl_field.chars().enumerate() {
+                        let _ = writeln!(wgsl, "{indent}{bv}.{ch} {sym} ({rv})[{i}];");
+                    }
+                    return Ok(());
+                }
+            }
             let (target, tsh) = lvalue(lhs, env)?;
             let (rv, rsh) = texpr(rhs, env)?;
             let rv = coerce(rv, rsh, tsh);
@@ -786,7 +1014,12 @@ fn emit_stmt(
             emit_stmt(body, depth + 1, wgsl, env, declared)?;
             let _ = writeln!(wgsl, "{indent}}}");
         }
-        Stmt::For { init, cond, step, body } => {
+        Stmt::For {
+            init,
+            cond,
+            step,
+            body,
+        } => {
             let _ = writeln!(wgsl, "{indent}{{");
             if let Some(i) = init {
                 emit_stmt(i, depth + 1, wgsl, env, declared)?;
@@ -820,6 +1053,15 @@ fn emit_stmt(
         Stmt::Continue => {
             let _ = writeln!(wgsl, "{indent}continue;");
         }
+        Stmt::Return(None) => {
+            let _ = writeln!(wgsl, "{indent}return;");
+        }
+        Stmt::Return(Some(e)) => {
+            let (v, vs) = texpr(e, env)?;
+            // `void`-looking returns are left as-is; typed returns coerce.
+            let _ = writeln!(wgsl, "{indent}return {v};");
+            let _ = vs;
+        }
         Stmt::Block(list) => {
             let _ = writeln!(wgsl, "{indent}{{");
             for s in list {
@@ -828,6 +1070,36 @@ fn emit_stmt(
             let _ = writeln!(wgsl, "{indent}}}");
         }
     }
+    Ok(())
+}
+
+/// Emit a user-defined helper function as a WGSL function.
+fn emit_function(f: &Function, wgsl: &mut String, base_env: &Env) -> Result<(), GenError> {
+    let mut env = base_env.clone();
+    let mut declared = BTreeSet::new();
+    for p in &f.params {
+        env.shapes.insert(p.name.clone(), shape_of_ty(p.ty));
+        declared.insert(p.name.clone());
+    }
+
+    let ret = ty_wgsl(f.ret_ty);
+    let params: Vec<String> = f
+        .params
+        .iter()
+        .map(|p| format!("{}: {}", sanitize(&p.name), ty_wgsl(p.ty)))
+        .collect();
+    let _ = writeln!(
+        wgsl,
+        "fn {}({}) -> {ret} {{",
+        sanitize(&f.name),
+        params.join(", ")
+    );
+    for s in &f.body {
+        emit_stmt(s, 1, wgsl, &mut env, &mut declared)?;
+    }
+    // Ensure every control path returns (WGSL rejects implicit fall-through).
+    let _ = writeln!(wgsl, "    return {};", ty_zero(f.ret_ty));
+    let _ = writeln!(wgsl, "}}");
     Ok(())
 }
 
@@ -855,6 +1127,17 @@ fn lvalue(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
 }
 
 fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenError> {
+    // User-defined helper function call: coerce each argument to its declared
+    // parameter type and emit a plain WGSL call.
+    if let Some(sig) = env.funcs.get(name) {
+        let mut parts = Vec::new();
+        for (i, a) in args.iter().enumerate() {
+            let (av, ash) = texpr(a, env)?;
+            let psh = sig.params.get(i).map(|t| shape_of_ty(*t)).unwrap_or(ash);
+            parts.push(coerce(av, ash, psh));
+        }
+        return Ok((format!("{}({})", sanitize(name), parts.join(", ")), sig.ret));
+    }
     // Vector / matrix constructors.
     let constructor: Option<(&str, Shape)> = match name {
         "float2" | "half2" | "int2" | "bool2" => Some(("vec2f", Shape::V2)),
@@ -868,7 +1151,12 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
     if let Some((wgsl, sh)) = constructor {
         let mut flat_args: Vec<&Expr> = Vec::new();
         fn flatten_comma<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
-            if let Expr::Binary { op: BinOp::Comma, l, r } = e {
+            if let Expr::Binary {
+                op: BinOp::Comma,
+                l,
+                r,
+            } = e
+            {
                 flatten_comma(l, out);
                 flatten_comma(r, out);
             } else {
@@ -1172,11 +1460,11 @@ mod tests {
                 ret = tex2D(sampler_fw_noise_lq, uv).xyz;
             }",
         );
-        assert!(wgsl.contains("var ret: vec3f"));
+        assert!(wgsl.contains("var<private> ret: vec3f = vec3f(0.0);"));
         assert!(wgsl.contains(
             "textureSampleLevel(tex_sampler_fw_noise_lq, samp_sampler_fw_noise_lq, uv, 0.0)"
         ));
-        assert!(wgsl.contains("var uv = params.uv;"));
+        assert!(wgsl.contains("var<private> uv: vec2f;"));
         assert!(wgsl.contains("var tex_sampler_fw_noise_lq: texture_2d<f32>;"));
     }
 
@@ -1238,7 +1526,7 @@ mod tests {
     #[test]
     fn inputs_are_mutable_copies() {
         let wgsl = render("shader_body { uv += 0.1; ret = float3(uv, 0.0); }");
-        assert!(wgsl.contains("var uv = params.uv;"));
+        assert!(wgsl.contains("var<private> uv: vec2f;"));
         assert!(wgsl.contains("uv += vec2f(0.1);"));
     }
 

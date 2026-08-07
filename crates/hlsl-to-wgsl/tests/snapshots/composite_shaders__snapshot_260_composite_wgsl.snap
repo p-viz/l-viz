@@ -1,5 +1,6 @@
 ---
 source: crates/hlsl-to-wgsl/tests/composite_shaders.rs
+assertion_line: 59
 expression: wgsl
 ---
 struct Params {
@@ -14,9 +15,10 @@ var tex_sampler_fw_noise_lq: texture_2d<f32>;
 @group(0) @binding(2)
 var samp_sampler_fw_noise_lq: sampler;
 
+var<private> ret: vec3f = vec3f(0.0);
+var<private> uv: vec2f;
 @compute @workgroup_size(1)
 fn compute_main() {
-    var uv = params.uv;
-    var ret: vec3f = vec3f(0.0);
+    uv = params.uv;
     ret = textureSampleLevel(tex_sampler_fw_noise_lq, samp_sampler_fw_noise_lq, uv, 0.0).xyz;
 }

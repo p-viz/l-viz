@@ -47,6 +47,8 @@ pub enum Stmt {
     Break,
     /// `continue;`.
     Continue,
+    /// `return [expr];`.
+    Return(Option<Expr>),
     /// `{ ... }`.
     Block(Vec<Stmt>),
 }
@@ -134,6 +136,24 @@ pub enum Expr {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ShaderProgram {
     pub body: Vec<Stmt>,
+    /// User-defined helper functions collected from the body (top-level).
+    pub functions: Vec<Function>,
+}
+
+/// One named parameter of a user-defined function.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Param {
+    pub ty: Ty,
+    pub name: String,
+}
+
+/// A user-defined helper function, e.g. `float2 complex_div(float2 a, float2 b) { ... }`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Function {
+    pub ret_ty: Ty,
+    pub name: String,
+    pub params: Vec<Param>,
+    pub body: Vec<Stmt>,
 }
 
 /// A printable AST for debugging / snapshots.
@@ -192,7 +212,12 @@ fn stmt(s: &Stmt, depth: usize, out: &mut String) {
             indent(depth, out);
             out.push_str("}\n");
         }
-        Stmt::For { init, cond, step, body } => {
+        Stmt::For {
+            init,
+            cond,
+            step,
+            body,
+        } => {
             out.push_str("for (");
             if let Some(i) = init {
                 let mut temp = String::new();
@@ -223,6 +248,13 @@ fn stmt(s: &Stmt, depth: usize, out: &mut String) {
         }
         Stmt::Continue => {
             out.push_str("continue;\n");
+        }
+        Stmt::Return(e) => {
+            out.push_str(&format!(
+                "return {}{}\n",
+                e.as_ref().map(expr).unwrap_or_default(),
+                if e.is_some() { "" } else { ";" }
+            ));
         }
         Stmt::Block(list) => {
             out.push_str("{\n");

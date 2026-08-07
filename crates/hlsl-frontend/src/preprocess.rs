@@ -232,7 +232,6 @@ fn split_directive(line: &str) -> Option<(String, String)> {
 /// source (directives removed, active branches kept, numeric macros substituted).
 pub fn preprocess(src: &str) -> String {
     let mut macros: HashMap<String, String> = HashMap::new();
-    // Stack of (emit_before_this_if, is_branch_taken).
     let mut stack: Vec<(bool, bool)> = Vec::new();
     let mut emit = true;
     let mut out = String::new();
@@ -243,7 +242,7 @@ pub fn preprocess(src: &str) -> String {
     for line in src.lines() {
         let trimmed = line.trim_end();
         if trimmed.ends_with('\\') {
-            buf.push_str(&trimmed[..trimmed.len() - 1]);
+            buf.push_str(trimmed.strip_suffix('\\').unwrap_or(trimmed));
             buf.push(' ');
         } else {
             buf.push_str(line);
@@ -317,7 +316,139 @@ pub fn preprocess(src: &str) -> String {
             }
         }
     }
+    normalize(&out)
+}
+
+/// Strip the MilkDrop trailing-comma idiom.
+///
+/// Many real composite/warp shaders end a statement with a stray comma that
+/// bleeds into the next statement, e.g.
+///
+/// ```text
+/// ret = tex2D(sampler_main, uv).x,
+/// ret = lerp(GetBlur1(uv).x, ret, 0.5);
+/// ```
+///
+/// which the parser would otherwise read as a comma-operator chain and reject.
+/// A comma is dropped only when it opens a fresh statement: at zero paren /
+/// bracket depth and *not* inside a matrix/array initializer brace (a `{`
+/// opened after `=`, i.e. a literal). Commas inside `sampler_state { ... }`
+/// blocks are preserved; the parser consumes those separately.
+fn normalize(src: &str) -> String {
+    let b = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0usize;
+    let mut paren = 0i32;
+    let mut bracket = 0i32;
+    // True when the *innermost* open `{` is a literal/initializer brace (`= {`).
+    let mut literal: Vec<bool> = Vec::new();
+
+    while i < b.len() {
+        let c = b[i] as char;
+        // Copy comments through verbatim without scanning their content.
+        if c == '/' && i + 1 < b.len() {
+            let n = b[i + 1] as char;
+            if n == '/' {
+                while i < b.len() && b[i] != b'\n' {
+                    out.push(b[i] as char);
+                    i += 1;
+                }
+                continue;
+            } else if n == '*' {
+                out.push(b[i] as char);
+                i += 1;
+                out.push(b[i] as char);
+                i += 1;
+                while i + 1 < b.len() && !(b[i] as char == '*' && b[i + 1] as char == '/') {
+                    out.push(b[i] as char);
+                    i += 1;
+                }
+                if i + 1 < b.len() {
+                    out.push(b[i] as char);
+                    i += 1;
+                    out.push(b[i] as char);
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        match c {
+            '(' => {
+                paren += 1;
+                out.push(c);
+                i += 1;
+            }
+            ')' => {
+                paren -= 1;
+                out.push(c);
+                i += 1;
+            }
+            '[' => {
+                bracket += 1;
+                out.push(c);
+                i += 1;
+            }
+            ']' => {
+                bracket -= 1;
+                out.push(c);
+                i += 1;
+            }
+            '{' => {
+                let prev = prev_non_ws(src, i);
+                literal.push(prev == Some('='));
+                out.push(c);
+                i += 1;
+            }
+            '}' => {
+                literal.pop();
+                out.push(c);
+                i += 1;
+            }
+            ',' => {
+                let at_stmt = paren == 0 && bracket == 0 && literal.iter().all(|l| !*l);
+                if at_stmt && line_break_after(src, i) {
+                    // trailing comma opens a fresh statement: drop it.
+                    i += 1;
+                } else {
+                    out.push(c);
+                    i += 1;
+                }
+            }
+            _ => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
     out
+}
+
+/// The last non-whitespace character strictly before byte `idx` (comments included).
+fn prev_non_ws(src: &str, idx: usize) -> Option<char> {
+    let b = src.as_bytes();
+    let mut j = idx;
+    while j > 0 {
+        j -= 1;
+        let c = b[j] as char;
+        if !c.is_whitespace() {
+            return Some(c);
+        }
+    }
+    None
+}
+
+/// True when only whitespace (and at least one newline) follows byte `idx`.
+fn line_break_after(src: &str, idx: usize) -> bool {
+    let b = src.as_bytes();
+    let mut j = idx + 1;
+    while j < b.len() {
+        match b[j] as char {
+            '\n' => return true,
+            c if c.is_whitespace() => j += 1,
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// Replace object-like numeric macros (`#define WIDTH 512`) in a code line.

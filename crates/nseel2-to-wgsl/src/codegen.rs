@@ -326,8 +326,16 @@ fn call(name: &str, args: &[Expr]) -> Result<String, GenError> {
                 write!(out, "0.0").unwrap();
             } else {
                 let cond = expr(&args[0])?;
-                let t = if args.len() >= 2 { expr(&args[1])? } else { "0.0".to_string() };
-                let f = if args.len() >= 3 { expr(&args[2])? } else { "0.0".to_string() };
+                let t = if args.len() >= 2 {
+                    expr(&args[1])?
+                } else {
+                    "0.0".to_string()
+                };
+                let f = if args.len() >= 3 {
+                    expr(&args[2])?
+                } else {
+                    "0.0".to_string()
+                };
                 write!(out, "select({f}, {t}, {cond} != 0.0)").unwrap();
             }
         }

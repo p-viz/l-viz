@@ -1,6 +1,6 @@
 //! Recursive-descent parser for the MilkDrop subset of HLSL shader bodies.
 
-use crate::ast::{AssignOp, BinOp, Decl, Expr, ShaderProgram, Stmt, Ty, UnOp};
+use crate::ast::{AssignOp, BinOp, Decl, Expr, Function, Param, ShaderProgram, Stmt, Ty, UnOp};
 use crate::token::{Sym, TokKind, Token};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -30,8 +30,9 @@ pub fn parse(src: &str) -> Result<ShaderProgram> {
     let mut p = Parser { toks, idx: 0 };
 
     let mut body = Vec::new();
+    let mut functions = Vec::new();
 
-    // Preamble: leading global declarations / sampler declarations.
+    // Preamble: leading global declarations / sampler declarations / functions.
     loop {
         if p.peek().is_ident("shader_body") {
             p.idx += 1;
@@ -44,17 +45,15 @@ pub fn parse(src: &str) -> Result<ShaderProgram> {
             p.peek_ident(),
             Some("sampler" | "sampler2D" | "sampler3D" | "sampler1D" | "Texture2D" | "Texture3D")
         ) {
-            // `sampler NAME;`
-            p.idx += 1;
-            if p.peek_ident().is_some() {
-                p.idx += 1;
-            }
-            let _ = p.eat(Sym::Semi);
+            // `sampler NAME;` or `sampler NAME = sampler_state { ... };`
+            p.skip_sampler_decl();
             continue;
         }
         match p.peek_ident() {
             Some(name) if type_keyword(name).is_some() => {
-                if let Some(s) = p.statement()? {
+                if p.is_function_def() {
+                    functions.push(p.parse_function()?);
+                } else if let Some(s) = p.statement()? {
                     body.push(s);
                 }
             }
@@ -62,36 +61,24 @@ pub fn parse(src: &str) -> Result<ShaderProgram> {
         }
     }
 
-    if p.at(Sym::LBrace) {
+    let parsed_body = if p.at(Sym::LBrace) {
         p.idx += 1; // consume `{`
-        let mut depth = 1usize;
-        while depth > 0 {
-            match p.peek().kind {
-                TokKind::Sym(Sym::LBrace) => {
-                    depth += 1;
-                    p.idx += 1;
-                }
-                TokKind::Sym(Sym::RBrace) => {
-                    depth -= 1;
-                    p.idx += 1;
-                }
-                TokKind::End => break,
-                _ => {
-                    if let Some(s) = p.statement()? {
-                        body.push(s);
-                    }
-                }
-            }
-        }
+        let list = p.parse_block()?;
+        body.extend(list);
+        true
     } else {
         while p.peek().kind != TokKind::End {
-            if let Some(s) = p.statement()? {
+            if p.is_function_def() {
+                functions.push(p.parse_function()?);
+            } else if let Some(s) = p.statement()? {
                 body.push(s);
             }
         }
-    }
+        false
+    };
+    let _ = parsed_body;
 
-    Ok(ShaderProgram { body })
+    Ok(ShaderProgram { body, functions })
 }
 
 struct Parser {
@@ -228,6 +215,135 @@ impl Parser {
         })
     }
 
+    /// Parse a `{ ... }` statement block (function body or compound statement),
+    /// leaving the tokens positioned just past the closing `}`.
+    fn parse_block(&mut self) -> Result<Vec<Stmt>> {
+        let mut list = Vec::new();
+        while !self.at(Sym::RBrace) && self.peek().kind != TokKind::End {
+            if self.is_function_def() {
+                // Nested/helper definitions occasionally appear inside bodies;
+                // skip parsing them inline (they are not executed statements).
+                let _ = self.parse_function()?;
+            } else if let Some(s) = self.statement()? {
+                list.push(s);
+            }
+        }
+        self.expect(Sym::RBrace)?;
+        Ok(list)
+    }
+
+    /// True when the next tokens form a function definition `Ty Name (...)`.
+    fn is_function_def(&self) -> bool {
+        matches!(
+            (
+                self.toks.get(self.idx),
+                self.toks.get(self.idx + 1),
+                self.toks.get(self.idx + 2),
+            ),
+            (
+                Some(Token {
+                    kind: TokKind::Ident(t0),
+                    ..
+                }),
+                Some(Token {
+                    kind: TokKind::Ident(_),
+                    ..
+                }),
+                Some(Token {
+                    kind: TokKind::Sym(Sym::LParen),
+                    ..
+                }),
+            ) if type_keyword(t0).is_some()
+        )
+    }
+
+    /// Parse a user-defined function `RetTy name(param, ...) { body }`.
+    fn parse_function(&mut self) -> Result<Function> {
+        let ret_ty = type_keyword(self.peek_ident().unwrap()).unwrap();
+        self.idx += 1; // return type
+        let name = match self.peek_ident() {
+            Some(n) => {
+                let n = n.to_string();
+                self.idx += 1;
+                n
+            }
+            None => {
+                return Err(ParseError::Unexpected {
+                    pos: self.peek().pos,
+                    expected: "function name",
+                })
+            }
+        };
+        self.expect(Sym::LParen)?;
+        let mut params = Vec::new();
+        if !self.at(Sym::RParen) {
+            loop {
+                // Skip parameter attributes/qualifiers.
+                while matches!(
+                    self.peek_ident(),
+                    Some("in" | "out" | "inout" | "const" | "static")
+                ) {
+                    self.idx += 1;
+                }
+                let pty = match self.peek_ident().and_then(type_keyword) {
+                    Some(t) => {
+                        self.idx += 1;
+                        t
+                    }
+                    None => {
+                        return Err(ParseError::Unexpected {
+                            pos: self.peek().pos,
+                            expected: "parameter type",
+                        })
+                    }
+                };
+                let pname = match self.peek_ident() {
+                    Some(n) => {
+                        let n = n.to_string();
+                        self.idx += 1;
+                        n
+                    }
+                    None => {
+                        return Err(ParseError::Unexpected {
+                            pos: self.peek().pos,
+                            expected: "parameter name",
+                        })
+                    }
+                };
+                // Skip an optional array suffix `[N]`.
+                if self.eat(Sym::LBracket) {
+                    while !self.at(Sym::RBracket) && self.peek().kind != TokKind::End {
+                        self.idx += 1;
+                    }
+                    let _ = self.eat(Sym::RBracket);
+                }
+                params.push(Param {
+                    ty: pty,
+                    name: pname,
+                });
+                if !self.eat(Sym::Comma) {
+                    break;
+                }
+            }
+        }
+        self.expect(Sym::RParen)?;
+        // Skip an optional return-type semantics `: semantic` (rare).
+        if self.eat(Sym::Colon) {
+            while !self.at(Sym::LBrace) && self.peek().kind != TokKind::End {
+                self.idx += 1;
+            }
+        }
+        self.expect(Sym::LBrace)?;
+        let body = self.parse_block()?;
+        let _ = self.eat(Sym::Semi);
+        Ok(Function {
+            ret_ty,
+            name,
+            params,
+            body,
+        })
+    }
+
     /// Declare `float a = 1, b = 2;` (or `if`, `{`, or an expression).
     fn statement(&mut self) -> Result<Option<Stmt>> {
         let s = self.statement_inner()?;
@@ -269,6 +385,15 @@ impl Parser {
             self.expect(Sym::RBrace)?;
             return Ok(Some(Stmt::Block(list)));
         }
+        if matches!(
+            self.peek_ident(),
+            Some("sampler" | "sampler1D" | "sampler2D" | "sampler3D")
+        ) {
+            // `sampler NAME = sampler_state { ... };` — a resource declaration,
+            // not executable code.
+            self.skip_sampler_decl();
+            return Ok(None);
+        }
         if let Some(name) = self.peek_ident() {
             if name == "const" || name == "static" {
                 self.idx += 1; // skip qualifier
@@ -295,6 +420,15 @@ impl Parser {
                 self.idx += 1;
                 return Ok(Some(Stmt::Continue));
             }
+            if name == "return" {
+                self.idx += 1;
+                if self.at(Sym::Semi) {
+                    self.idx += 1;
+                    return Ok(Some(Stmt::Return(None)));
+                }
+                let e = self.expr()?;
+                return Ok(Some(Stmt::Return(Some(e))));
+            }
             if type_keyword(name).is_some() {
                 return self.parse_stmt_decls().map(Some);
             }
@@ -314,6 +448,39 @@ impl Parser {
             return Ok(Some(Stmt::Assign { lhs: expr, op, rhs }));
         }
         Ok(Some(Stmt::Expr(expr)))
+    }
+
+    /// Skip a full `sampler NAME [= sampler_state { ... }];` resource declaration.
+    fn skip_sampler_decl(&mut self) {
+        self.idx += 1; // type keyword (`sampler`, `sampler2D`, ...)
+        if self.peek_ident().is_some() {
+            self.idx += 1; // declared name
+        }
+        if self.eat(Sym::Eq) {
+            // `sampler_state { ADDRESSU = WRAP; ... };` — skip to the closing `;`
+            // at brace depth 0.
+            let mut depth = 0i32;
+            loop {
+                match self.peek().kind {
+                    TokKind::End => break,
+                    TokKind::Sym(Sym::LBrace) => {
+                        depth += 1;
+                        self.idx += 1;
+                    }
+                    TokKind::Sym(Sym::RBrace) => {
+                        depth -= 1;
+                        self.idx += 1;
+                    }
+                    TokKind::Sym(Sym::Semi) if depth <= 0 => {
+                        self.idx += 1;
+                        break;
+                    }
+                    _ => self.idx += 1,
+                }
+            }
+        } else {
+            let _ = self.eat(Sym::Semi);
+        }
     }
 
     fn peek_assign_op(&self) -> Option<AssignOp> {
@@ -555,9 +722,8 @@ impl Parser {
 /// Matrices (`float2x2`, ...) are not supported and return `None`.
 fn type_keyword(name: &str) -> Option<Ty> {
     match name {
-        "float" | "half" | "int" | "uint" | "bool" | "float1" | "half1" | "int1" | "uint1" | "bool1" | "double" => {
-            Some(Ty::Scalar)
-        }
+        "float" | "half" | "int" | "uint" | "bool" | "float1" | "half1" | "int1" | "uint1"
+        | "bool1" | "double" => Some(Ty::Scalar),
         "float2" | "half2" | "int2" | "uint2" | "bool2" => Some(Ty::Vec2),
         "float3" | "half3" | "int3" | "uint3" | "bool3" => Some(Ty::Vec3),
         "float4" | "half4" | "int4" | "uint4" | "bool4" => Some(Ty::Vec4),

@@ -288,6 +288,10 @@ impl Parser {
     }
 
     fn unary(&mut self) -> Result<Expr, ParseError> {
+        if self.eat(&Tok::Plus) {
+            // Unary `+` is a numeric identity (`*+.5`, `-+x`, `+.2`).
+            return self.unary();
+        }
         if self.eat(&Tok::Minus) {
             let inner = self.unary()?;
             return Ok(Expr::Unary(UnOp::Neg, Box::new(inner)));
@@ -400,7 +404,17 @@ impl Parser {
             return Ok(Vec::new());
         }
         let mut args = vec![self.assign()?];
-        while self.eat(&Tok::Comma) || self.eat(&Tok::Semi) {
+        // NS-EEL2 shaders separate call arguments with `,` and often runs of
+        // `;` (embedded statement bodies, e.g. the multi-statement arms of
+        // `if (cond, then; else)`). Skip any run of separators.
+        loop {
+            let mut advanced = false;
+            while self.eat(&Tok::Comma) || self.eat(&Tok::Semi) {
+                advanced = true;
+            }
+            if !advanced || self.peek() == Some(&Tok::RParen) {
+                break;
+            }
             args.push(self.assign()?);
         }
         Ok(args)
@@ -416,7 +430,6 @@ pub fn parse(src: &str) -> Result<Program, ParseError> {
     let mut parser = Parser { toks, pos: 0 };
     parser.program()
 }
-
 
 #[cfg(test)]
 mod tests {

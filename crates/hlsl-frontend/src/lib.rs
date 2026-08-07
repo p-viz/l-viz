@@ -9,7 +9,7 @@ pub mod parser;
 pub mod preprocess;
 mod token;
 
-pub use ast::{AssignOp, BinOp, Expr, ShaderProgram, Stmt, Ty, UnOp};
+pub use ast::{AssignOp, BinOp, Expr, Function, Param, ShaderProgram, Stmt, Ty, UnOp};
 pub use parser::{parse, ParseError};
 pub use preprocess::preprocess;
 
