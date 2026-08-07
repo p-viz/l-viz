@@ -152,6 +152,7 @@ impl Interpreter {
                             0.0
                         }
                     }
+                    UnOp::BitNot => ((v as i64) ^ -1) as f64,
                 })
             }
             Expr::Binary(op, lhs, rhs) => self.eval_binary(*op, lhs, rhs, scope),
@@ -193,6 +194,11 @@ impl Interpreter {
             let r = self.eval(rhs, scope)?;
             return Ok((l as i64 | r as i64) as f64);
         }
+        if op == BinOp::BitXor {
+            let l = self.eval(lhs, scope)?;
+            let r = self.eval(rhs, scope)?;
+            return Ok((l as i64 ^ r as i64) as f64);
+        }
 
         let l = self.eval(lhs, scope)?;
         let r = self.eval(rhs, scope)?;
@@ -208,6 +214,7 @@ impl Interpreter {
             BinOp::LtEq => (l <= r) as u8 as f64,
             BinOp::Gt => (l > r) as u8 as f64,
             BinOp::GtEq => (l >= r) as u8 as f64,
+            BinOp::BitXor => (l as i64 ^ r as i64) as f64,
             BinOp::BoolAnd | BinOp::BoolOr | BinOp::BitAnd | BinOp::BitOr => {
                 unreachable!("handled above")
             }

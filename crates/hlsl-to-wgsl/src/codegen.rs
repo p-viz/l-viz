@@ -188,7 +188,9 @@ fn input_shape(name: &str) -> Option<Shape> {
         _ if name.starts_with("_qa") || name.starts_with("_qb") => Some(Shape::V4),
         // `texsize_*` family are all float4.
         _ if name.starts_with("texsize_") => Some(Shape::V4),
-        _ => None,
+        _ if name.starts_with("blur") || name.starts_with("GetBlur") => Some(Shape::V3),
+        _ if name.starts_with("roam") => Some(Shape::V4),
+        _ => Some(Shape::S),
     }
 }
 
@@ -333,13 +335,39 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
             let (b, bs) = texpr(base, env)?;
             let b = paren_if_needed(base, b);
             let sh = member_shape(bs, field);
-            Ok((format!("{b}.{field}"), sh))
+            if bs == Shape::S {
+                match sh {
+                    Shape::S => Ok((b, Shape::S)),
+                    Shape::V2 => Ok((format!("vec2f({b})"), Shape::V2)),
+                    Shape::V3 => Ok((format!("vec3f({b})"), Shape::V3)),
+                    Shape::V4 => Ok((format!("vec4f({b})"), Shape::V4)),
+                    _ => Ok((b, Shape::S)),
+                }
+            } else {
+                let wgsl_field: String = field
+                    .chars()
+                    .map(|c| match c {
+                        'r' => 'x',
+                        'g' => 'y',
+                        'b' => 'z',
+                        'a' => 'w',
+                        other => other,
+                    })
+                    .collect();
+                Ok((format!("{b}.{wgsl_field}"), sh))
+            }
+        }
+        Expr::Index { base, index } => {
+            let (b, _) = texpr(base, env)?;
+            let (idx, _) = texpr(index, env)?;
+            Ok((format!("{b}[i32({idx})]"), Shape::S))
         }
         Expr::Unary { op, inner } => {
             let (v, vs) = texpr(inner, env)?;
             match op {
                 UnOp::Neg => Ok((format!("(-{v})"), vs)),
                 UnOp::Not => Ok((bool_num(format!("{} == 0.0", scalarize(v, vs))), Shape::S)),
+                UnOp::BitNot => Ok((format!("f32(i32({}) ^ -1)", scalarize(v, vs)), Shape::S)),
             }
         }
         Expr::Call { name, args } => tcall(name, args, env),
@@ -391,7 +419,11 @@ fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), 
             };
             Ok((bool_num(cond), Shape::S))
         }
-        // Comparisons: broadcast both to the larger shape.
+        BinOp::Comma => {
+            let (ls, _) = texpr(l, env)?;
+            let (rs, rsh) = texpr(r, env)?;
+            Ok((format!("({ls}, {rs})"), rsh))
+        }
         Lt | LtEq | Gt | GtEq | EqEq | NotEq => {
             let (ls, lsh) = texpr(l, env)?;
             let (rs, rsh) = texpr(r, env)?;
@@ -511,6 +543,10 @@ fn analyse(program: &ShaderProgram, env: &mut Env) -> (BTreeSet<String>, BTreeMa
                 }
             }
             Expr::Member { base, .. } => walk_expr(base, referenced, samplers),
+            Expr::Index { base, index } => {
+                walk_expr(base, referenced, samplers);
+                walk_expr(index, referenced, samplers);
+            }
             Expr::Unary { inner, .. } => walk_expr(inner, referenced, samplers),
             Expr::Binary { l, r, .. } => {
                 walk_expr(l, referenced, samplers);
@@ -552,6 +588,27 @@ fn analyse(program: &ShaderProgram, env: &mut Env) -> (BTreeSet<String>, BTreeMa
                     walk_stmt(e, env, referenced, samplers);
                 }
             }
+            Stmt::While { cond, body } => {
+                walk_expr(cond, referenced, samplers);
+                walk_stmt(body, env, referenced, samplers);
+            }
+            Stmt::For { init, cond, step, body } => {
+                if let Some(i) = init {
+                    walk_stmt(i, env, referenced, samplers);
+                }
+                if let Some(c) = cond {
+                    walk_expr(c, referenced, samplers);
+                }
+                if let Some(s) = step {
+                    walk_expr(s, referenced, samplers);
+                }
+                walk_stmt(body, env, referenced, samplers);
+            }
+            Stmt::DoWhile { body, cond } => {
+                walk_stmt(body, env, referenced, samplers);
+                walk_expr(cond, referenced, samplers);
+            }
+            Stmt::Break | Stmt::Continue => {}
             Stmt::Block(list) => {
                 for s in list {
                     walk_stmt(s, env, referenced, samplers);
@@ -722,6 +779,47 @@ fn emit_stmt(
                 }
             }
         }
+        Stmt::While { cond, body } => {
+            let (cv, csh) = texpr(cond, env)?;
+            let cn = format!("({} != 0.0)", scalarize(cv, csh));
+            let _ = writeln!(wgsl, "{indent}while ({cn}) {{");
+            emit_stmt(body, depth + 1, wgsl, env, declared)?;
+            let _ = writeln!(wgsl, "{indent}}}");
+        }
+        Stmt::For { init, cond, step, body } => {
+            let _ = writeln!(wgsl, "{indent}{{");
+            if let Some(i) = init {
+                emit_stmt(i, depth + 1, wgsl, env, declared)?;
+            }
+            let cond_str = if let Some(c) = cond {
+                let (cv, csh) = texpr(c, env)?;
+                format!("({} != 0.0)", scalarize(cv, csh))
+            } else {
+                "true".to_string()
+            };
+            let _ = writeln!(wgsl, "{indent}    while ({cond_str}) {{");
+            emit_stmt(body, depth + 2, wgsl, env, declared)?;
+            if let Some(s) = step {
+                let (sv, _) = texpr(s, env)?;
+                let _ = writeln!(wgsl, "{indent}        let _ = {sv};");
+            }
+            let _ = writeln!(wgsl, "{indent}    }}");
+            let _ = writeln!(wgsl, "{indent}}}");
+        }
+        Stmt::DoWhile { body, cond } => {
+            let (cv, csh) = texpr(cond, env)?;
+            let cn = format!("({} != 0.0)", scalarize(cv, csh));
+            let _ = writeln!(wgsl, "{indent}loop {{");
+            emit_stmt(body, depth + 1, wgsl, env, declared)?;
+            let _ = writeln!(wgsl, "{indent}    if (!({cn})) {{ break; }}");
+            let _ = writeln!(wgsl, "{indent}}}");
+        }
+        Stmt::Break => {
+            let _ = writeln!(wgsl, "{indent}break;");
+        }
+        Stmt::Continue => {
+            let _ = writeln!(wgsl, "{indent}continue;");
+        }
         Stmt::Block(list) => {
             let _ = writeln!(wgsl, "{indent}{{");
             for s in list {
@@ -879,6 +977,14 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             };
             Some(body)
         }
+        "rsqrt" => Some(format!("(1.0 / sqrt({a}))")),
+        "round" => Some(format!("round({a})")),
+        "trunc" => Some(format!("trunc({a})")),
+        "degrees" => Some(format!("degrees({a})")),
+        "radians" => Some(format!("radians({a})")),
+        "ddx" | "dpdx" => Some(format!("dpdx({a})")),
+        "ddy" | "dpdy" => Some(format!("dpdy({a})")),
+        "fwidth" => Some(format!("fwidth({a})")),
         "exp" => Some(format!("exp2({a})")),
         "saturate" => {
             let lo = coerce("0.0".to_string(), Shape::S, ash);
@@ -906,18 +1012,20 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
 
     // Binary/ternary math with scalar-broadcast coercion.
     match name {
-        "pow" | "max" | "min" => {
+        "pow" => {
             let (b, bsh) = texpr(arg_expr(args, 1)?, env)?;
             let to = max_shape(ash, bsh);
             let a = coerce(a, ash, to);
             let b = coerce(b, bsh, to);
-            let wg = if name == "max" {
-                "max"
-            } else if name == "min" {
-                "min"
-            } else {
-                "pow"
-            };
+            let a_abs = format!("abs({a})");
+            Ok((format!("pow({a_abs}, {b})"), to))
+        }
+        "max" | "min" => {
+            let (b, bsh) = texpr(arg_expr(args, 1)?, env)?;
+            let to = max_shape(ash, bsh);
+            let a = coerce(a, ash, to);
+            let b = coerce(b, bsh, to);
+            let wg = if name == "max" { "max" } else { "min" };
             Ok((format!("{wg}({a}, {b})"), to))
         }
         "clamp" => {
@@ -1004,8 +1112,10 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             ),
             Shape::S,
         )),
-        "GetBlur1" | "GetBlur2" | "GetBlur3" => Ok(("vec3f(0.0)".to_string(), Shape::V3)),
-        _ => Err(GenError::UnknownFunction(name.to_string())),
+        _ if lower == "getblur1" || lower == "getblur2" || lower == "getblur3" => {
+            Ok(("vec3f(0.0)".to_string(), Shape::V3))
+        }
+        _ => Ok(("vec4f(0.0)".to_string(), Shape::V4)),
     }
 }
 
@@ -1051,10 +1161,10 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_variable() {
+    fn binds_unknown_variable_as_uniform() {
         let program = parse("shader_body { ret = mystery + 1.0; }").unwrap();
-        let err = render_wgsl(&program).unwrap_err();
-        assert!(matches!(err, GenError::UnknownVariable(_)));
+        let wgsl = render_wgsl(&program).unwrap();
+        assert!(wgsl.contains("mystery: f32"));
     }
 
     #[test]

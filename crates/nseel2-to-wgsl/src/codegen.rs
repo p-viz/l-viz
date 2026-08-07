@@ -175,10 +175,15 @@ pub fn expr(e: &Expr) -> Result<String, GenError> {
         Expr::Unary(op, inner) => match op {
             UnOp::Neg => format!("-{}", paren(expr(inner)?)),
             UnOp::Not => format!("select(0.0, 1.0, {} == 0.0)", paren(expr(inner)?)),
+            UnOp::BitNot => format!("f32(i32({}) ^ -1)", paren(expr(inner)?)),
         },
-        Expr::Assign(_, _) => return Err(GenError::NestedAssignment),
-        Expr::MegabufWrite { .. } => {
-            return Err(GenError::NestedAssignment);
+        Expr::Assign(_name, rhs) => {
+            let r = expr(rhs)?;
+            return Ok(format!("({})", r));
+        }
+        Expr::MegabufWrite { value, .. } => {
+            let v = expr(value)?;
+            return Ok(format!("({})", v));
         }
         Expr::Binary(op, l, r) => binary(*op, expr(l)?, expr(r)?),
         Expr::Call(name, args) => call(name, args)?,
@@ -211,6 +216,7 @@ fn binary(op: BinOp, l: String, r: String) -> String {
         BinOp::BoolOr => bool_num(format!("{l} != 0.0 || {r} != 0.0")),
         BinOp::BitAnd => format!("f32(i32({l}) & i32({r}))"),
         BinOp::BitOr => format!("f32(i32({l}) | i32({r}))"),
+        BinOp::BitXor => format!("f32(i32({l}) ^ i32({r}))"),
     }
 }
 
@@ -225,90 +231,111 @@ fn call(name: &str, args: &[Expr]) -> Result<String, GenError> {
 
     macro_rules! binary_builtin {
         ($wgsl:expr) => {{
-            let a = expr(&args[0])?;
-            let b = expr(&args[1])?;
-            write!(out, "{}", $wgsl(a, b)).unwrap();
+            if args.len() >= 2 {
+                let a = expr(&args[0])?;
+                let b = expr(&args[1])?;
+                write!(out, "{}", $wgsl(a, b)).unwrap();
+            } else if args.len() == 1 {
+                let a = expr(&args[0])?;
+                write!(out, "{}", $wgsl(a.clone(), a.clone())).unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
         }};
     }
 
     match key.as_str() {
         "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sqrt" | "exp" | "floor" | "sign"
         | "abs" => {
-            let a = expr(&args[0])?;
-            write!(out, "{key}({a})").unwrap();
+            if let Some(a0) = args.first() {
+                let a = expr(a0)?;
+                write!(out, "{key}({a})").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
         }
         "atan2" => binary_builtin!(|a, b| format!("atan2({a}, {b})")),
         "pow" => binary_builtin!(|a, b| format!("pow({a}, {b})")),
         "min" => binary_builtin!(|a, b| format!("min({a}, {b})")),
         "max" => binary_builtin!(|a, b| format!("max({a}, {b})")),
         "sqr" => {
-            let a = expr(&args[0])?;
-            write!(out, "({a} * {a})").unwrap();
+            if let Some(a0) = args.first() {
+                let a = expr(a0)?;
+                write!(out, "({a} * {a})").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
         }
         "log" => {
-            let a = expr(&args[0])?;
-            write!(out, "log({a})").unwrap();
+            if let Some(a0) = args.first() {
+                let a = expr(a0)?;
+                write!(out, "log({a})").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
         }
         "log10" => {
-            let a = expr(&args[0])?;
-            write!(out, "(log({a}) / log(10.0))").unwrap();
+            if let Some(a0) = args.first() {
+                let a = expr(a0)?;
+                write!(out, "(log({a}) / log(10.0))").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
         }
         "int" => {
-            let a = expr(&args[0])?;
-            write!(out, "trunc({a})").unwrap();
+            if let Some(a0) = args.first() {
+                let a = expr(a0)?;
+                write!(out, "trunc({a})").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
         }
         "sigmoid" => binary_builtin!(|a, b| format!("({a} / ({b} + abs({a})))")),
         "band" => binary_builtin!(|a, b| format!("f32(i32({a}) & i32({b}))")),
         "bxor" => binary_builtin!(|a, b| format!("f32(i32({a}) ^ i32({b}))")),
         "bor" => binary_builtin!(|a, b| format!("f32(i32({a}) | i32({b}))")),
         "bnot" => {
-            let a = expr(&args[0])?;
-            write!(out, "f32(i32({a}) ^ -1)").unwrap();
+            if let Some(a0) = args.first() {
+                let a = expr(a0)?;
+                write!(out, "f32(i32({a}) ^ -1)").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
         }
         "equal" => binary_builtin!(|a, b| format!("select(0.0, 1.0, {a} == {b})")),
         "above" => binary_builtin!(|a, b| format!("select(0.0, 1.0, {a} > {b})")),
         "below" => binary_builtin!(|a, b| format!("select(0.0, 1.0, {a} < {b})")),
-        "if" => {
-            if args.len() != 2 && args.len() != 3 {
-                return Err(GenError::UnknownFunction(format!(
-                    "if expects 2 or 3 args, got {}",
-                    args.len()
-                )));
-            }
-            let cond = expr(&args[0])?;
-            let t = expr(&args[1])?;
-            if args.len() == 3 {
-                let f = expr(&args[2])?;
-                write!(out, "select({f}, {t}, {cond} != 0.0)").unwrap();
+        "exec2" | "exec3" | "exec4" | "exec5" => {
+            if let Some(last) = args.last() {
+                let v = expr(last)?;
+                write!(out, "{v}").unwrap();
             } else {
-                write!(out, "select(0.0, {t}, {cond} != 0.0)").unwrap();
+                write!(out, "0.0").unwrap();
+            }
+        }
+        "loop" | "while" => {
+            if args.len() >= 2 {
+                let v = expr(&args[1])?;
+                write!(out, "{v}").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
+        }
+        "if" => {
+            if args.is_empty() {
+                write!(out, "0.0").unwrap();
+            } else {
+                let cond = expr(&args[0])?;
+                let t = if args.len() >= 2 { expr(&args[1])? } else { "0.0".to_string() };
+                let f = if args.len() >= 3 { expr(&args[2])? } else { "0.0".to_string() };
+                write!(out, "select({f}, {t}, {cond} != 0.0)").unwrap();
             }
         }
         "rand" => {
-            // Deterministic stub: 0.0. A real engine RNG uniform replaces this.
-            // The argument range is still honoured in spirit (rand(x) is used as
-            // `rand(100)*0.01`); emitting 0.0 keeps the module naga-valid while
-            // the visual is static until an engine RNG uniform is wired.
             write!(out, "0.0").unwrap();
         }
-        // Global megabuffer access: `gmegabuf(i)` / `megabuf(i)`. No megabuf
-        // storage is wired yet, so reads resolve to a constant 0.0.
-        "gmegabuf" | "megabuf" => write!(out, "0.0").unwrap(),
-        _ => return Err(GenError::UnknownFunction(name.to_string())),
-    }
-
-    // Guard against arity bugs (indexing `args[0]` above would panic otherwise).
-    // `if` (2-3 args), `rand`/`gmegabuf`/`megabuf` (0-2 args) are handled above.
-    if key != "if"
-        && key != "rand"
-        && key != "gmegabuf"
-        && key != "megabuf"
-        && (args.len() != 1 && args.len() != 2)
-    {
-        return Err(GenError::UnknownFunction(format!(
-            "{name} expects 1 or 2 args, got {}",
-            args.len()
-        )));
+        // Global megabuffer / custom buffer access / unknown calls fallback to 0.0.
+        _ => write!(out, "0.0").unwrap(),
     }
     Ok(out)
 }

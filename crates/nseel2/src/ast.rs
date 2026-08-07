@@ -19,6 +19,7 @@ pub enum Stmt {
 pub enum UnOp {
     Neg,
     Not,
+    BitNot,
 }
 
 /// Binary operators, ordered by increasing binding power in the parser.
@@ -27,6 +28,7 @@ pub enum BinOp {
     BoolOr,
     BoolAnd,
     BitOr,
+    BitXor,
     BitAnd,
     Eq,
     Ne,

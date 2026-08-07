@@ -237,10 +237,27 @@ pub fn preprocess(src: &str) -> String {
     let mut emit = true;
     let mut out = String::new();
 
-    for raw in src.lines() {
-        let Some((kind, arg)) = split_directive(raw).filter(|(k, _)| !k.is_empty()) else {
+    // Combine lines ending with backslash `\`.
+    let mut lines = Vec::new();
+    let mut buf = String::new();
+    for line in src.lines() {
+        let trimmed = line.trim_end();
+        if trimmed.ends_with('\\') {
+            buf.push_str(&trimmed[..trimmed.len() - 1]);
+            buf.push(' ');
+        } else {
+            buf.push_str(line);
+            lines.push(std::mem::take(&mut buf));
+        }
+    }
+    if !buf.is_empty() {
+        lines.push(buf);
+    }
+
+    for raw in lines {
+        let Some((kind, arg)) = split_directive(&raw).filter(|(k, _)| !k.is_empty()) else {
             if emit {
-                let line = substitute(raw, &macros);
+                let line = substitute(&raw, &macros);
                 out.push_str(&line);
                 out.push('\n');
             }

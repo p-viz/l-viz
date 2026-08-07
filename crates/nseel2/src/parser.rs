@@ -124,18 +124,37 @@ impl Parser {
 
     fn assign(&mut self) -> Result<Expr, ParseError> {
         let lhs = self.or()?;
-        if !self.eat(&Tok::Assign) {
+        let compound_op = if self.eat(&Tok::Assign) {
+            None
+        } else if self.eat(&Tok::PlusEq) {
+            Some(BinOp::Add)
+        } else if self.eat(&Tok::MinusEq) {
+            Some(BinOp::Sub)
+        } else if self.eat(&Tok::StarEq) {
+            Some(BinOp::Mul)
+        } else if self.eat(&Tok::SlashEq) {
+            Some(BinOp::Div)
+        } else if self.eat(&Tok::PercentEq) {
+            Some(BinOp::Mod)
+        } else {
             return Ok(lhs);
-        }
+        };
+
         match lhs {
-            // `megabuf(i) = v` / `gmegabuf(i) = v` write to the global megabuf.
-            Expr::Call(name, mut args) if is_megabuf(&name) => {
+            Expr::Call(name, mut args) => {
                 let index = if args.len() == 1 {
                     args.remove(0)
                 } else {
                     return Err(self.error("megabuf takes a single index"));
                 };
-                let value = self.assign()?;
+                let mut value = self.assign()?;
+                if let Some(op) = compound_op {
+                    value = Expr::Binary(
+                        op,
+                        Box::new(Expr::Call(name.clone(), vec![index.clone()])),
+                        Box::new(value),
+                    );
+                }
                 Ok(Expr::MegabufWrite {
                     buffer: name,
                     index: Box::new(index),
@@ -143,7 +162,10 @@ impl Parser {
                 })
             }
             Expr::Var(name) => {
-                let rhs = self.assign()?;
+                let mut rhs = self.assign()?;
+                if let Some(op) = compound_op {
+                    rhs = Expr::Binary(op, Box::new(Expr::Var(name.clone())), Box::new(rhs));
+                }
                 Ok(Expr::Assign(name, Box::new(rhs)))
             }
             _ => Err(self.error("assignment target must be a variable")),
@@ -169,10 +191,19 @@ impl Parser {
     }
 
     fn bor(&mut self) -> Result<Expr, ParseError> {
-        let mut lhs = self.band()?;
+        let mut lhs = self.bxor()?;
         while self.eat(&Tok::Pipe) {
-            let rhs = self.band()?;
+            let rhs = self.bxor()?;
             lhs = Expr::Binary(BinOp::BitOr, Box::new(lhs), Box::new(rhs));
+        }
+        Ok(lhs)
+    }
+
+    fn bxor(&mut self) -> Result<Expr, ParseError> {
+        let mut lhs = self.band()?;
+        while self.eat(&Tok::Caret) {
+            let rhs = self.band()?;
+            lhs = Expr::Binary(BinOp::BitXor, Box::new(lhs), Box::new(rhs));
         }
         Ok(lhs)
     }
@@ -265,7 +296,69 @@ impl Parser {
             let inner = self.unary()?;
             return Ok(Expr::Unary(UnOp::Not, Box::new(inner)));
         }
-        self.primary()
+        if self.eat(&Tok::Tilde) {
+            let inner = self.unary()?;
+            return Ok(Expr::Unary(UnOp::BitNot, Box::new(inner)));
+        }
+        if self.eat(&Tok::PlusPlus) {
+            let inner = self.primary()?;
+            if let Expr::Var(name) = inner {
+                return Ok(Expr::Assign(
+                    name.clone(),
+                    Box::new(Expr::Binary(
+                        BinOp::Add,
+                        Box::new(Expr::Var(name)),
+                        Box::new(Expr::Num(1.0)),
+                    )),
+                ));
+            }
+        }
+        if self.eat(&Tok::MinusMinus) {
+            let inner = self.primary()?;
+            if let Expr::Var(name) = inner {
+                return Ok(Expr::Assign(
+                    name.clone(),
+                    Box::new(Expr::Binary(
+                        BinOp::Sub,
+                        Box::new(Expr::Var(name)),
+                        Box::new(Expr::Num(1.0)),
+                    )),
+                ));
+            }
+        }
+        self.postfix()
+    }
+
+    fn postfix(&mut self) -> Result<Expr, ParseError> {
+        let mut expr = self.primary()?;
+        loop {
+            if self.eat(&Tok::PlusPlus) {
+                if let Expr::Var(name) = &expr {
+                    expr = Expr::Assign(
+                        name.clone(),
+                        Box::new(Expr::Binary(
+                            BinOp::Add,
+                            Box::new(Expr::Var(name.clone())),
+                            Box::new(Expr::Num(1.0)),
+                        )),
+                    );
+                }
+            } else if self.eat(&Tok::MinusMinus) {
+                if let Expr::Var(name) = &expr {
+                    expr = Expr::Assign(
+                        name.clone(),
+                        Box::new(Expr::Binary(
+                            BinOp::Sub,
+                            Box::new(Expr::Var(name.clone())),
+                            Box::new(Expr::Num(1.0)),
+                        )),
+                    );
+                }
+            } else {
+                break;
+            }
+        }
+        Ok(expr)
     }
 
     fn primary(&mut self) -> Result<Expr, ParseError> {
@@ -278,6 +371,12 @@ impl Parser {
                         return Err(self.error("expected `)` after function arguments"));
                     }
                     Ok(Expr::Call(name, args))
+                } else if self.eat(&Tok::LBracket) {
+                    let index = self.assign()?;
+                    if !self.eat(&Tok::RBracket) {
+                        return Err(self.error("expected `]` after index expression"));
+                    }
+                    Ok(Expr::Call(name, vec![index]))
                 } else {
                     Ok(Expr::Var(name))
                 }
@@ -301,7 +400,7 @@ impl Parser {
             return Ok(Vec::new());
         }
         let mut args = vec![self.assign()?];
-        while self.eat(&Tok::Comma) {
+        while self.eat(&Tok::Comma) || self.eat(&Tok::Semi) {
             args.push(self.assign()?);
         }
         Ok(args)
@@ -318,11 +417,6 @@ pub fn parse(src: &str) -> Result<Program, ParseError> {
     parser.program()
 }
 
-/// Whether a function name refers to the global megabuffer.
-fn is_megabuf(name: &str) -> bool {
-    let l = name.to_ascii_lowercase();
-    l == "megabuf" || l == "gmegabuf"
-}
 
 #[cfg(test)]
 mod tests {
@@ -405,5 +499,14 @@ mod tests {
     #[test]
     fn rejects_assignment_to_non_variable() {
         assert!(parse("(a+b)=3;").is_err());
+    }
+
+    #[test]
+    fn parses_compound_assignment_and_indexing() {
+        let p = parse_ok("x += 1; dir *= -1; megabuf[i] = ~a ^ b;");
+        assert_eq!(p.0.len(), 3);
+        assert!(matches!(p.0[0], Stmt::Expr(Expr::Assign(..))));
+        assert!(matches!(p.0[1], Stmt::Expr(Expr::Assign(..))));
+        assert!(matches!(p.0[2], Stmt::Expr(Expr::MegabufWrite { .. })));
     }
 }

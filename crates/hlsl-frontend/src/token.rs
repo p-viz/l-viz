@@ -63,6 +63,11 @@ pub enum Sym {
     GreaterEq,
     ShiftL,
     ShiftR,
+    PlusPlus,
+    MinusMinus,
+    Tilde,
+    LBracket,
+    RBracket,
 }
 
 /// Errors produced while lexing.
@@ -149,6 +154,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
             c => {
                 it.next();
                 let sym = match c {
+                    '[' => Sym::LBracket,
+                    ']' => Sym::RBracket,
                     '(' => Sym::LParen,
                     ')' => Sym::RParen,
                     '{' => Sym::LBrace,
@@ -166,6 +173,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, LexError> {
                     '&' => Sym::Amp,
                     '|' => Sym::Pipe,
                     '^' => Sym::Caret,
+                    '~' => Sym::Tilde,
                     '!' => Sym::Exclaim,
                     '<' => Sym::Less,
                     '>' => Sym::Greater,
@@ -281,6 +289,13 @@ fn combine_two_char_ops(toks: Vec<Token>) -> Vec<Token> {
                     iter.next();
                     Some(Sym::PlusEq)
                 }
+                Some(Token {
+                    kind: TokKind::Sym(Sym::Plus),
+                    ..
+                }) => {
+                    iter.next();
+                    Some(Sym::PlusPlus)
+                }
                 _ => None,
             },
             TokKind::Sym(Sym::Minus) => match iter.peek() {
@@ -290,6 +305,13 @@ fn combine_two_char_ops(toks: Vec<Token>) -> Vec<Token> {
                 }) => {
                     iter.next();
                     Some(Sym::MinusEq)
+                }
+                Some(Token {
+                    kind: TokKind::Sym(Sym::Minus),
+                    ..
+                }) => {
+                    iter.next();
+                    Some(Sym::MinusMinus)
                 }
                 _ => None,
             },

@@ -28,6 +28,13 @@ pub enum Tok {
     Ident(String),
     // Assignment.
     Assign,
+    PlusEq,
+    MinusEq,
+    StarEq,
+    SlashEq,
+    PercentEq,
+    PlusPlus,
+    MinusMinus,
     // Arithmetic.
     Plus,
     Minus,
@@ -37,6 +44,8 @@ pub enum Tok {
     // Bitwise.
     Pipe,
     Amp,
+    Caret,
+    Tilde,
     // Logical NOT (also used in `!=`).
     Bang,
     // Relational.
@@ -55,6 +64,8 @@ pub enum Tok {
     Comma,
     LParen,
     RParen,
+    LBracket,
+    RBracket,
 }
 
 /// Hand-written lexer over a byte slice.
@@ -185,21 +196,56 @@ impl<'a> Lexer<'a> {
                 self.bump();
                 Tok::Assign
             }
+            b'+' if self.peek2() == Some(b'=') => {
+                self.bump();
+                self.bump();
+                Tok::PlusEq
+            }
+            b'+' if self.peek2() == Some(b'+') => {
+                self.bump();
+                self.bump();
+                Tok::PlusPlus
+            }
             b'+' => {
                 self.bump();
                 Tok::Plus
+            }
+            b'-' if self.peek2() == Some(b'=') => {
+                self.bump();
+                self.bump();
+                Tok::MinusEq
+            }
+            b'-' if self.peek2() == Some(b'-') => {
+                self.bump();
+                self.bump();
+                Tok::MinusMinus
             }
             b'-' => {
                 self.bump();
                 Tok::Minus
             }
+            b'*' if self.peek2() == Some(b'=') => {
+                self.bump();
+                self.bump();
+                Tok::StarEq
+            }
             b'*' => {
                 self.bump();
                 Tok::Star
             }
+            b'/' if self.peek2() == Some(b'=') => {
+                self.bump();
+                self.bump();
+                Tok::SlashEq
+            }
             b'/' => {
                 self.bump();
                 Tok::Slash
+            }
+            b'%' if self.peek2() == Some(b'=') => {
+                self.bump();
+                self.bump();
+                Tok::PercentEq
             }
             b'%' => {
                 self.bump();
@@ -222,6 +268,14 @@ impl<'a> Lexer<'a> {
             b'&' => {
                 self.bump();
                 Tok::Amp
+            }
+            b'^' => {
+                self.bump();
+                Tok::Caret
+            }
+            b'~' => {
+                self.bump();
+                Tok::Tilde
             }
             b'!' if self.peek2() == Some(b'=') => {
                 self.bump();
@@ -265,6 +319,14 @@ impl<'a> Lexer<'a> {
             b')' => {
                 self.bump();
                 Tok::RParen
+            }
+            b'[' => {
+                self.bump();
+                Tok::LBracket
+            }
+            b']' => {
+                self.bump();
+                Tok::RBracket
             }
             other => {
                 return Err(LexError {

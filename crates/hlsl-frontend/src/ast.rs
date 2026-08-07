@@ -32,6 +32,21 @@ pub enum Stmt {
         then: Box<Stmt>,
         else_: Option<Box<Stmt>>,
     },
+    /// `while (cond) body`.
+    While { cond: Expr, body: Box<Stmt> },
+    /// `for (init; cond; step) body`.
+    For {
+        init: Option<Box<Stmt>>,
+        cond: Option<Expr>,
+        step: Option<Expr>,
+        body: Box<Stmt>,
+    },
+    /// `do body while (cond);`.
+    DoWhile { body: Box<Stmt>, cond: Expr },
+    /// `break;`.
+    Break,
+    /// `continue;`.
+    Continue,
     /// `{ ... }`.
     Block(Vec<Stmt>),
 }
@@ -67,12 +82,14 @@ pub enum BinOp {
     BitXor,
     ShiftL,
     ShiftR,
+    Comma,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnOp {
     Neg,
     Not,
+    BitNot,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -105,6 +122,11 @@ pub enum Expr {
         cond: Box<Expr>,
         t: Box<Expr>,
         f: Box<Expr>,
+    },
+    /// Subscripting, e.g. `uv[0]`.
+    Index {
+        base: Box<Expr>,
+        index: Box<Expr>,
     },
 }
 
@@ -164,6 +186,44 @@ fn stmt(s: &Stmt, depth: usize, out: &mut String) {
                 out.push_str("}\n");
             }
         }
+        Stmt::While { cond, body } => {
+            out.push_str(&format!("while ({}) {{\n", expr(cond)));
+            stmt(body, depth + 1, out);
+            indent(depth, out);
+            out.push_str("}\n");
+        }
+        Stmt::For { init, cond, step, body } => {
+            out.push_str("for (");
+            if let Some(i) = init {
+                let mut temp = String::new();
+                stmt(i, 0, &mut temp);
+                out.push_str(temp.trim());
+            }
+            out.push_str("; ");
+            if let Some(c) = cond {
+                out.push_str(&expr(c));
+            }
+            out.push_str("; ");
+            if let Some(s) = step {
+                out.push_str(&expr(s));
+            }
+            out.push_str(") {\n");
+            stmt(body, depth + 1, out);
+            indent(depth, out);
+            out.push_str("}\n");
+        }
+        Stmt::DoWhile { body, cond } => {
+            out.push_str("do {\n");
+            stmt(body, depth + 1, out);
+            indent(depth, out);
+            out.push_str(&format!("}} while ({});\n", expr(cond)));
+        }
+        Stmt::Break => {
+            out.push_str("break;\n");
+        }
+        Stmt::Continue => {
+            out.push_str("continue;\n");
+        }
         Stmt::Block(list) => {
             out.push_str("{\n");
             for s in list {
@@ -190,6 +250,7 @@ pub fn expr(e: &Expr) -> String {
             let s = match op {
                 UnOp::Neg => "-",
                 UnOp::Not => "!",
+                UnOp::BitNot => "~",
             };
             format!("{s}{}", expr(inner))
         }
@@ -213,11 +274,13 @@ pub fn expr(e: &Expr) -> String {
                 BinOp::BitXor => "^",
                 BinOp::ShiftL => "<<",
                 BinOp::ShiftR => ">>",
+                BinOp::Comma => ",",
             };
             format!("({} {s} {})", expr(l), expr(r))
         }
         Expr::Ternary { cond, t, f } => {
             format!("({} ? {} : {})", expr(cond), expr(t), expr(f))
         }
+        Expr::Index { base, index } => format!("{}[{}]", expr(base), expr(index)),
     }
 }

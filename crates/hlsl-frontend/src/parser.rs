@@ -40,7 +40,10 @@ pub fn parse(src: &str) -> Result<ShaderProgram> {
         if p.at(Sym::LBrace) {
             break;
         }
-        if p.peek_ident() == Some("sampler") {
+        if matches!(
+            p.peek_ident(),
+            Some("sampler" | "sampler2D" | "sampler3D" | "sampler1D" | "Texture2D" | "Texture3D")
+        ) {
             // `sampler NAME;`
             p.idx += 1;
             if p.peek_ident().is_some() {
@@ -162,8 +165,96 @@ impl Parser {
         })
     }
 
+    fn parse_while(&mut self) -> Result<Stmt> {
+        self.idx += 1; // `while`
+        self.expect(Sym::LParen)?;
+        let cond = self.expr()?;
+        self.expect(Sym::RParen)?;
+        let body = self.statement()?.unwrap_or(Stmt::Expr(Expr::Num(0.0)));
+        Ok(Stmt::While {
+            cond,
+            body: Box::new(body),
+        })
+    }
+
+    fn parse_for(&mut self) -> Result<Stmt> {
+        self.idx += 1; // `for`
+        self.expect(Sym::LParen)?;
+        let init = if self.at(Sym::Semi) {
+            self.idx += 1;
+            None
+        } else {
+            let s = self.statement_no_semi()?;
+            self.expect(Sym::Semi)?;
+            Some(Box::new(s))
+        };
+        let cond = if self.at(Sym::Semi) {
+            None
+        } else {
+            Some(self.expr()?)
+        };
+        self.expect(Sym::Semi)?;
+        let step = if self.at(Sym::RParen) {
+            None
+        } else {
+            Some(self.expr()?)
+        };
+        self.expect(Sym::RParen)?;
+        let body = self.statement()?.unwrap_or(Stmt::Expr(Expr::Num(0.0)));
+        Ok(Stmt::For {
+            init,
+            cond,
+            step,
+            body: Box::new(body),
+        })
+    }
+
+    fn parse_do(&mut self) -> Result<Stmt> {
+        self.idx += 1; // `do`
+        let body = self.statement()?.unwrap_or(Stmt::Expr(Expr::Num(0.0)));
+        if !self.eat_ident("while") {
+            return Err(ParseError::Unexpected {
+                pos: self.peek().pos,
+                expected: "`while` after `do` body",
+            });
+        }
+        self.expect(Sym::LParen)?;
+        let cond = self.expr()?;
+        self.expect(Sym::RParen)?;
+        let _ = self.eat(Sym::Semi);
+        Ok(Stmt::DoWhile {
+            body: Box::new(body),
+            cond,
+        })
+    }
+
     /// Declare `float a = 1, b = 2;` (or `if`, `{`, or an expression).
     fn statement(&mut self) -> Result<Option<Stmt>> {
+        let s = self.statement_inner()?;
+        if let Some(st) = &s {
+            match st {
+                Stmt::If { .. }
+                | Stmt::While { .. }
+                | Stmt::For { .. }
+                | Stmt::Block(_)
+                | Stmt::DoWhile { .. } => {}
+                _ => {
+                    let _ = self.eat(Sym::Semi);
+                }
+            }
+        }
+        Ok(s)
+    }
+
+    fn statement_no_semi(&mut self) -> Result<Stmt> {
+        self.statement_inner()?
+            .ok_or_else(|| ParseError::Unexpected {
+                pos: self.peek().pos,
+                expected: "statement",
+            })
+    }
+
+    fn statement_inner(&mut self) -> Result<Option<Stmt>> {
         if self.eat(Sym::Semi) {
             return Ok(None); // empty statement
         }
@@ -179,8 +270,30 @@ impl Parser {
             return Ok(Some(Stmt::Block(list)));
         }
         if let Some(name) = self.peek_ident() {
+            if name == "const" || name == "static" {
+                self.idx += 1; // skip qualifier
+            }
+        }
+        if let Some(name) = self.peek_ident() {
             if name == "if" {
                 return Ok(Some(self.parse_if()?));
+            }
+            if name == "while" {
+                return Ok(Some(self.parse_while()?));
+            }
+            if name == "for" {
+                return Ok(Some(self.parse_for()?));
+            }
+            if name == "do" {
+                return Ok(Some(self.parse_do()?));
+            }
+            if name == "break" {
+                self.idx += 1;
+                return Ok(Some(Stmt::Break));
+            }
+            if name == "continue" {
+                self.idx += 1;
+                return Ok(Some(Stmt::Continue));
             }
             if type_keyword(name).is_some() {
                 return self.parse_stmt_decls().map(Some);
@@ -198,10 +311,8 @@ impl Parser {
             }
             self.idx += 1;
             let rhs = self.expr()?;
-            self.expect(Sym::Semi)?;
             return Ok(Some(Stmt::Assign { lhs: expr, op, rhs }));
         }
-        self.expect(Sym::Semi)?;
         Ok(Some(Stmt::Expr(expr)))
     }
 
@@ -278,8 +389,9 @@ impl Parser {
     fn op_bp(sym: Sym) -> Option<(u8, BinOp, u8)> {
         // (left_bp, op, right_bp); higher binds tighter.
         Some(match sym {
-            Sym::PipePipe => (1, BinOp::Or, 2),
-            Sym::AmpAmp => (3, BinOp::And, 4),
+            Sym::Comma => (1, BinOp::Comma, 2),
+            Sym::PipePipe => (3, BinOp::Or, 4),
+            Sym::AmpAmp => (5, BinOp::And, 6),
             Sym::Pipe => (5, BinOp::BitOr, 6),
             Sym::Caret => (7, BinOp::BitXor, 8),
             Sym::Amp => (9, BinOp::BitAnd, 10),
@@ -321,7 +433,9 @@ impl Parser {
     }
 
     fn unary(&mut self) -> Result<Expr> {
-        if self.eat(Sym::Minus) {
+        if self.eat(Sym::Plus) {
+            self.unary()
+        } else if self.eat(Sym::Minus) {
             Ok(Expr::Unary {
                 op: UnOp::Neg,
                 inner: Box::new(self.unary()?),
@@ -329,6 +443,11 @@ impl Parser {
         } else if self.eat(Sym::Exclaim) {
             Ok(Expr::Unary {
                 op: UnOp::Not,
+                inner: Box::new(self.unary()?),
+            })
+        } else if self.eat(Sym::Tilde) {
+            Ok(Expr::Unary {
+                op: UnOp::BitNot,
                 inner: Box::new(self.unary()?),
             })
         } else {
@@ -352,7 +471,7 @@ impl Parser {
                 let mut args = Vec::new();
                 if !self.at(Sym::RParen) {
                     loop {
-                        args.push(self.expr()?);
+                        args.push(self.binary(3)?);
                         if !self.eat(Sym::Comma) {
                             break;
                         }
@@ -378,6 +497,15 @@ impl Parser {
                     base: Box::new(e),
                     field,
                 };
+            } else if self.eat(Sym::LBracket) {
+                let index = self.expr()?;
+                self.expect(Sym::RBracket)?;
+                e = Expr::Index {
+                    base: Box::new(e),
+                    index: Box::new(index),
+                };
+            } else if self.eat(Sym::PlusPlus) || self.eat(Sym::MinusMinus) {
+                // Postfix increment/decrement: ignored or simplified for expression
             } else {
                 break;
             }
@@ -427,12 +555,12 @@ impl Parser {
 /// Matrices (`float2x2`, ...) are not supported and return `None`.
 fn type_keyword(name: &str) -> Option<Ty> {
     match name {
-        "float" | "half" | "int" | "bool" | "float1" | "half1" | "int1" | "bool1" | "double" => {
+        "float" | "half" | "int" | "uint" | "bool" | "float1" | "half1" | "int1" | "uint1" | "bool1" | "double" => {
             Some(Ty::Scalar)
         }
-        "float2" | "half2" | "int2" | "bool2" => Some(Ty::Vec2),
-        "float3" | "half3" | "int3" | "bool3" => Some(Ty::Vec3),
-        "float4" | "half4" | "int4" | "bool4" => Some(Ty::Vec4),
+        "float2" | "half2" | "int2" | "uint2" | "bool2" => Some(Ty::Vec2),
+        "float3" | "half3" | "int3" | "uint3" | "bool3" => Some(Ty::Vec3),
+        "float4" | "half4" | "int4" | "uint4" | "bool4" => Some(Ty::Vec4),
         _ => None,
     }
 }

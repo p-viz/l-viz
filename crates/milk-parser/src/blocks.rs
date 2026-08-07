@@ -128,11 +128,8 @@ fn classify(param: &Param) -> Option<CodeBlock> {
     };
 
     // Strip the editor's backtick line-continuation marker if present.
-    let source = param
-        .value
-        .strip_prefix('`')
-        .unwrap_or(&param.value)
-        .to_string();
+    let val = param.value.trim_start();
+    let source = val.strip_prefix('`').unwrap_or(val).to_string();
 
     Some(CodeBlock {
         kind,
