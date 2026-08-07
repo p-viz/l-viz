@@ -71,8 +71,8 @@ fn run(cli: Cli) -> Result<()> {
 }
 
 fn transpile_single(preset: &Path, out: Option<&Path>) -> Result<()> {
-    let text =
-        fs::read_to_string(preset).with_context(|| format!("reading {}", preset.display()))?;
+    let bytes = fs::read(preset).with_context(|| format!("reading {}", preset.display()))?;
+    let text = String::from_utf8_lossy(&bytes);
     let report = transpile(&text);
     print_single_report(preset, &report);
 
@@ -140,7 +140,8 @@ fn run_report(dir: &Path, json: Option<&Path>, limit: Option<usize>, verbose: bo
         use std::sync::Mutex;
         let out = Mutex::new(Vec::new());
         files.into_par_iter().for_each(|p| {
-            let text = fs::read_to_string(&p).unwrap_or_default();
+            let bytes = fs::read(&p).unwrap_or_default();
+            let text = String::from_utf8_lossy(&bytes);
             let report = transpile(&text);
             out.lock().unwrap().push((p, report));
         });
