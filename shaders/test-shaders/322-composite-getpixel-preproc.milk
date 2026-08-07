@@ -1,0 +1,14 @@
+[preset00]
+per_frame_1000=// composite using texsize_* family + GetPixel + #else branch
+
+fDecay=0
+warp=0.0
+
+comp_1=`shader_body
+comp_2=`{
+comp_3=`#if defined(USE_FANCY)
+comp_4=`  ret = GetPixel(sampler_main, uv).xyz;
+comp_5=`#else
+comp_6=`  ret = tex2D(sampler_main, uv).xyz * 1.0;
+comp_7=`#endif
+comp_8=`}

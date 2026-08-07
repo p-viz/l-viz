@@ -6,10 +6,12 @@
 
 pub mod ast;
 pub mod parser;
+pub mod preprocess;
 mod token;
 
 pub use ast::{AssignOp, BinOp, Expr, ShaderProgram, Stmt, Ty, UnOp};
 pub use parser::{parse, ParseError};
+pub use preprocess::preprocess;
 
 /// Parse a shader body string into its statement list.
 pub fn parse_shader(src: &str) -> Result<ShaderProgram, ParseError> {

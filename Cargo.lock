@@ -673,6 +673,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "hlsl-frontend",
+ "milk-ir",
+ "milk-parser",
  "naga",
  "rayon",
  "serde",

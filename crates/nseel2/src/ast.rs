@@ -4,9 +4,15 @@
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Program(pub Vec<Stmt>);
 
-/// A statement is currently just an expression (assignments are expressions).
+/// A statement.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Stmt(pub Expr);
+pub enum Stmt {
+    /// A single expression statement.
+    Expr(Expr),
+    /// `loop (count, stmt; stmt; ...)` — repeated body (count ignored by WGSL
+    /// codegen, body emitted once for validation).
+    Loop { count: Expr, body: Vec<Stmt> },
+}
 
 /// Unary operators.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,4 +56,10 @@ pub enum Expr {
     Assign(String, Box<Expr>),
     /// Function call.
     Call(String, Vec<Expr>),
+    /// `megabuf(i) = v` — global-megabuffer write (stubbed by codegen).
+    MegabufWrite {
+        buffer: String,
+        index: Box<Expr>,
+        value: Box<Expr>,
+    },
 }

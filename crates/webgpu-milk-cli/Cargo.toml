@@ -14,3 +14,8 @@ serde.workspace = true
 serde_json.workspace = true
 naga.workspace = true
 rayon = "1"
+
+[dev-dependencies]
+milk-parser.workspace = true
+milk-ir.workspace = true
+hlsl-frontend.workspace = true

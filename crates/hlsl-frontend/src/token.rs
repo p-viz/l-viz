@@ -8,10 +8,6 @@ pub struct Token {
 }
 
 impl Token {
-    pub fn is(&self, sym: Sym) -> bool {
-        self.kind == TokKind::Sym(sym)
-    }
-
     pub fn is_ident(&self, word: &str) -> bool {
         matches!(&self.kind, TokKind::Ident(s) if s == word)
     }

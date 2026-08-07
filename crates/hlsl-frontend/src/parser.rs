@@ -15,20 +15,51 @@ type Result<T> = std::result::Result<T, ParseError>;
 
 /// Parse a full MilkDrop shader body. Normalises the optional `shader_body`
 /// marker and the outer `{ ... }` wrapper into a flat statement list.
+///
+/// A body may be preceded by a *preamble* of top-level declarations — `sampler
+/// sampler_name;` and global uniforms like `float4 texsize_noise_lq;` — which
+/// MilkDrop presets place before `shader_body`. These are collected into the
+/// statement list (`sampler` lines are recognised so callers can bind them).
 pub fn parse(src: &str) -> Result<ShaderProgram> {
-    let toks = crate::token::lex(src).map_err(|_| ParseError::Unexpected {
+    // Resolve `#if / #else / #endif / #define` directives first.
+    let src = crate::preprocess::preprocess(src);
+    let toks = crate::token::lex(&src).map_err(|_| ParseError::Unexpected {
         pos: 0,
         expected: "lex",
     })?;
     let mut p = Parser { toks, idx: 0 };
 
-    // Discard the `shader_body` text marker MilkDrop prepends.
-    if p.peek().is_ident("shader_body") {
-        p.idx += 1;
+    let mut body = Vec::new();
+
+    // Preamble: leading global declarations / sampler declarations.
+    loop {
+        if p.peek().is_ident("shader_body") {
+            p.idx += 1;
+            break;
+        }
+        if p.at(Sym::LBrace) {
+            break;
+        }
+        if p.peek_ident() == Some("sampler") {
+            // `sampler NAME;`
+            p.idx += 1;
+            if p.peek_ident().is_some() {
+                p.idx += 1;
+            }
+            let _ = p.eat(Sym::Semi);
+            continue;
+        }
+        match p.peek_ident() {
+            Some(name) if type_keyword(name).is_some() => {
+                if let Some(s) = p.statement()? {
+                    body.push(s);
+                }
+            }
+            _ => break,
+        }
     }
 
-    let mut body = Vec::new();
-    if p.peek().is(Sym::LBrace) {
+    if p.at(Sym::LBrace) {
         p.idx += 1; // consume `{`
         let mut depth = 1usize;
         while depth > 0 {
@@ -396,7 +427,9 @@ impl Parser {
 /// Matrices (`float2x2`, ...) are not supported and return `None`.
 fn type_keyword(name: &str) -> Option<Ty> {
     match name {
-        "float" | "half" | "int" | "bool" => Some(Ty::Scalar),
+        "float" | "half" | "int" | "bool" | "float1" | "half1" | "int1" | "bool1" | "double" => {
+            Some(Ty::Scalar)
+        }
         "float2" | "half2" | "int2" | "bool2" => Some(Ty::Vec2),
         "float3" | "half3" | "int3" | "bool3" => Some(Ty::Vec3),
         "float4" | "half4" | "int4" | "bool4" => Some(Ty::Vec4),

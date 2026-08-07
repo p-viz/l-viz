@@ -1,6 +1,6 @@
 //! Unit-level checks of the NS-EEL2 -> WGSL lowering (public API).
 
-use nseel2_to_wgsl::{fmt_f32, render_statements, GenError};
+use nseel2_to_wgsl::{fmt_f32, render_statements};
 
 fn stmts(src: &str) -> Vec<String> {
     let program = nseel2::parse(src).unwrap();
@@ -60,14 +60,34 @@ fn lowers_pow_log10_int() {
 }
 
 #[test]
-fn rand_is_stubbed() {
-    let program = nseel2::parse("x=rand(10);").unwrap();
-    let err = render_statements(&program).unwrap_err();
-    assert_eq!(err, GenError::RandStubUnsupported);
+fn rand_is_stubbed_to_constant() {
+    let s = stmts("x=rand(10);");
+    assert_eq!(s[0], "vars.x = 0.0;");
+    assert_eq!(stmts("x=rand(1,2);")[0], "vars.x = 0.0;");
+    assert_eq!(stmts("x=rand();")[0], "vars.x = 0.0;");
 }
 
 #[test]
 fn comments_and_multiline_equations_emit() {
     let s = stmts("ib_r=0.7+0.4*\nsin(3*time); // tail");
     assert_eq!(s.len(), 1);
+}
+
+#[test]
+fn megabuf_write_is_stubbed() {
+    let s = stmts("gmegabuf(0)=0; megabuf(1) = n; x = gmegabuf(2);");
+    // Reads resolve to 0.0; writes are evaluated and discarded.
+    assert!(s.iter().any(|l| l == "vars.x = 0.0;"));
+}
+
+#[test]
+fn loop_body_is_emitted() {
+    let s = stmts("loop (1000, n=n+1; m=2;);");
+    assert!(s.iter().any(|l| l == "vars.n = (vars.n + 1.0);"));
+    assert!(s.iter().any(|l| l == "vars.m = 2.0;"));
+}
+
+#[test]
+fn rand_variants() {
+    assert_eq!(stmts("x=rand(10);")[0], "vars.x = 0.0;");
 }

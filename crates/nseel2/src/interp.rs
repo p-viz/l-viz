@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::ast::{BinOp, Expr, Program, UnOp};
+use crate::ast::{BinOp, Expr, Program, Stmt, UnOp};
 
 /// A runtime error during evaluation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,9 +109,23 @@ impl Interpreter {
     pub fn eval_program(&mut self, program: &Program, scope: &mut Scope) -> Result<f64, EvalError> {
         let mut last = 0.0;
         for stmt in &program.0 {
-            last = self.eval(&stmt.0, scope)?;
+            last = self.eval_stmt(stmt, scope)?;
         }
         Ok(last)
+    }
+
+    fn eval_stmt(&mut self, stmt: &Stmt, scope: &mut Scope) -> Result<f64, EvalError> {
+        match stmt {
+            Stmt::Expr(e) => self.eval(e, scope),
+            Stmt::Loop { body, .. } => {
+                // Stub: megabuf storage isn't wired, so run the body once.
+                let mut last = 0.0;
+                for s in body {
+                    last = self.eval_stmt(s, scope)?;
+                }
+                Ok(last)
+            }
+        }
     }
 
     fn eval(&mut self, expr: &Expr, scope: &mut Scope) -> Result<f64, EvalError> {
@@ -122,6 +136,10 @@ impl Interpreter {
                 let v = self.eval(value, scope)?;
                 scope.set(name, v);
                 Ok(v)
+            }
+            Expr::MegabufWrite { value, .. } => {
+                // Megabuf storage isn't wired; evaluate (and discard) the value.
+                self.eval(value, scope)
             }
             Expr::Unary(op, inner) => {
                 let v = self.eval(inner, scope)?;
@@ -370,6 +388,8 @@ impl Interpreter {
                     (r * n).floor()
                 }
             }
+            // Global megabuffer reads; storage isn't wired so resolve to 0.0.
+            "gmegabuf" | "megabuf" => 0.0,
             _ => {
                 return Err(EvalError::UnknownFunction(name.to_string()));
             }

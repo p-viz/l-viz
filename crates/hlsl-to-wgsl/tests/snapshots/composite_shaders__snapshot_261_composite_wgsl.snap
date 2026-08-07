@@ -17,8 +17,8 @@ var samp_sampler_fw_noisevol_lq: sampler;
 
 @compute @workgroup_size(1)
 fn compute_main() {
-    let time = params.time;
-    let uv = params.uv;
+    var time = params.time;
+    var uv = params.uv;
     var ret: vec3f = vec3f(0.0);
     ret = textureSampleLevel(tex_sampler_fw_noisevol_lq, samp_sampler_fw_noisevol_lq, vec3f(uv, (time / 10.0)), 0.0).xyz;
 }

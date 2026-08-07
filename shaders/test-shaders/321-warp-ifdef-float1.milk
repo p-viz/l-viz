@@ -1,0 +1,16 @@
+[preset00]
+per_frame_1000=// warp with preprocessor + pre-shader_body sampler/global decls
+
+fDecay=0
+warp=0.0
+
+warp_1=`sampler sampler_cells;
+warp_2=`float4 texsize_noise_lq;
+warp_3=`shader_body
+warp_4=`{
+warp_5=`#if 1
+warp_6=`  float1 dx = 1.0;
+warp_7=`  float2 uv2 = (uv - 0.5) * texsize.xy * 0.5 + 0.5;
+warp_8=`  ret = GetPixel(sampler_cells, uv2).xyz * dx;
+warp_9=`#endif
+warp_10=`}

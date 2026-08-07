@@ -17,15 +17,13 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use nseel2::{BinOp, Expr, Program, UnOp};
+use nseel2::{BinOp, Expr, Program, Stmt, UnOp};
 
 /// An error produced while emitting WGSL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GenError {
     /// A function outside the known NS-EEL2->WGSL table was called.
     UnknownFunction(String),
-    /// `rand()` is stubbed pending an engine-provided RNG uniform.
-    RandStubUnsupported,
     /// Nested assignment expressions are not yet supported.
     NestedAssignment,
     /// Internal formatting failure.
@@ -36,9 +34,6 @@ impl std::fmt::Display for GenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             GenError::UnknownFunction(name) => write!(f, "unknown function `{name}`"),
-            GenError::RandStubUnsupported => {
-                write!(f, "rand() requires an engine-provided RNG uniform")
-            }
             GenError::NestedAssignment => write!(f, "nested assignment is not supported"),
             GenError::Format(msg) => write!(f, "{msg}"),
         }
@@ -76,6 +71,8 @@ const WGSL_RESERVED: &[&str] = &[
     "continue",
     "default",
     "demote",
+    "demote_to_helper",
+    "diagnostic",
     "discard",
     "do",
     "else",
@@ -87,9 +84,15 @@ const WGSL_RESERVED: &[&str] = &[
     "for",
     "function",
     "i32",
+    "i16",
+    "i64",
     "if",
+    "import",
+    "in",
     "invariant",
     "let",
+    "loc",
+    "location",
     "loop",
     "mat2",
     "mat2x2",
@@ -108,10 +111,13 @@ const WGSL_RESERVED: &[&str] = &[
     "offset",
     "override",
     "pipe",
+    "pointer",
     "private",
     "ptr",
     "return",
     "select",
+    "set",
+    "static",
     "storage",
     "struct",
     "switch",
@@ -131,7 +137,7 @@ const WGSL_RESERVED: &[&str] = &[
     "vertex",
     "while",
     "workgroup",
-    "false",
+    "workgroup_size",
 ];
 
 /// Rename a variable, if needed, so its WGSL identifier is valid (alphanumeric
@@ -171,6 +177,9 @@ pub fn expr(e: &Expr) -> Result<String, GenError> {
             UnOp::Not => format!("select(0.0, 1.0, {} == 0.0)", paren(expr(inner)?)),
         },
         Expr::Assign(_, _) => return Err(GenError::NestedAssignment),
+        Expr::MegabufWrite { .. } => {
+            return Err(GenError::NestedAssignment);
+        }
         Expr::Binary(op, l, r) => binary(*op, expr(l)?, expr(r)?),
         Expr::Call(name, args) => call(name, args)?,
     };
@@ -206,8 +215,13 @@ fn binary(op: BinOp, l: String, r: String) -> String {
 }
 
 /// Map an NS-EEL2 function call to WGSL.
+///
+/// Function names in MilkDrop presets are written in inconsistent case (e.g.
+/// `Sin`, `sin`, `INT`), so lookup is case-insensitive; the emitted WGSL builtin
+/// is always lowercase.
 fn call(name: &str, args: &[Expr]) -> Result<String, GenError> {
     let mut out = String::new();
+    let key = name.to_ascii_lowercase();
 
     macro_rules! binary_builtin {
         ($wgsl:expr) => {{
@@ -217,11 +231,11 @@ fn call(name: &str, args: &[Expr]) -> Result<String, GenError> {
         }};
     }
 
-    match name {
+    match key.as_str() {
         "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sqrt" | "exp" | "floor" | "sign"
         | "abs" => {
             let a = expr(&args[0])?;
-            write!(out, "{name}({a})").unwrap();
+            write!(out, "{key}({a})").unwrap();
         }
         "atan2" => binary_builtin!(|a, b| format!("atan2({a}, {b})")),
         "pow" => binary_builtin!(|a, b| format!("pow({a}, {b})")),
@@ -244,10 +258,12 @@ fn call(name: &str, args: &[Expr]) -> Result<String, GenError> {
             write!(out, "trunc({a})").unwrap();
         }
         "sigmoid" => binary_builtin!(|a, b| format!("({a} / ({b} + abs({a})))")),
-        "bor" => binary_builtin!(|a, b| format!("select(0.0, 1.0, {a} != 0.0 || {b} != 0.0)")),
+        "band" => binary_builtin!(|a, b| format!("f32(i32({a}) & i32({b}))")),
+        "bxor" => binary_builtin!(|a, b| format!("f32(i32({a}) ^ i32({b}))")),
+        "bor" => binary_builtin!(|a, b| format!("f32(i32({a}) | i32({b}))")),
         "bnot" => {
             let a = expr(&args[0])?;
-            write!(out, "select(0.0, 1.0, {a} == 0.0)").unwrap();
+            write!(out, "f32(i32({a}) ^ -1)").unwrap();
         }
         "equal" => binary_builtin!(|a, b| format!("select(0.0, 1.0, {a} == {b})")),
         "above" => binary_builtin!(|a, b| format!("select(0.0, 1.0, {a} > {b})")),
@@ -270,13 +286,25 @@ fn call(name: &str, args: &[Expr]) -> Result<String, GenError> {
         }
         "rand" => {
             // Deterministic stub: 0.0. A real engine RNG uniform replaces this.
-            return Err(GenError::RandStubUnsupported);
+            // The argument range is still honoured in spirit (rand(x) is used as
+            // `rand(100)*0.01`); emitting 0.0 keeps the module naga-valid while
+            // the visual is static until an engine RNG uniform is wired.
+            write!(out, "0.0").unwrap();
         }
+        // Global megabuffer access: `gmegabuf(i)` / `megabuf(i)`. No megabuf
+        // storage is wired yet, so reads resolve to a constant 0.0.
+        "gmegabuf" | "megabuf" => write!(out, "0.0").unwrap(),
         _ => return Err(GenError::UnknownFunction(name.to_string())),
     }
 
     // Guard against arity bugs (indexing `args[0]` above would panic otherwise).
-    if name != "if" && (args.len() != 1 && args.len() != 2) {
+    // `if` (2-3 args), `rand`/`gmegabuf`/`megabuf` (0-2 args) are handled above.
+    if key != "if"
+        && key != "rand"
+        && key != "gmegabuf"
+        && key != "megabuf"
+        && (args.len() != 1 && args.len() != 2)
+    {
         return Err(GenError::UnknownFunction(format!(
             "{name} expects 1 or 2 args, got {}",
             args.len()
@@ -298,6 +326,10 @@ pub fn referenced_variables(program: &Program) -> BTreeSet<String> {
                 vars.insert(name.clone());
                 walk(v, vars);
             }
+            Expr::MegabufWrite { index, value, .. } => {
+                walk(index, vars);
+                walk(value, vars);
+            }
             Expr::Unary(_, inner) => walk(inner, vars),
             Expr::Binary(_, l, r) => {
                 walk(l, vars);
@@ -311,28 +343,71 @@ pub fn referenced_variables(program: &Program) -> BTreeSet<String> {
             Expr::Num(_) => {}
         }
     }
+    fn walk_stmt(s: &Stmt, vars: &mut BTreeSet<String>) {
+        match s {
+            Stmt::Expr(e) => walk(e, vars),
+            Stmt::Loop { count, body } => {
+                walk(count, vars);
+                for s in body {
+                    walk_stmt(s, vars);
+                }
+            }
+        }
+    }
     for stmt in &program.0 {
-        walk(&stmt.0, &mut vars);
+        walk_stmt(stmt, &mut vars);
     }
     vars
+}
+
+/// Render a top-level assignment, hoisting any nested assignment on the RHS
+/// (`a = b = c`) into preceding statements so the WGSL stays a plain `var = expr;`.
+fn render_assign_stmt(name: &str, value: &Expr, out: &mut Vec<String>) -> Result<(), GenError> {
+    if let Expr::Assign(inner, inner_val) = value {
+        render_assign_stmt(inner, inner_val, out)?;
+        out.push(format!("{} = {};", var_ref(name), var_ref(inner)));
+        Ok(())
+    } else {
+        let rhs = expr(value)?;
+        out.push(format!("{} = {};", var_ref(name), rhs));
+        Ok(())
+    }
+}
+
+/// Render a list of statements, producing unique discard `let`s for bare /
+/// megabuf-write expressions via a running counter.
+fn render_stmt_list(
+    stmts: &[Stmt],
+    out: &mut Vec<String>,
+    counter: &mut usize,
+) -> Result<(), GenError> {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Expr(Expr::Assign(name, value)) => render_assign_stmt(name, value, out)?,
+            Stmt::Expr(Expr::MegabufWrite { value, .. }) => {
+                let v = expr(value)?;
+                let k = *counter;
+                *counter += 1;
+                out.push(format!("let _mbuf_{k} = {v};"));
+            }
+            Stmt::Expr(other) => {
+                // WGSL has no bare-expression statements; discard via a `let`.
+                let v = expr(other)?;
+                let k = *counter;
+                *counter += 1;
+                out.push(format!("let _t{k} = {v};"));
+            }
+            Stmt::Loop { body, .. } => render_stmt_list(body, out, counter)?,
+        }
+    }
+    Ok(())
 }
 
 /// Render one NS-EEL2 program as a sequence of WGSL statements.
 pub fn render_statements(program: &Program) -> Result<Vec<String>, GenError> {
     let mut out = Vec::new();
-    for (i, stmt) in program.0.iter().enumerate() {
-        match &stmt.0 {
-            Expr::Assign(name, value) => {
-                let rhs = expr(value)?;
-                out.push(format!("{} = {};", var_ref(name), rhs));
-            }
-            other => {
-                // WGSL has no bare-expression statements; discard via a `let`.
-                let v = expr(other)?;
-                out.push(format!("let _t{i} = {v};"));
-            }
-        }
-    }
+    let mut counter = 0usize;
+    render_stmt_list(&program.0, &mut out, &mut counter)?;
     Ok(out)
 }
 

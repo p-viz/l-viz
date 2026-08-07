@@ -88,8 +88,13 @@ impl Parser {
             if self.peek().is_none() {
                 break;
             }
-            let expr = self.assign()?;
-            stmts.push(Stmt(expr));
+            let stmt = if self.peek() == Some(&Tok::Ident("loop".into())) {
+                self.loop_stmt()?
+            } else {
+                let expr = self.assign()?;
+                Stmt::Expr(expr)
+            };
+            stmts.push(stmt);
             // A trailing `;` is idiomatic but not required: NS-EEL2 also
             // separates statements by newlines. Swallow any number of `;`.
             while self.eat(&Tok::Semi) {}
@@ -97,16 +102,52 @@ impl Parser {
         Ok(Program(stmts))
     }
 
+    /// `loop (count, stmt; stmt; ...) ;`
+    fn loop_stmt(&mut self) -> Result<Stmt, ParseError> {
+        self.bump(); // `loop`
+        if !self.eat(&Tok::LParen) {
+            return Err(self.error("expected `(` after `loop`"));
+        }
+        let count = self.assign()?;
+        if !self.eat(&Tok::Comma) {
+            return Err(self.error("expected `,` after loop count"));
+        }
+        let mut body = Vec::new();
+        while self.peek() != Some(&Tok::RParen) {
+            let e = self.assign()?;
+            body.push(Stmt::Expr(e));
+            while self.eat(&Tok::Semi) {}
+        }
+        self.eat(&Tok::RParen);
+        Ok(Stmt::Loop { count, body })
+    }
+
     fn assign(&mut self) -> Result<Expr, ParseError> {
         let lhs = self.or()?;
         if !self.eat(&Tok::Assign) {
             return Ok(lhs);
         }
-        let Expr::Var(name) = lhs else {
-            return Err(self.error("assignment target must be a variable"));
-        };
-        let rhs = self.assign()?;
-        Ok(Expr::Assign(name, Box::new(rhs)))
+        match lhs {
+            // `megabuf(i) = v` / `gmegabuf(i) = v` write to the global megabuf.
+            Expr::Call(name, mut args) if is_megabuf(&name) => {
+                let index = if args.len() == 1 {
+                    args.remove(0)
+                } else {
+                    return Err(self.error("megabuf takes a single index"));
+                };
+                let value = self.assign()?;
+                Ok(Expr::MegabufWrite {
+                    buffer: name,
+                    index: Box::new(index),
+                    value: Box::new(value),
+                })
+            }
+            Expr::Var(name) => {
+                let rhs = self.assign()?;
+                Ok(Expr::Assign(name, Box::new(rhs)))
+            }
+            _ => Err(self.error("assignment target must be a variable")),
+        }
     }
 
     fn or(&mut self) -> Result<Expr, ParseError> {
@@ -254,7 +295,9 @@ impl Parser {
     }
 
     fn args(&mut self) -> Result<Vec<Expr>, ParseError> {
-        if self.eat(&Tok::RParen) {
+        // Do NOT consume the closing `)` here: `primary` eats it so callers can
+        // distinguish zero-arg calls (`f()`) from open parens.
+        if self.peek() == Some(&Tok::RParen) {
             return Ok(Vec::new());
         }
         let mut args = vec![self.assign()?];
@@ -275,6 +318,12 @@ pub fn parse(src: &str) -> Result<Program, ParseError> {
     parser.program()
 }
 
+/// Whether a function name refers to the global megabuffer.
+fn is_megabuf(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    l == "megabuf" || l == "gmegabuf"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,8 +338,8 @@ mod tests {
         let p = parse_ok("ib_r=0.7+0.4*sin(3*time);");
         assert_eq!(p.0.len(), 1);
         assert_eq!(
-            p.0[0].0,
-            Expr::Assign(
+            p.0[0],
+            Stmt::Expr(Expr::Assign(
                 "ib_r".into(),
                 Box::new(Expr::Binary(
                     BinOp::Add,
@@ -308,7 +357,7 @@ mod tests {
                         )),
                     )),
                 )),
-            )
+            ))
         );
     }
 
@@ -337,8 +386,8 @@ mod tests {
         // `1 + 2 * 3` -> 7
         let p = parse_ok("x=1+2*3;");
         assert_eq!(
-            p.0[0].0,
-            Expr::Assign(
+            p.0[0],
+            Stmt::Expr(Expr::Assign(
                 "x".into(),
                 Box::new(Expr::Binary(
                     BinOp::Add,
@@ -349,7 +398,7 @@ mod tests {
                         Box::new(Expr::Num(3.0)),
                     )),
                 )),
-            )
+            ))
         );
     }
 

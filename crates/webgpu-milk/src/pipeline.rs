@@ -88,14 +88,18 @@ fn nseel_block(id: &str, src: &str) -> BlockOutcome {
             }
         }
     };
-    let validated = naga_validate(&wgsl).is_ok();
+    let vres = naga_validate(&wgsl);
+    let (validated, verr) = match vres {
+        Ok(()) => (true, None),
+        Err(e) => (false, Some(e)),
+    };
     let wgsl = Some(wgsl);
     BlockOutcome {
         id: id.to_string(),
         transpiled: true,
         validated,
         wgsl,
-        error: None,
+        error: verr,
     }
 }
 
@@ -125,14 +129,18 @@ fn hlsl_block(id: &str, body: &str) -> BlockOutcome {
             }
         }
     };
-    let validated = naga_validate(&wgsl).is_ok();
+    let validated = naga_validate(&wgsl);
+    let (validated, verr) = match validated {
+        Ok(()) => (true, None),
+        Err(e) => (false, Some(e)),
+    };
     let wgsl = Some(wgsl);
     BlockOutcome {
         id: id.to_string(),
         transpiled: true,
         validated,
         wgsl,
-        error: None,
+        error: verr,
     }
 }
 

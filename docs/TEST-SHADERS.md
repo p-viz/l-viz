@@ -63,3 +63,13 @@ cargo run -p webgpu-milk-cli -- report shaders/full-shader-suite --json report.j
 | File | What It Tests | Status |
 |------|---------------|--------|
 | `300-beatdetect-bassmidtreb.milk` | Bass/mid/treble beat detection in `per_point` wave equations
+
+### Category 9: Corpus-mined Regressions (full-shader-suite triage)
+| File | What It Tests | Status |
+|------|---------------|--------|
+| `320-rand-case-insensitive.milk` | `rand()` codegen stub; case-insensitive NS-EEL2 builtins (`If`/`Above`/`Int`); `band`; nested assignment | `WGSL emit + naga PASS` |
+| `321-warp-ifdef-float1.milk` | Warp body with `#if/#endif`, pre-`shader_body` `sampler`/`float4` preamble, `float1` type, `GetPixel` | `WGSL emit + naga PASS` |
+| `322-composite-getpixel-preproc.milk` | Composite body with `#if defined(...)/#else`, `GetPixel` + `tex2D` sampling | `WGSL emit + naga PASS` |
+| `323-nseel-loop-megabuf.milk` | NS-EEL2 `loop (count, ...)` statement and `megabuf`/`gmegabuf` read+write (stubbed) | `WGSL emit + naga PASS` |
+
+These mine the largest failure classes found across the 9,802-preset corpus (see `PRD.md` §28): `rand()` in equations, HLSL `#if/#else/#endif` preprocessing, and the pre-`shader_body` declaration preamble.

@@ -1,0 +1,12 @@
+[preset00]
+per_frame_1000=// NS-EEL2 loop + megabuf
+
+fDecay=0
+
+per_frame_init_1=n = 0;
+per_frame_init_2=loop (1000,
+per_frame_init_3=gmegabuf(n) = 0;
+per_frame_init_4=megabuf(n+1) = n;
+per_frame_init_5=n = n + 1;
+per_frame_init_6=);
+per_frame_init_7=seed = rand(100)*0.01;

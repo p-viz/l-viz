@@ -1,0 +1,13 @@
+[preset00]
+per_frame_1000=// rand + case-insensitive builtins
+
+fDecay=0
+
+per_frame_init_1=SEED=10;
+
+per_frame_1=rarr = rand(100)*0.01;
+per_frame_2=tt = If(Above(bass,9.5),rand(3),0.0);
+per_frame_3=IntVal = int(rand(4));
+per_frame_4=x = band(3, 1);
+per_frame_5=chain_ok = 0;
+per_frame_6=chain_ok = rarr;
