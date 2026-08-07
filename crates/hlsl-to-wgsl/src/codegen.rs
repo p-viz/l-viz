@@ -747,7 +747,7 @@ fn emit_stmt(
         }
         Stmt::Expr(e) => {
             let (v, _) = texpr(e, env)?;
-            let _ = writeln!(wgsl, "{indent}let _ = {v};");
+            let _ = writeln!(wgsl, "{indent}_ = {v};");
         }
         Stmt::Assign { lhs, op, rhs } => {
             let (target, tsh) = lvalue(lhs, env)?;
@@ -801,7 +801,7 @@ fn emit_stmt(
             emit_stmt(body, depth + 2, wgsl, env, declared)?;
             if let Some(s) = step {
                 let (sv, _) = texpr(s, env)?;
-                let _ = writeln!(wgsl, "{indent}        let _ = {sv};");
+                let _ = writeln!(wgsl, "{indent}        _ = {sv};");
             }
             let _ = writeln!(wgsl, "{indent}    }}");
             let _ = writeln!(wgsl, "{indent}}}");
@@ -866,10 +866,23 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
         _ => None,
     };
     if let Some((wgsl, sh)) = constructor {
+        let mut flat_args: Vec<&Expr> = Vec::new();
+        fn flatten_comma<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
+            if let Expr::Binary { op: BinOp::Comma, l, r } = e {
+                flatten_comma(l, out);
+                flatten_comma(r, out);
+            } else {
+                out.push(e);
+            }
+        }
+        for a in args {
+            flatten_comma(a, &mut flat_args);
+        }
+
         // A matrix constructor given a single vector argument (`float2x2(v4)`)
         // must be decomposed into columns; WGSL cannot cast a vector to a matrix.
-        if args.len() == 1 && sh == Shape::M4 {
-            let (a, ash) = texpr(&args[0], env)?;
+        if flat_args.len() == 1 && sh == Shape::M4 {
+            let (a, ash) = texpr(flat_args[0], env)?;
             let (m, n) = match wgsl {
                 "mat2x2f" => (2, 2),
                 "mat3x3f" => (3, 3),
@@ -895,8 +908,15 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             return Ok((format!("{wgsl}({})", cols.join(", ")), sh));
         }
         let mut parts = Vec::new();
-        for a in args {
-            parts.push(texpr(a, env)?.0);
+        for (i, a) in flat_args.iter().enumerate() {
+            let (av, ash) = texpr(a, env)?;
+            let part = match (sh, flat_args.len(), ash) {
+                (Shape::V3, 2, Shape::V3 | Shape::V4) if i == 0 => format!("({av}).xy"),
+                (Shape::V4, 2, Shape::V4) if i == 0 => format!("({av}).xyz"),
+                (Shape::V4, 3, Shape::V3 | Shape::V4) if i == 0 => format!("({av}).xy"),
+                _ => av,
+            };
+            parts.push(part);
         }
         return Ok((format!("{wgsl}({})", parts.join(", ")), sh));
     }

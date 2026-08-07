@@ -111,7 +111,7 @@ fn print_single_report(path: &Path, report: &Report) {
         if b.transpiled && b.validated {
             println!("  [ok]    {}", b.id);
         } else if b.transpiled {
-            println!("  [warn]  {} (naga validation failed)", b.id);
+            println!("  [warn]  {} (naga validation failed: {})", b.id, b.error.as_deref().unwrap_or("?"));
         } else {
             println!("  [fail]  {}: {}", b.id, b.error.as_deref().unwrap_or("?"));
         }
