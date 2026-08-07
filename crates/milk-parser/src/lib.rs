@@ -92,7 +92,7 @@ pub fn parse(src: &str) -> Result<Preset, Error> {
         }
 
         // Standalone comment line.
-        if line.starts_with("//") {
+        if line.starts_with("//") || line.starts_with('#') || line.starts_with(';') {
             continue;
         }
 
@@ -100,23 +100,21 @@ pub fn parse(src: &str) -> Result<Preset, Error> {
         if let Some(eq) = line.find('=') {
             let key = line[..eq].trim();
             let value = line[eq + 1..].trim();
-            if key.is_empty() {
-                return Err(Error::MalformedLine {
+            if !key.is_empty() {
+                preset.params.push(Param {
+                    key: key.to_string(),
+                    value: value.to_string(),
                     line: line_no,
-                    text: raw_line.to_string(),
                 });
             }
-            preset.params.push(Param {
-                key: key.to_string(),
-                value: value.to_string(),
-                line: line_no,
-            });
             continue;
         }
 
-        return Err(Error::MalformedLine {
+        // Stray parameter line without `=` (e.g. `per_frame_8 `)
+        preset.params.push(Param {
+            key: line.to_string(),
+            value: String::new(),
             line: line_no,
-            text: raw_line.to_string(),
         });
     }
 
