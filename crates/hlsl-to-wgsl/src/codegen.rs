@@ -1513,6 +1513,7 @@ pub fn render_contract_wgsl(
     let mut uniform_inputs: BTreeSet<String> = BTreeSet::new();
     let mut computed_sources: BTreeMap<String, &'static str> = BTreeMap::new();
     let mut radials_used = false;
+    let mut warp_radials_used = false;
     let mut hue_used = false;
     let mut q_vars_used = false;
     let mut fallback_shapes: BTreeMap<String, Shape> = BTreeMap::new();
@@ -1524,6 +1525,13 @@ pub fn render_contract_wgsl(
             // Composite mesh provides `rad`/`ang` at varying location 2.
             env.shapes.insert(name.clone(), Shape::S);
             radials_used = true;
+            continue;
+        }
+        if contract::is_radial_vertex(name) && kind == FragmentKind::Warp {
+            // The rewriter computes rad/ang in the warp fragment from
+            // uv_orig + aspect (projectM behavior); mirror it.
+            env.shapes.insert(name.clone(), Shape::S);
+            warp_radials_used = true;
             continue;
         }
         if name == "hue_shader" && kind == FragmentKind::Composite {
@@ -1617,7 +1625,7 @@ pub fn render_contract_wgsl(
         let ty = shape_ty(env.get(name));
         let _ = writeln!(wgsl, "var<private> {}: {ty};", sanitize(name));
     }
-    if radials_used {
+    if radials_used || warp_radials_used {
         wgsl.push_str("var<private> rad: f32;\nvar<private> ang: f32;\n");
     }
     if hue_used {
@@ -1675,13 +1683,22 @@ pub fn render_contract_wgsl(
     if hue_used {
         wgsl.push_str("    hue_shader = vs_vcolor.rgb;\n");
     }
+    if warp_radials_used {
+        // projectM warp: polar coords from uv_orig scaled by aspect.
+        wgsl.push_str(
+            "    let warp_ax = select(1.0, min(1.0, params.resolution.y / max(params.resolution.x, 1.0)), (params.resolution.x > 0.0 && params.resolution.y > 0.0));\n\
+             \x20   let warp_ay = select(1.0, min(1.0, params.resolution.x / max(params.resolution.y, 1.0)), (params.resolution.x > 0.0 && params.resolution.y > 0.0));\n\
+             \x20   rad = length((uv_orig - vec2f(0.5)) * vec2f(warp_ax, warp_ay));\n\
+             \x20   ang = atan2((uv_orig.y - 0.5) * warp_ay, (uv_orig.x - 0.5) * warp_ax);\n",
+        );
+    }
     if radials_used {
         wgsl.push_str("    rad = vs_rad_ang.x;\n    ang = vs_rad_ang.y;\n");
     }
     if referenced.contains("uv") {
         wgsl.push_str("    uv = vs_uv;\n");
     }
-    if referenced.contains("uv_orig") {
+    if referenced.contains("uv_orig") || warp_radials_used {
         wgsl.push_str("    uv_orig = vs_uv_orig;\n");
     }
     if q_vars_used {
