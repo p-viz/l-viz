@@ -528,6 +528,15 @@ fn analyse(program: &ShaderProgram, env: &mut Env) -> (BTreeSet<String>, BTreeMa
             }
             Expr::Call { name, args } => {
                 let lower = name.to_ascii_lowercase();
+                // GetBlur1/2/3 implicitly sample sampler_blur1/2/3.
+                if let Some(idx) = ["getblur1", "getblur2", "getblur3"]
+                    .iter()
+                    .position(|g| *g == lower)
+                {
+                    samplers
+                        .entry(format!("sampler_blur{}", idx + 1))
+                        .or_insert(false);
+                }
                 let is_sample = matches!(
                     lower.as_str(),
                     "tex2d" | "tex3d" | "tex2dbias" | "tex3dbias" | "getpixel"
@@ -1447,7 +1456,14 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             Ok((body, Shape::S))
         }
         _ if lower == "getblur1" || lower == "getblur2" || lower == "getblur3" => {
-            Ok(("vec3f(0.0)".to_string(), Shape::V3))
+            let idx = &lower[7..8];
+            let tex = format!("tex_sampler_blur{idx}");
+            let samp = format!("samp_sampler_blur{idx}");
+            let uv = coerce(a, ash, Shape::V2);
+            Ok((
+                format!("textureSampleLevel({tex}, {samp}, {uv}, 0.0).xyz"),
+                Shape::V3,
+            ))
         }
         _ => Ok(("vec4f(0.0)".to_string(), Shape::V4)),
     }
@@ -1568,6 +1584,10 @@ pub fn render_contract_wgsl(
             }
         }
     }
+    // The warp prelude (zoom/rotate) always reads the q-vars storage buffer.
+    if kind == FragmentKind::Warp {
+        q_vars_used = true;
+    }
 
     let mut wgsl = String::new();
     wgsl.push_str(&contract::uniforms_struct());
@@ -1682,6 +1702,29 @@ pub fn render_contract_wgsl(
     }
     if hue_used {
         wgsl.push_str("    hue_shader = vs_vcolor.rgb;\n");
+    }
+    if kind == FragmentKind::Warp {
+        // Standard MilkDrop warp UV transform (projectM parity): the warp grid
+        // is zoomed/rotated/stretched by per-frame q_vars before the shader
+        // samples. The rewriter injects this boilerplate; without it, any
+        // preset that animates zoom/rotate via per_frame diverges.
+        wgsl.push_str(
+            r#"    {
+        let tw = uv - vec2f(q_vars[34], q_vars[35]);
+        let tc = cos(q_vars[40]);
+        let ts = sin(q_vars[40]);
+        let trot = vec2f((tw.x * tc - tw.y * ts), (tw.x * ts + tw.y * tc));
+        var tzoom = trot / max(q_vars[39], 0.001);
+        if (q_vars[36] != 0.0) { tzoom.x /= q_vars[36]; }
+        if (q_vars[37] != 0.0) { tzoom.y /= q_vars[37]; }
+        if (q_vars[38] > 0.0) {
+            tzoom.x += (sin((uv.x * 30.0 + uv.y * 25.0)) * 0.002 * q_vars[38]);
+            tzoom.y += (cos((uv.x * 25.0 + uv.y * 30.0)) * 0.002 * q_vars[38]);
+        }
+        uv = (tzoom + vec2f(q_vars[34], q_vars[35]) - vec2f(q_vars[32], -q_vars[33]));
+    }
+"#,
+        );
     }
     if warp_radials_used {
         // projectM warp: polar coords from uv_orig scaled by aspect.
