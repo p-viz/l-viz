@@ -1513,6 +1513,7 @@ pub fn render_contract_wgsl(
     let mut uniform_inputs: BTreeSet<String> = BTreeSet::new();
     let mut computed_sources: BTreeMap<String, &'static str> = BTreeMap::new();
     let mut radials_used = false;
+    let mut hue_used = false;
     let mut q_vars_used = false;
     let mut fallback_shapes: BTreeMap<String, Shape> = BTreeMap::new();
     for name in &referenced {
@@ -1523,6 +1524,13 @@ pub fn render_contract_wgsl(
             // Composite mesh provides `rad`/`ang` at varying location 2.
             env.shapes.insert(name.clone(), Shape::S);
             radials_used = true;
+            continue;
+        }
+        if name == "hue_shader" && kind == FragmentKind::Composite {
+            // The composite vertex shader tints each vertex (hue_color,
+            // location 3); `hue_shader` reads it.
+            env.shapes.insert(name.clone(), Shape::V3);
+            hue_used = true;
             continue;
         }
         match contract::uniform_source(name) {
@@ -1612,6 +1620,9 @@ pub fn render_contract_wgsl(
     if radials_used {
         wgsl.push_str("var<private> rad: f32;\nvar<private> ang: f32;\n");
     }
+    if hue_used {
+        wgsl.push_str("var<private> hue_shader: vec3f;\n");
+    }
     if referenced.contains("uv") {
         wgsl.push_str("var<private> uv: vec2f;\n");
     }
@@ -1647,14 +1658,22 @@ pub fn render_contract_wgsl(
     } else {
         ""
     };
+    let hue_param = if hue_used {
+        ", @location(3) vs_vcolor: vec4f"
+    } else {
+        ""
+    };
     wgsl.push_str(&format!(
-        "@fragment\nfn fs_main(@location(0) vs_uv: vec2f, @location(1) vs_uv_orig: vec2f{rad_ang_param}) -> @location(0) vec4f {{\n"
+        "@fragment\nfn fs_main(@location(0) vs_uv: vec2f, @location(1) vs_uv_orig: vec2f{rad_ang_param}{hue_param}) -> @location(0) vec4f {{\n"
     ));
     for name in &uniform_inputs {
         let _ = writeln!(wgsl, "    {} = params.{};", sanitize(name), sanitize(name));
     }
     for (name, expr) in &computed_sources {
         let _ = writeln!(wgsl, "    {} = {expr};", sanitize(name));
+    }
+    if hue_used {
+        wgsl.push_str("    hue_shader = vs_vcolor.rgb;\n");
     }
     if radials_used {
         wgsl.push_str("    rad = vs_rad_ang.x;\n    ang = vs_rad_ang.y;\n");
