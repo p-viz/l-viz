@@ -306,6 +306,9 @@ struct FuncSig {
 struct Env {
     shapes: BTreeMap<String, Shape>,
     funcs: BTreeMap<String, FuncSig>,
+    /// Contract-targeted emission: canonicalize sampler aliases to their fixed
+    /// binding slots and lower `tex3D` to t-viz's 2D volume atlas.
+    contract: bool,
 }
 
 impl Env {
@@ -1228,17 +1231,28 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
                 )))
             }
         };
-        let tex = format!("tex_{}", sanitize(sampler));
-        let samp = format!("samp_{}", sanitize(sampler));
+        // Aliased sampler names resolve to their canonical binding-slot vars
+        // in contract mode; the legacy path keeps per-sampler bindings.
+        let canonical = if env.contract {
+            contract::canonical_sampler(sampler)
+        } else {
+            sampler.clone()
+        };
+        let tex = format!("tex_{}", sanitize(&canonical));
+        let samp = format!("samp_{}", sanitize(&canonical));
         let need3d = lower == "tex3d" || lower == "tex3dbias";
         let (uv, uvsh) = texpr(arg_expr(args, 1)?, env)?;
         let uv = coerce(uv, uvsh, if need3d { Shape::V3 } else { Shape::V2 });
-        // `textureSample` is fragment-only; the compute-stage equivalent with an
-        // explicit LOD keeps the module naga-valid.
-        return Ok((
-            format!("textureSampleLevel({tex}, {samp}, {uv}, 0.0)"),
-            Shape::V4,
-        ));
+        let sample = if env.contract && need3d {
+            // t-viz stores the noise volume as a 2D atlas: 32 tiles of 32x32 in
+            // one 1024x32 row. Mirror its `tex3D` macro.
+            format!(
+                "textureSampleLevel({tex}, {samp}, vec2f(((({uv}).x) * 32.0 + floor((({uv}).z) * 32.0) * 32.0) / 1024.0, ({uv}).y), 0.0)"
+            )
+        } else {
+            format!("textureSampleLevel({tex}, {samp}, {uv}, 0.0)")
+        };
+        return Ok((sample, Shape::V4));
     }
     // `GetPixel` reads a texel. Variants:
     // - `GetPixel(uv)` samples `sampler_main`;
@@ -1252,8 +1266,13 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
         } else {
             ("sampler_main", &args[0], 1)
         };
-        let tex = format!("tex_{}", sanitize(sampler));
-        let samp = format!("samp_{}", sanitize(sampler));
+        let canonical = if env.contract {
+            contract::canonical_sampler(sampler)
+        } else {
+            sampler.to_string()
+        };
+        let tex = format!("tex_{}", sanitize(&canonical));
+        let samp = format!("samp_{}", sanitize(&canonical));
         let uv = if args_used == 1 {
             let (u, ush) = texpr(tx, env)?;
             coerce(u, ush, Shape::V2)
@@ -1466,7 +1485,10 @@ pub fn render_contract_wgsl(
     program: &ShaderProgram,
     kind: FragmentKind,
 ) -> Result<String, GenError> {
-    let mut env = Env::default();
+    let mut env = Env {
+        contract: true,
+        ..Env::default()
+    };
     env.shapes.insert("ret".to_string(), Shape::V3);
     for f in &program.functions {
         env.funcs.insert(
@@ -1529,32 +1551,31 @@ pub fn render_contract_wgsl(
     wgsl.push_str(&contract::uniforms_struct());
     wgsl.push_str("\n@group(0) @binding(0)\nvar<uniform> params: Uniforms;\n\n");
 
-    // Feedback texture (sampler_main) at 3/24 — the common MilkDrop main read.
-    if samplers.keys().any(|s| {
-        [
-            "sampler_main",
-            "sampler_fw_main",
-            "sampler_fc_main",
-            "sampler_pw_main",
-            "sampler_pc_main",
-        ]
-        .contains(&s.as_str())
-    }) {
-        // Name the vars exactly as `tcall` emits for `tex2D(sampler_main, ...)`,
-        // but bind them at the fixed feedback slots (3 texture / 24 sampler).
-        wgsl.push_str("@group(0) @binding(3)\nvar tex_sampler_main: texture_2d<f32>;\n");
-        wgsl.push_str("@group(0) @binding(24)\nvar samp_sampler_main: sampler;\n\n");
-        // Aliases for the `sampler_*_main` synonyms.
-        for alias in [
-            "sampler_fw_main",
-            "sampler_fc_main",
-            "sampler_pw_main",
-            "sampler_pc_main",
-        ] {
-            if samplers.contains_key(alias) {
-                let _ = writeln!(wgsl, "var<private> tex_{alias}: texture_2d<f32>;");
-            }
+    // Fixed texture+sampler bindings for each referenced MilkDrop sampler,
+    // named canonically so aliases share a binding (see contract.rs).
+    let mut samplers_emitted: BTreeMap<String, (u32, u32)> = BTreeMap::new();
+    for sampler in samplers.keys() {
+        let canonical = contract::canonical_sampler(sampler);
+        if let Some(slot) = contract::sampler_slot(&canonical) {
+            samplers_emitted
+                .entry(canonical.clone())
+                .or_insert_with(|| {
+                    let _ = writeln!(
+                        wgsl,
+                        "@group(0) @binding({})\nvar tex_{canonical}: texture_2d<f32>;",
+                        slot.0
+                    );
+                    let _ = writeln!(
+                        wgsl,
+                        "@group(0) @binding({})\nvar samp_{canonical}: sampler;",
+                        slot.1
+                    );
+                    slot
+                });
         }
+    }
+    if !samplers_emitted.is_empty() {
+        wgsl.push('\n');
     }
 
     // MilkDrop Q storage buffer at 25 (q1..q32 + dx..rot).

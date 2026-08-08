@@ -122,3 +122,50 @@ pub fn computed_source(name: &str) -> Option<&'static str> {
 pub fn is_radial_vertex(name: &str) -> bool {
     matches!(name, "rad" | "ang")
 }
+
+/// Canonical MilkDrop sampler identifier for a referenced sampler name, folding
+/// `fw_`/`bw_`/`pw_`/`pc_` aliases and texpack/texture-pack names onto their
+/// shared binding slot. Mirrors t-viz's `generate_milkdrop_preamble` aliases.
+pub fn canonical_sampler(name: &str) -> String {
+    let base = name.strip_prefix("sampler_").unwrap_or(name);
+    let mut b = base;
+    for p in ["fw_", "bw_", "pw_", "pc_"] {
+        if let Some(r) = b.strip_prefix(p) {
+            b = r;
+            break;
+        }
+    }
+    match b {
+        "main" => "sampler_main".to_string(),
+        "worms" => "sampler_noise_lq".to_string(),
+        "audio" => "sampler_audio".to_string(),
+        "noise_lq" | "noise_mq" | "noise_hq" => format!("sampler_{b}"),
+        // noisevol_lq aliases the hq volume atlas (t-viz preamble).
+        "noisevol_lq" | "noisevol_hq" => "sampler_noisevol_hq".to_string(),
+        "blur1" | "blur2" | "blur3" => format!("sampler_{b}"),
+        // All sampler_randNN tiles live in the one rand atlas.
+        b if b.starts_with("rand") => "sampler_rand".to_string(),
+        // Anything else (the texture-pack family, sampler_smalltiled, custom)
+        // resolves to the texpack slot.
+        _ => "sampler_texpack".to_string(),
+    }
+}
+
+/// Fixed (texture_binding, sampler_binding) for a canonical sampler, matching
+/// the frozen render contract Part B and t-viz's MilkDrop bind group.
+pub fn sampler_slot(canonical: &str) -> Option<(u32, u32)> {
+    match canonical {
+        "sampler_main" => Some((3, 24)),
+        "sampler_audio" => Some((4, 5)),
+        "sampler_noise_lq" => Some((6, 7)),
+        "sampler_noise_mq" => Some((8, 9)),
+        "sampler_noise_hq" => Some((10, 11)),
+        "sampler_noisevol_hq" => Some((12, 13)),
+        "sampler_blur1" => Some((14, 15)),
+        "sampler_blur2" => Some((16, 17)),
+        "sampler_blur3" => Some((18, 19)),
+        "sampler_rand" => Some((20, 21)),
+        "sampler_texpack" => Some((22, 23)),
+        _ => None,
+    }
+}
