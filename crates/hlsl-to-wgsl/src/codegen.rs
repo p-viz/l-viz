@@ -1531,6 +1531,7 @@ pub fn render_contract_wgsl(
     let mut radials_used = false;
     let mut warp_radials_used = false;
     let mut hue_used = false;
+    let mut grouped_q: BTreeMap<String, [u32; 4]> = BTreeMap::new();
     let mut q_vars_used = false;
     let mut fallback_shapes: BTreeMap<String, Shape> = BTreeMap::new();
     for name in &referenced {
@@ -1555,6 +1556,13 @@ pub fn render_contract_wgsl(
             // location 3); `hue_shader` reads it.
             env.shapes.insert(name.clone(), Shape::V3);
             hue_used = true;
+            continue;
+        }
+        if let Some(idx) = grouped_q_vec(name) {
+            // `_qa`..`_qh` = vec4 of q1..q32 (t-viz preamble macro).
+            env.shapes.insert(name.clone(), Shape::V4);
+            grouped_q.insert(name.to_string(), idx);
+            q_vars_used = true;
             continue;
         }
         match contract::uniform_source(name) {
@@ -1663,6 +1671,9 @@ pub fn render_contract_wgsl(
                 let _ = writeln!(wgsl, "var<private> {}: f32;", sanitize(name));
             }
         }
+        for name in grouped_q.keys() {
+            let _ = writeln!(wgsl, "var<private> {}: vec4f;", sanitize(name));
+        }
     }
     for (name, sh) in &fallback_shapes {
         let ty = shape_ty(*sh);
@@ -1750,6 +1761,17 @@ pub fn render_contract_wgsl(
                 let _ = writeln!(wgsl, "    {} = q_vars[{}];", sanitize(name), idx);
             }
         }
+        for (name, idx) in &grouped_q {
+            let _ = writeln!(
+                wgsl,
+                "    {} = vec4f(q_vars[{}], q_vars[{}], q_vars[{}], q_vars[{}]);",
+                sanitize(name),
+                idx[0],
+                idx[1],
+                idx[2],
+                idx[3]
+            );
+        }
     }
     wgsl.push_str("    var ret: vec3f = vec3f(0.0);\n");
     let mut declared = BTreeSet::new();
@@ -1783,6 +1805,23 @@ fn qvar_index(name: &str) -> Option<u32> {
         "rot" => Some(40),
         _ => None,
     }
+}
+
+/// `_qa.._qh` grouped-Q macro: the q-indices (0-based) each macro spans.
+fn grouped_q_vec(name: &str) -> Option<[u32; 4]> {
+    let letter = name.strip_prefix("_q")?;
+    let offset = match letter.chars().next()? {
+        'a' => 0,
+        'b' => 4,
+        'c' => 8,
+        'd' => 12,
+        'e' => 16,
+        'f' => 20,
+        'g' => 24,
+        'h' => 28,
+        _ => return None,
+    };
+    Some([offset, offset + 1, offset + 2, offset + 3])
 }
 
 #[cfg(test)]
