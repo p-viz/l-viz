@@ -1433,13 +1433,19 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             let b = coerce(b, Shape::V3, Shape::V3);
             Ok((format!("cross({a}, {b})"), Shape::V3))
         }
-        "lum" => Ok((
-            format!(
-                "dot({}, vec3f(0.2126, 0.7152, 0.0722))",
-                coerce(a, ash, Shape::V3)
-            ),
-            Shape::S,
-        )),
+        "lum" => {
+            // Rec.601 weights, matching t-viz's MilkDrop `lum` overloads.
+            let body = match ash {
+                Shape::V2 => format!("dot({}, vec2f(0.299, 0.587))", coerce(a, ash, Shape::V2)),
+                Shape::V3 => format!("dot({}, vec3f(0.299, 0.587, 0.114))", a),
+                Shape::V4 => format!(
+                    "dot(({}).rgb, vec3f(0.299, 0.587, 0.114))",
+                    coerce(a, ash, Shape::V4)
+                ),
+                _ => a.clone(),
+            };
+            Ok((body, Shape::S))
+        }
         _ if lower == "getblur1" || lower == "getblur2" || lower == "getblur3" => {
             Ok(("vec3f(0.0)".to_string(), Shape::V3))
         }
