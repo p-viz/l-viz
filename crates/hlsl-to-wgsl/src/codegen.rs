@@ -31,6 +31,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use crate::contract;
 use hlsl_frontend::{AssignOp, BinOp, Expr, Function, ShaderProgram, Stmt, Ty, UnOp};
 
 /// Errors produced while lowering to WGSL.
@@ -1443,6 +1444,207 @@ fn ty_zero(ty: Ty) -> &'static str {
     }
 }
 
+/// Render a warp/composite shader as a **fragment** module targeting the frozen
+/// render contract (see `docs/RENDER-CONTRACT.md`): the canonical `Uniforms`
+/// struct at binding 0, feedback texture/sampler at 3/24, MilkDrop Q storage at
+/// 25, and `uv`/`uv_orig` arrived as vertex varyings.
+///
+/// This is the contract-targeted emission path used by the t-viz vertical
+/// slice: the host renderer is unchanged and simply binds its existing buffers
+/// and bind group; webgpu-milk emits WGSL that reads exactly those bindings.
+pub fn render_contract_wgsl(program: &ShaderProgram) -> Result<String, GenError> {
+    let mut env = Env::default();
+    env.shapes.insert("ret".to_string(), Shape::V3);
+    for f in &program.functions {
+        env.funcs.insert(
+            f.name.clone(),
+            FuncSig {
+                ret: shape_of_ty(f.ret_ty),
+                params: f.params.iter().map(|p| p.ty).collect(),
+            },
+        );
+    }
+    let (referenced, samplers) = analyse(program, &mut env);
+
+    // Classify each referenced name into: ContractUniform / Varying(uv) /
+    // QVar / PrivateFallback. Params the shader's own locals are already in
+    // `env.shapes` (from analyse) and need no alias.
+    let mut uniform_inputs: BTreeSet<String> = BTreeSet::new();
+    let mut q_vars_used = false;
+    let mut fallback_shapes: BTreeMap<String, Shape> = BTreeMap::new();
+    for name in &referenced {
+        if name == "ret" || env.shapes.contains_key(name) || math_const(name).is_some() {
+            continue;
+        }
+        match contract::uniform_source(name) {
+            Some("varying") if name == "uv" || name == "uv_orig" => {
+                env.shapes.insert(name.clone(), Shape::V2);
+            }
+            Some(_field) => {
+                // A real field of the canonical Uniforms block.
+                env.shapes
+                    .insert(name.clone(), input_shape(name).unwrap_or(Shape::S));
+                uniform_inputs.insert(name.clone());
+            }
+            None => {
+                if let Some(idx) = qvar_index(name) {
+                    env.shapes.insert(name.clone(), Shape::S);
+                    q_vars_used = true;
+                    let _ = idx;
+                } else {
+                    let sh = input_shape(name).unwrap_or(Shape::S);
+                    env.shapes.insert(name.clone(), sh);
+                    fallback_shapes.insert(name.clone(), sh);
+                }
+            }
+        }
+    }
+
+    let mut wgsl = String::new();
+    wgsl.push_str(&contract::uniforms_struct());
+    wgsl.push_str("\n@group(0) @binding(0)\nvar<uniform> params: Uniforms;\n\n");
+
+    // Feedback texture (sampler_main) at 3/24 — the common MilkDrop main read.
+    if samplers.keys().any(|s| {
+        [
+            "sampler_main",
+            "sampler_fw_main",
+            "sampler_fc_main",
+            "sampler_pw_main",
+            "sampler_pc_main",
+        ]
+        .contains(&s.as_str())
+    }) {
+        // Name the vars exactly as `tcall` emits for `tex2D(sampler_main, ...)`,
+        // but bind them at the fixed feedback slots (3 texture / 24 sampler).
+        wgsl.push_str("@group(0) @binding(3)\nvar tex_sampler_main: texture_2d<f32>;\n");
+        wgsl.push_str("@group(0) @binding(24)\nvar samp_sampler_main: sampler;\n\n");
+        // Aliases for the `sampler_*_main` synonyms.
+        for alias in [
+            "sampler_fw_main",
+            "sampler_fc_main",
+            "sampler_pw_main",
+            "sampler_pc_main",
+        ] {
+            if samplers.contains_key(alias) {
+                let _ = writeln!(wgsl, "var<private> tex_{alias}: texture_2d<f32>;");
+            }
+        }
+    }
+
+    // MilkDrop Q storage buffer at 25 (q1..q32 + dx..rot).
+    if q_vars_used {
+        wgsl.push_str(
+            "@group(0) @binding(25)\nvar<storage, read_write> q_vars: array<f32, 44>;\n\n",
+        );
+    }
+
+    let shape_ty = |sh: Shape| match sh {
+        Shape::V2 => "vec2f",
+        Shape::V3 => "vec3f",
+        Shape::V4 => "vec4f",
+        _ => "f32",
+    };
+
+    // Module-scope private copies of every contract input, so helper functions
+    // and the entry point both see them. Populated at the top of `fs_main`.
+    // Fallback inputs (not in the contract) carry a zero initializer instead.
+    for name in &uniform_inputs {
+        let ty = shape_ty(env.get(name));
+        let _ = writeln!(wgsl, "var<private> {}: {ty};", sanitize(name));
+    }
+    if referenced.contains("uv") {
+        wgsl.push_str("var<private> uv: vec2f;\n");
+    }
+    if referenced.contains("uv_orig") {
+        wgsl.push_str("var<private> uv_orig: vec2f;\n");
+    }
+    if q_vars_used {
+        for name in &referenced {
+            if qvar_index(name).is_some() {
+                let _ = writeln!(wgsl, "var<private> {}: f32;", sanitize(name));
+            }
+        }
+    }
+    for (name, sh) in &fallback_shapes {
+        let ty = shape_ty(*sh);
+        let _ = writeln!(wgsl, "var<private> {}: {ty} = {}(0.0);", sanitize(name), ty);
+    }
+    wgsl.push('\n');
+
+    // Helper functions precede the entry points (WGSL declaration order).
+    {
+        let fenv = env.clone();
+        for f in topo_order(&program.functions, &env) {
+            emit_function(f, &mut wgsl, &fenv)?;
+        }
+    }
+
+    // Fullscreen-triangle vertex shader providing uv/uv_orig varyings.
+    wgsl.push_str(
+        "struct VSOut {\n    @builtin(position) pos: vec4f,\n    @location(0) uv: vec2f,\n    @location(1) uv_orig: vec2f,\n}\n\n\
+         @vertex\nfn vs_main(@builtin(vertex_index) i: u32) -> VSOut {\n\
+         \x20   let x = f32(i32(i) & 1) * 4.0 - 1.0;\n\
+         \x20   let y = f32(i32(i) & 2) * 2.0 - 1.0;\n\
+         \x20   let uv = vec2f(x * 0.5 + 0.5, -y * 0.5 + 0.5);\n\
+         \x20   return VSOut(vec4f(x, y, 0.0, 1.0), uv, uv);\n}\n\n",
+    );
+
+    // Fragment entry: populate the module-scope private inputs, run the body,
+    // and write `ret`.
+    wgsl.push_str(
+        "@fragment\nfn fs_main(@location(0) vs_uv: vec2f, @location(1) vs_uv_orig: vec2f) -> @location(0) vec4f {\n",
+    );
+    for name in &uniform_inputs {
+        let _ = writeln!(wgsl, "    {} = params.{};", sanitize(name), sanitize(name));
+    }
+    if referenced.contains("uv") {
+        wgsl.push_str("    uv = vs_uv;\n");
+    }
+    if referenced.contains("uv_orig") {
+        wgsl.push_str("    uv_orig = vs_uv_orig;\n");
+    }
+    if q_vars_used {
+        for name in &referenced {
+            if let Some(idx) = qvar_index(name) {
+                let _ = writeln!(wgsl, "    {} = q_vars[{}];", sanitize(name), idx);
+            }
+        }
+    }
+    wgsl.push_str("    var ret: vec3f = vec3f(0.0);\n");
+    let mut declared = BTreeSet::new();
+    declared.insert("ret".to_string());
+    for s in &program.body {
+        emit_stmt(s, 1, &mut wgsl, &mut env, &mut declared)?;
+    }
+    wgsl.push_str("    return vec4f(ret, 1.0);\n");
+    wgsl.push_str("}\n");
+    Ok(wgsl)
+}
+
+/// MilkDrop Q-variable storage index (0-based into `q_vars[44]`), or `None`.
+fn qvar_index(name: &str) -> Option<u32> {
+    if let Some(rest) = name.strip_prefix('q') {
+        if let Ok(n) = rest.parse::<u32>() {
+            if (1..=32).contains(&n) {
+                return Some(n - 1);
+            }
+        }
+    }
+    match name {
+        "dx" => Some(32),
+        "dy" => Some(33),
+        "cx" => Some(34),
+        "cy" => Some(35),
+        "sx" => Some(36),
+        "sy" => Some(37),
+        "warp" => Some(38),
+        "zoom" => Some(39),
+        "rot" => Some(40),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1534,5 +1736,42 @@ mod tests {
     fn full_swizzle_assign_lowers_to_whole_var() {
         let wgsl = render("shader_body { ret.xyz = float3(1.0); }");
         assert!(wgsl.contains("ret = vec3f(1.0);"));
+    }
+
+    fn naga_ok(wgsl: &str) -> bool {
+        let module = naga::front::wgsl::parse_str(wgsl).unwrap();
+        let mut v = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        );
+        v.validate(&module).is_ok()
+    }
+
+    #[test]
+    fn contract_warp_is_naga_valid() {
+        let program = parse(
+            "shader_body {
+                float2 uv2 = uv - 0.5;
+                float r = length(uv2) * texsize.z;
+                ret = saturate(lerp(tex2D(sampler_main, uv).rgb, vec3(r), 0.5));
+            }",
+        )
+        .unwrap();
+        let wgsl = render_contract_wgsl(&program).unwrap();
+        assert!(wgsl.contains("struct Uniforms"));
+        assert!(wgsl.contains("@group(0) @binding(0)\nvar<uniform> params: Uniforms;"));
+        assert!(wgsl.contains("@group(0) @binding(3)"));
+        assert!(wgsl.contains("vec4f(ret, 1.0)"));
+        assert!(naga_ok(&wgsl), "contract WGSL must be naga-valid:\n{wgsl}");
+    }
+
+    #[test]
+    fn contract_targets_fixed_bindings_flat_layout() {
+        let program =
+            parse("shader_body { float t = time * 2.0; ret = vec3(t, bass, uv.x); }").unwrap();
+        let wgsl = render_contract_wgsl(&program).unwrap();
+        assert!(wgsl.contains("params.time"));
+        assert!(wgsl.contains("params.bass"));
+        assert!(naga_ok(&wgsl), "contract WGSL must be naga-valid:\n{wgsl}");
     }
 }

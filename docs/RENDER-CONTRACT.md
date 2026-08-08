@@ -1,0 +1,162 @@
+# Render Contract (Freeze)
+
+Status: **FROZEN** — decisions confirmed; both consumers implement to this.
+
+## 1. Purpose
+
+Single, canonical, format-agnostic contract that **webgpu-milk** (and future
+ISF / Shadertoy frontends) produce and any **host renderer** (t-viz today)
+provides at runtime. Freezing this contract lets:
+
+- a host renderer stay unchanged while the *frontends* move to wgsl-in;
+- MilkDrop / ISF / Shadertoy share one uniform struct, one binding layout, one
+  pass-graph schema.
+
+The contract has three parts: (A) the **Input Uniforms** struct, (B) the
+**binding layout**, and (C) the **effect / pass-graph contract** a transpiled
+preset advertises.
+
+## 2. Ownership strategy (the pivotal decision)
+
+We adopt **contract-targeted emission**: frontends (webgpu-milk) emit WGSL that
+targets the *fixed* host contract below, instead of emitting bespoke bindings
+that the renderer must reverse-engineer. This is the smallest-risk path because
+t-viz's renderer, bind groups and multi-pass graph already exist and work.
+
+Per-frame / per-vertex / wave / shape NS-EEL2 math:
+
+- **Now (vertical slice):** keep the CPU MathEngine authoritative — it already
+  produces Q-uniforms, the warp mesh, custom geometry and borders. webgpu-milk
+  contributes only the **warp and composite fragment shaders**, emitted against
+  the fixed contract.
+- **Later (codegen-canonical goal):** migrate per-frame/vertex/wave/shape to
+  WGSL compute *against the same contract*, retiring the CPU MathEngine
+  equation evaluation. MathEngine stays as a fallback path until visual parity.
+
+## 3. Part A — Input Uniforms (`Uniforms`)
+
+One `repr(C)` block. Field order and byte offsets are frozen (std140, 16-byte
+aligned). Hosts write it; frontends read it. A single block serves
+MilkDrop, ISF and Shadertoy — unused fields are simply left zero.
+
+| Offset | Size | WGSL type / name | Origin |
+|-------:|-----:|------------------|--------|
+| 0      | 4    | `bass: f32`        | FFT |
+| 4      | 4    | `mid: f32`         | FFT |
+| 8      | 4    | `treble: f32`      | FFT |
+| 12     | 4    | `total_energy: f32`| FFT |
+| 16     | 4    | `spectral_flux: f32`| FFT |
+| 20     | 4    | `beat: u32`        | beat detector |
+| 24     | 4    | `time: f32`        | clock |
+| 28     | 4    | `delta_time: f32`  | clock |
+| 32     | 8    | `resolution: vec2f`| viewport |
+| 40     | 4    | `bass_att: f32`    | FFT (attack) |
+| 44     | 4    | `mid_att: f32`     | FFT |
+| 48     | 4    | `treble_att: f32`  | FFT |
+| 52     | 4    | `total_energy_att: f32` | FFT |
+| 56     | 4    | `i_audio_level_l: f32` | ISF/Shadertoy |
+| 60     | 4    | `i_audio_level_r: f32` | ISF/Shadertoy |
+| 64     | 4    | `i_audio: f32`     | MilkDrop `vol` |
+| 68     | 4    | `i_date_year: f32` | ISF/Shadertoy |
+| 72     | 4    | `i_date_month: f32`| ISF/Shadertoy |
+| 76     | 4    | `i_date_day: f32`  | ISF/Shadertoy |
+| 80     | 4    | `i_date_seconds: f32` | ISF/Shadertoy |
+| 96     | 160  | `i_channel_resolution: array<vec4f,10>` | host-provided |
+| 256    | 16   | `i_mouse: vec4f`   | ISF/Shadertoy |
+| 272    | 4    | `i_mouse_button: u32` | ISF/Shadertoy |
+| 276    | 4    | `i_sample_rate: f32` | ISF/Shadertoy |
+| 288    | 16   | `rand_frame: vec4f` | per-frame RNG seed |
+| 304    | —    | total (multiple of 16) | |
+
+> Offsets 84–96 are implicit padding (`_ichan_pad: [u8;12]` in t-viz) so
+> `i_channel_resolution` starts at a 16-byte boundary. This matches the current
+> t-viz `ShaderUniforms` layout so the existing host write path is unchanged.
+
+Frontends that need implicit scalar/vector inputs MilkDrop exposes beyond these
+fields (e.g. per-frame `rot_s*`/`rot_d*`, `texsize_noise_*`) read them from the
+declared storage in Part C or compute them from `time`/`resolution` in the
+preamble (as t-viz's preamble already does via macros).
+
+## 4. Part B — Binding layout (frozen)
+
+Single bind group for one render target. Indexes are global constants
+(canonical form of t-viz `src/renderer/bindings.rs`):
+
+| Binding | Kind | Resource |
+|--------:|------|----------|
+| 0       | uniform      | `Uniforms` (Part A) |
+| 1       | storage (rw) | FFT bins `array<f32,512>` |
+| 2       | uniform (opt)| ISF per-effect uniforms |
+| 3       | texture_2d   | feedback / main render target |
+| 4..23   | channels     | iChannel `n`: texture at `4+2n`, sampler at `5+2n` (10 channels) |
+| 24      | sampler      | shared global filtering sampler |
+| 25      | storage (rw) | MilkDrop Q: `q1..q32` + `dx,dy,cx,cy,sx,sy,warp,zoom,rot` (D-02/D-03 block) |
+| 26      | uniform      | composite hue tint `vec4f` |
+
+Channel mapping (MilkDrop, mirrors t-viz preamble):
+- `sampler_main` / feedback → binding 3 (+ 24 sampler)
+- noise LQ/MQ/HQ → iChannel1/2/3 (bindings 6/7, 8/9, 10/11)
+- noise volume atlas → iChannel4 (12/13)
+- texpack texture → iChannel9 (22/23)
+
+Channel mapping (ISF/Shadertoy): iChannelN → binding 4+2n, with the audio
+texture as `iChannel0` (4/5).
+
+## 5. Part C — Effect / pass-graph contract
+
+For each transpiled preset, the frontend emits a serializable description:
+
+```
+Effect {
+  passes: [ Pass ]
+}
+Pass {
+  name: String              // stable id, e.g. "warp", "composite", "per_frame"
+  stage: Compute | Fragment
+  entry: String             // WGSL entry point
+  wgsl: String              // naga-valid WGSL targeting the fixed bindings
+  target: Option<String>    // render target name; None = final output
+  inputs: [ NodeInput ]     // resolved texture/buffer names
+}
+```
+
+- **Fragment passes** (warp, composite) are fullscreen/grid passes reading the
+  bindings in Part B and writing `ret` → target.
+- **Compute passes** (future per-frame/per-vertex/wave/shape codegen) read the
+  same bindings and write mesh/Q buffers that fragment passes consume.
+
+Host renderer builds pipelines and bind groups directly from this schema — the
+renderer does not special-case source format.
+
+## 6. Vertical-slice scope (first integration)
+
+Goal: prove the frozen contract end-to-end in t-viz with the least surface.
+
+- **In:** webgpu-milk as a workspace dependency in t-viz. Transpile a curated
+  subset of presets whose every block is `e2e_ok` and which use **only**
+  `per_frame + warp + composite` (no custom waves/shapes). webgpu-milk emits
+  warp + composite **fragment** WGSL against Part A/B bindings; the existing
+  CPU MathEngine keeps supplying Q-uniforms, decay, mesh and geometry.
+- **Out (later slices):** custom waves/shapes codegen, per-frame→compute
+  migration, ISF/Shadertoy annexation.
+- **Success criteria:**
+  1. `test_milk_presets_compilation` still green (no regression on existing
+     path).
+  2. New test: subset presets transpile via webgpu-milk → naga-valid WGSL
+     matching bindings 0/1/3/24/25.
+  3. A preset runs in t-viz with webgpu-milk warp/composite replacing the
+     rewriter path, visually matching the rewriter path on a golden-diff.
+
+## 7. Confirmed decisions
+
+1. **Unification strategy:** contract-targeted emission — frontends (webgpu-milk)
+   emit WGSL against the fixed host bindings; the t-viz renderer is unchanged.
+   A data-driven renderer rewrite remains a future option, enabled by keeping the
+   contract (Part C) serializable.
+2. **Binding indices:** adopt t-viz's exact numbers (0 uniform, 1 FFT storage,
+   2 ISF, 3 feedback, 4–23 channels, 24 sampler, 25 MilkDrop Q, 26 hue) — zero
+   renderer churn.
+3. **Vertical-slice merge gate:** compile + run first (naga-valid WGSL, no
+   regression on the 1516-preset t-viz gate, runs in t-viz), with visual parity
+   vs the rewriter tracked as a fast follow-up.
+
