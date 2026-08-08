@@ -399,7 +399,10 @@ impl Parser {
             return Ok(None);
         }
         if let Some(name) = self.peek_ident() {
-            if name == "const" || name == "static" {
+            // Skip any run of declaration qualifiers (`const`/`static`, often
+            // combined: `static const float3x3 ...`).
+            let _ = name;
+            while matches!(self.peek_ident(), Some("const" | "static")) {
                 self.idx += 1; // skip qualifier
             }
         }
@@ -731,6 +734,9 @@ fn type_keyword(name: &str) -> Option<Ty> {
         "float2" | "half2" | "int2" | "uint2" | "bool2" => Some(Ty::Vec2),
         "float3" | "half3" | "int3" | "uint3" | "bool3" => Some(Ty::Vec3),
         "float4" | "half4" | "int4" | "uint4" | "bool4" => Some(Ty::Vec4),
+        "float2x2" | "half2x2" | "int2x2" => Some(Ty::Mat(2)),
+        "float3x3" | "half3x3" | "int3x3" => Some(Ty::Mat(3)),
+        "float4x4" | "half4x4" | "int4x4" => Some(Ty::Mat(4)),
         _ => None,
     }
 }
@@ -834,5 +840,16 @@ mod tests {
             }",
         );
         assert!(matches!(&p.body[0], Stmt::For { .. }));
+    }
+
+    #[test]
+    fn parses_matrix_declaration_with_const_qualifiers() {
+        let p = parse_ok(
+            "shader_body {
+                static const float3x3 RotMat = float3x3(q20,q21,q22,q23,q24,q25,q26,q27,q28);
+                ret = float2(RotMat[0].x, RotMat[1].y);
+            }",
+        );
+        assert!(matches!(&p.body[0], Stmt::Decls(_)));
     }
 }

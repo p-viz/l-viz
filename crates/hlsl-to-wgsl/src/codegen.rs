@@ -141,6 +141,10 @@ fn ty_wgsl(ty: Ty) -> &'static str {
         Ty::Vec2 => "vec2f",
         Ty::Vec3 => "vec3f",
         Ty::Vec4 => "vec4f",
+        Ty::Mat(2) => "mat2x2f",
+        Ty::Mat(3) => "mat3x3f",
+        Ty::Mat(4) => "mat4x4f",
+        Ty::Mat(_) => "mat4x4f",
     }
 }
 
@@ -150,6 +154,7 @@ fn shape_of_ty(ty: Ty) -> Shape {
         Ty::Vec2 => Shape::V2,
         Ty::Vec3 => Shape::V3,
         Ty::Vec4 => Shape::V4,
+        Ty::Mat(_) => Shape::M4,
     }
 }
 
@@ -1492,6 +1497,9 @@ fn ty_zero(ty: Ty) -> &'static str {
         Ty::Vec2 => "vec2f(0.0)",
         Ty::Vec3 => "vec3f(0.0)",
         Ty::Vec4 => "vec4f(0.0)",
+        Ty::Mat(2) => "mat2x2f(0.0)",
+        Ty::Mat(3) => "mat3x3f(0.0)",
+        Ty::Mat(_) => "mat4x4f(0.0)",
     }
 }
 
