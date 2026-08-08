@@ -172,7 +172,11 @@ impl Parser {
             None
         } else {
             let s = self.statement_no_semi()?;
-            self.expect(Sym::Semi)?;
+            // `parse_stmt_decls` already consumes the `;` for declaration
+            // inits (`for (int i = 0; ...)`); an expression init needs one.
+            if !matches!(s, Stmt::Decls(_)) {
+                self.expect(Sym::Semi)?;
+            }
             Some(Box::new(s))
         };
         let cond = if self.at(Sym::Semi) {
@@ -820,5 +824,15 @@ mod tests {
     fn parses_swizzle_reorder() {
         let p = parse_ok("float4 d = float4(5,6,7,8); ret = d.wywy;");
         assert!(matches!(&p.body[1], Stmt::Assign { .. }));
+    }
+
+    #[test]
+    fn parses_for_with_declared_init() {
+        let p = parse_ok(
+            "shader_body {
+                for (int n = 0; n < 16; n++) { ret += v; }
+            }",
+        );
+        assert!(matches!(&p.body[0], Stmt::For { .. }));
     }
 }
