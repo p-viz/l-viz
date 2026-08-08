@@ -1580,18 +1580,9 @@ pub fn render_contract_wgsl(program: &ShaderProgram) -> Result<String, GenError>
         }
     }
 
-    // Fullscreen-triangle vertex shader providing uv/uv_orig varyings.
-    wgsl.push_str(
-        "struct VSOut {\n    @builtin(position) pos: vec4f,\n    @location(0) uv: vec2f,\n    @location(1) uv_orig: vec2f,\n}\n\n\
-         @vertex\nfn vs_main(@builtin(vertex_index) i: u32) -> VSOut {\n\
-         \x20   let x = f32(i32(i) & 1) * 4.0 - 1.0;\n\
-         \x20   let y = f32(i32(i) & 2) * 2.0 - 1.0;\n\
-         \x20   let uv = vec2f(x * 0.5 + 0.5, -y * 0.5 + 0.5);\n\
-         \x20   return VSOut(vec4f(x, y, 0.0, 1.0), uv, uv);\n}\n\n",
-    );
-
-    // Fragment entry: populate the module-scope private inputs, run the body,
-    // and write `ret`.
+    // The host renderer supplies its own vertex shader (t-viz feeds `uv` /
+    // `uv_orig` to the fragment), so this module is fragment-only. The
+    // fragment entry consumes those varyings and writes `ret`.
     wgsl.push_str(
         "@fragment\nfn fs_main(@location(0) vs_uv: vec2f, @location(1) vs_uv_orig: vec2f) -> @location(0) vec4f {\n",
     );
