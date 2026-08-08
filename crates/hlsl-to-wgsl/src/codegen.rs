@@ -1434,6 +1434,16 @@ fn arg_expr(args: &[Expr], i: usize) -> Result<&Expr, GenError> {
         .ok_or_else(|| GenError::Internal(format!("missing argument {}", i + 1)))
 }
 
+/// Which MilkDrop shader stage a contract module is generated for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FragmentKind {
+    /// Warp shader: run on the mesh, `uv`/`uv_orig` varyings only.
+    Warp,
+    /// Composite shader: run on the composite grid, with `rad`/`ang` in
+    /// additional varying `rad_ang` (location 2).
+    Composite,
+}
+
 /// Zero value for a type, used when a `var` has no initializer.
 fn ty_zero(ty: Ty) -> &'static str {
     match ty {
@@ -1452,7 +1462,10 @@ fn ty_zero(ty: Ty) -> &'static str {
 /// This is the contract-targeted emission path used by the t-viz vertical
 /// slice: the host renderer is unchanged and simply binds its existing buffers
 /// and bind group; webgpu-milk emits WGSL that reads exactly those bindings.
-pub fn render_contract_wgsl(program: &ShaderProgram) -> Result<String, GenError> {
+pub fn render_contract_wgsl(
+    program: &ShaderProgram,
+    kind: FragmentKind,
+) -> Result<String, GenError> {
     let mut env = Env::default();
     env.shapes.insert("ret".to_string(), Shape::V3);
     for f in &program.functions {
@@ -1466,14 +1479,22 @@ pub fn render_contract_wgsl(program: &ShaderProgram) -> Result<String, GenError>
     }
     let (referenced, samplers) = analyse(program, &mut env);
 
-    // Classify each referenced name into: ContractUniform / Varying(uv) /
-    // QVar / PrivateFallback. Params the shader's own locals are already in
-    // `env.shapes` (from analyse) and need no alias.
+    // Classify each referenced name into: ContractUniform / Computed / Varying
+    // (uv, rad/ang) / QVar / PrivateFallback. Params the shader's own locals
+    // are already in `env.shapes` (from analyse) and need no alias.
     let mut uniform_inputs: BTreeSet<String> = BTreeSet::new();
+    let mut computed_sources: BTreeMap<String, &'static str> = BTreeMap::new();
+    let mut radials_used = false;
     let mut q_vars_used = false;
     let mut fallback_shapes: BTreeMap<String, Shape> = BTreeMap::new();
     for name in &referenced {
         if name == "ret" || env.shapes.contains_key(name) || math_const(name).is_some() {
+            continue;
+        }
+        if contract::is_radial_vertex(name) && kind == FragmentKind::Composite {
+            // Composite mesh provides `rad`/`ang` at varying location 2.
+            env.shapes.insert(name.clone(), Shape::S);
+            radials_used = true;
             continue;
         }
         match contract::uniform_source(name) {
@@ -1487,7 +1508,11 @@ pub fn render_contract_wgsl(program: &ShaderProgram) -> Result<String, GenError>
                 uniform_inputs.insert(name.clone());
             }
             None => {
-                if let Some(idx) = qvar_index(name) {
+                if let Some(expr) = contract::computed_source(name) {
+                    let sh = input_shape(name).unwrap_or(Shape::V4);
+                    env.shapes.insert(name.clone(), sh);
+                    computed_sources.insert(name.clone(), expr);
+                } else if let Some(idx) = qvar_index(name) {
                     env.shapes.insert(name.clone(), Shape::S);
                     q_vars_used = true;
                     let _ = idx;
@@ -1553,6 +1578,13 @@ pub fn render_contract_wgsl(program: &ShaderProgram) -> Result<String, GenError>
         let ty = shape_ty(env.get(name));
         let _ = writeln!(wgsl, "var<private> {}: {ty};", sanitize(name));
     }
+    for name in computed_sources.keys() {
+        let ty = shape_ty(env.get(name));
+        let _ = writeln!(wgsl, "var<private> {}: {ty};", sanitize(name));
+    }
+    if radials_used {
+        wgsl.push_str("var<private> rad: f32;\nvar<private> ang: f32;\n");
+    }
     if referenced.contains("uv") {
         wgsl.push_str("var<private> uv: vec2f;\n");
     }
@@ -1583,11 +1615,22 @@ pub fn render_contract_wgsl(program: &ShaderProgram) -> Result<String, GenError>
     // The host renderer supplies its own vertex shader (t-viz feeds `uv` /
     // `uv_orig` to the fragment), so this module is fragment-only. The
     // fragment entry consumes those varyings and writes `ret`.
-    wgsl.push_str(
-        "@fragment\nfn fs_main(@location(0) vs_uv: vec2f, @location(1) vs_uv_orig: vec2f) -> @location(0) vec4f {\n",
-    );
+    let rad_ang_param = if radials_used {
+        ", @location(2) vs_rad_ang: vec2f"
+    } else {
+        ""
+    };
+    wgsl.push_str(&format!(
+        "@fragment\nfn fs_main(@location(0) vs_uv: vec2f, @location(1) vs_uv_orig: vec2f{rad_ang_param}) -> @location(0) vec4f {{\n"
+    ));
     for name in &uniform_inputs {
         let _ = writeln!(wgsl, "    {} = params.{};", sanitize(name), sanitize(name));
+    }
+    for (name, expr) in &computed_sources {
+        let _ = writeln!(wgsl, "    {} = {expr};", sanitize(name));
+    }
+    if radials_used {
+        wgsl.push_str("    rad = vs_rad_ang.x;\n    ang = vs_rad_ang.y;\n");
     }
     if referenced.contains("uv") {
         wgsl.push_str("    uv = vs_uv;\n");
@@ -1748,11 +1791,15 @@ mod tests {
             }",
         )
         .unwrap();
-        let wgsl = render_contract_wgsl(&program).unwrap();
+        let wgsl = render_contract_wgsl(&program, FragmentKind::Warp).unwrap();
         assert!(wgsl.contains("struct Uniforms"));
         assert!(wgsl.contains("@group(0) @binding(0)\nvar<uniform> params: Uniforms;"));
         assert!(wgsl.contains("@group(0) @binding(3)"));
         assert!(wgsl.contains("vec4f(ret, 1.0)"));
+        assert!(
+            wgsl.contains("= vec4f(params.resolution.x"),
+            "texsize computed from resolution"
+        );
         assert!(naga_ok(&wgsl), "contract WGSL must be naga-valid:\n{wgsl}");
     }
 
@@ -1760,9 +1807,22 @@ mod tests {
     fn contract_targets_fixed_bindings_flat_layout() {
         let program =
             parse("shader_body { float t = time * 2.0; ret = vec3(t, bass, uv.x); }").unwrap();
-        let wgsl = render_contract_wgsl(&program).unwrap();
+        let wgsl = render_contract_wgsl(&program, FragmentKind::Warp).unwrap();
         assert!(wgsl.contains("params.time"));
         assert!(wgsl.contains("params.bass"));
+        assert!(naga_ok(&wgsl), "contract WGSL must be naga-valid:\n{wgsl}");
+    }
+
+    #[test]
+    fn contract_composite_maps_rad_ang_varying() {
+        let program = parse("shader_body { float z = rad * ang; ret = vec3(z * uv.x); }").unwrap();
+        let wgsl = render_contract_wgsl(&program, FragmentKind::Composite).unwrap();
+        assert!(
+            wgsl.contains("@location(2) vs_rad_ang"),
+            "composite rad/ang varying"
+        );
+        assert!(wgsl.contains("rad = vs_rad_ang.x;"));
+        assert!(wgsl.contains("ang = vs_rad_ang.y;"));
         assert!(naga_ok(&wgsl), "contract WGSL must be naga-valid:\n{wgsl}");
     }
 }

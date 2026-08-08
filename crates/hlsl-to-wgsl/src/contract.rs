@@ -83,3 +83,42 @@ pub fn uniform_source(name: &str) -> Option<&'static str> {
         }
     }
 }
+
+/// MilkDrop inputs derived from the live `Uniforms` (resolution/time) rather
+/// than stored as fields. Returns the WGSL expression the renderer can use to
+/// (a) declare the module-scope private and (b) (re)assign it each frame.
+/// These mirror t-viz's `generate_milkdrop_preamble` macros.
+pub fn computed_source(name: &str) -> Option<&'static str> {
+    match name {
+        "aspect" => Some(
+            "vec4f(params.resolution.x / max(params.resolution.y, 1.0), 1.0, 1.0, params.resolution.y / max(params.resolution.x, 1.0))",
+        ),
+        "texsize" => Some(
+            "vec4f(params.resolution.x * (1080.0 / max(params.resolution.y, 1.0)), 1080.0, 1.0 / (params.resolution.x * (1080.0 / max(params.resolution.y, 1.0))), 0.0009259259)",
+        ),
+        "texsize_noise_lq" | "texsize_noise_mq" | "texsize_noise_hq" => {
+            Some("vec4f(256.0, 256.0, 0.00390625, 0.00390625)")
+        }
+        "texsize_noisevol_hq" => Some("vec4f(32.0, 32.0, 32.0, 0.03125)"),
+        "texsize_noisevol_lq" => Some("vec4f(16.0, 16.0, 16.0, 0.0625)"),
+        "slow_roam_cos" => Some(
+            "vec4f(cos(params.time * 0.005), cos(params.time * 0.005 + 1.256), cos(params.time * 0.005 + 2.256), cos(params.time * 0.005 + 3.256))",
+        ),
+        "slow_roam_sin" => Some(
+            "vec4f(sin(params.time * 0.005), sin(params.time * 0.005 + 1.256), sin(params.time * 0.005 + 2.256), sin(params.time * 0.005 + 3.256))",
+        ),
+        "roam_cos" => Some(
+            "vec4f(cos(params.time * 0.3), cos(params.time * 0.3 + 1.256), cos(params.time * 0.3 + 2.256), cos(params.time * 0.3 + 3.256))",
+        ),
+        "roam_sin" => Some(
+            "vec4f(sin(params.time * 0.3), sin(params.time * 0.3 + 1.256), sin(params.time * 0.3 + 2.256), sin(params.time * 0.3 + 3.256))",
+        ),
+        _ => None,
+    }
+}
+
+/// Whether an input is the per-vertex `rad`/`ang` pair (composite only: the
+/// composite mesh feeds these at fragment location 2 as `rad_ang`).
+pub fn is_radial_vertex(name: &str) -> bool {
+    matches!(name, "rad" | "ang")
+}

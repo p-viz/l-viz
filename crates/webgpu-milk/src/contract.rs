@@ -21,20 +21,23 @@ pub struct ContractOutput {
 pub fn transpile_contract(src: &str) -> Result<ContractOutput, String> {
     let ir = crate::parse_preset(src)?;
 
-    let render = |body: &str| -> Result<String, String> {
+    let render = |body: &str, kind: hlsl_to_wgsl::FragmentKind| -> Result<String, String> {
         let program = hlsl_frontend::parse(body).map_err(|e| e.to_string())?;
-        hlsl_to_wgsl::render_contract_wgsl(&program).map_err(|e| e.to_string())
+        hlsl_to_wgsl::render_contract_wgsl(&program, kind).map_err(|e| e.to_string())
     };
 
     let warp = if ir.shaders.warp.is_empty() {
         None
     } else {
-        Some(render(&ir.shaders.warp)?)
+        Some(render(&ir.shaders.warp, hlsl_to_wgsl::FragmentKind::Warp)?)
     };
     let composite = if ir.shaders.composite.is_empty() {
         None
     } else {
-        Some(render(&ir.shaders.composite)?)
+        Some(render(
+            &ir.shaders.composite,
+            hlsl_to_wgsl::FragmentKind::Composite,
+        )?)
     };
     Ok(ContractOutput { warp, composite })
 }
