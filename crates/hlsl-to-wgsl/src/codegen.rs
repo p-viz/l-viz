@@ -1534,7 +1534,7 @@ pub fn render_contract_wgsl(
     // Classify each referenced name into: ContractUniform / Computed / Varying
     // (uv, rad/ang) / QVar / PrivateFallback. Params the shader's own locals
     // are already in `env.shapes` (from analyse) and need no alias.
-    let mut uniform_inputs: BTreeSet<String> = BTreeSet::new();
+    let mut uniform_inputs: BTreeMap<String, &'static str> = BTreeMap::new();
     let mut computed_sources: BTreeMap<String, &'static str> = BTreeMap::new();
     let mut radials_used = false;
     let mut warp_radials_used = false;
@@ -1577,11 +1577,12 @@ pub fn render_contract_wgsl(
             Some("varying") if name == "uv" || name == "uv_orig" => {
                 env.shapes.insert(name.clone(), Shape::V2);
             }
-            Some(_field) => {
-                // A real field of the canonical Uniforms block.
+            Some(field) => {
+                // A real field of the canonical Uniforms block (`field` can
+                // differ from `name` for aliases: treb -> treble, vol -> ...).
                 env.shapes
                     .insert(name.clone(), input_shape(name).unwrap_or(Shape::S));
-                uniform_inputs.insert(name.clone());
+                uniform_inputs.insert(name.clone(), field);
             }
             None => {
                 if let Some(expr) = contract::computed_source(name) {
@@ -1653,7 +1654,7 @@ pub fn render_contract_wgsl(
     // Module-scope private copies of every contract input, so helper functions
     // and the entry point both see them. Populated at the top of `fs_main`.
     // Fallback inputs (not in the contract) carry a zero initializer instead.
-    for name in &uniform_inputs {
+    for name in uniform_inputs.keys() {
         let ty = shape_ty(env.get(name));
         let _ = writeln!(wgsl, "var<private> {}: {ty};", sanitize(name));
     }
@@ -1670,7 +1671,7 @@ pub fn render_contract_wgsl(
     if referenced.contains("uv") {
         wgsl.push_str("var<private> uv: vec2f;\n");
     }
-    if referenced.contains("uv_orig") {
+    if referenced.contains("uv_orig") || warp_radials_used {
         wgsl.push_str("var<private> uv_orig: vec2f;\n");
     }
     if q_vars_used {
@@ -1713,8 +1714,8 @@ pub fn render_contract_wgsl(
     wgsl.push_str(&format!(
         "@fragment\nfn fs_main(@location(0) vs_uv: vec2f, @location(1) vs_uv_orig: vec2f{rad_ang_param}{hue_param}) -> @location(0) vec4f {{\n"
     ));
-    for name in &uniform_inputs {
-        let _ = writeln!(wgsl, "    {} = params.{};", sanitize(name), sanitize(name));
+    for (name, field) in &uniform_inputs {
+        let _ = writeln!(wgsl, "    {} = params.{};", sanitize(name), sanitize(field));
     }
     for (name, expr) in &computed_sources {
         let _ = writeln!(wgsl, "    {} = {expr};", sanitize(name));
