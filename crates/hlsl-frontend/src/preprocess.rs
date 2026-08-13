@@ -303,7 +303,15 @@ pub fn preprocess(src: &str) -> String {
             "define" => {
                 let mut it = arg.splitn(2, char::is_whitespace);
                 let name = it.next().unwrap_or("").trim();
-                let value = it.next().unwrap_or("").trim();
+                // Strip a trailing line comment so `#define MyGet GetPixel //alias`
+                // records the identifier, not "GetPixel //alias".
+                let value = it
+                    .next()
+                    .unwrap_or("")
+                    .split("//")
+                    .next()
+                    .unwrap_or("")
+                    .trim();
                 if !name.is_empty() {
                     macros.insert(name.to_string(), value.to_string());
                 }
@@ -451,23 +459,37 @@ fn line_break_after(src: &str, idx: usize) -> bool {
     true
 }
 
-/// Replace object-like numeric macros (`#define WIDTH 512`) in a code line.
+/// Replace object-like macros (`#define WIDTH 512`, `#define MyGet GetPixel`) in
+/// a code line. Substitutes macros whose value is a plain numeric literal or a
+/// single identifier (function aliases); more complex values are left alone.
 fn substitute(line: &str, macros: &HashMap<String, String>) -> String {
-    let mut result = String::new();
-    // Only substitute macros whose value is a plain numeric literal.
-    let numeric: Vec<String> = macros
+    fn is_numeric(v: &str) -> bool {
+        !v.is_empty()
+            && v.chars()
+                .all(|c| c.is_ascii_digit() || c == '.' || c == '-')
+    }
+    fn is_ident(v: &str) -> bool {
+        let mut it = v.chars();
+        match it.next() {
+            Some(c) if c.is_ascii_alphabetic() || c == '_' => {
+                it.all(|c| c.is_ascii_alphanumeric() || c == '_')
+            }
+            _ => false,
+        }
+    }
+    // Only substitute plain-numeric or single-ident macros.
+    let simple: Vec<String> = macros
         .iter()
         .filter(|(_, v)| {
             let v = v.trim();
-            !v.is_empty()
-                && v.chars()
-                    .all(|c| c.is_ascii_digit() || c == '.' || c == '-')
+            is_numeric(v) || is_ident(v)
         })
-        .map(|(k, _)| (k).to_string())
+        .map(|(k, _)| k.to_string())
         .collect();
-    if numeric.is_empty() {
+    if simple.is_empty() {
         return line.to_string();
     }
+    let mut result = String::with_capacity(line.len());
     let bytes = line.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -486,7 +508,7 @@ fn substitute(line: &str, macros: &HashMap<String, String>) -> String {
                 let pc = bytes[start - 1] as char;
                 pc.is_ascii_alphanumeric() || pc == '_'
             };
-            if !prev_ident && numeric.iter().any(|n| n == word) {
+            if !prev_ident && simple.iter().any(|n| n == word) {
                 result.push_str(macros.get(word).map(|v| v.trim()).unwrap_or("0"));
             } else {
                 result.push_str(word);
@@ -526,5 +548,13 @@ mod tests {
         let src = "#define DIM 512\nshader_body {\n x = DIM * 2;\n}\n";
         let out = preprocess(src);
         assert!(out.contains("x = 512 * 2;"));
+    }
+
+    #[test]
+    fn resolves_identifier_macro_alias() {
+        let src = "#define MyGet GetPixel //alias\nshader_body {\n l = lum(MyGet(uv + d.xz));\n}\n";
+        let out = preprocess(src);
+        assert!(out.contains("lum(GetPixel(uv + d.xz))"), "got: {out}");
+        assert!(!out.contains("MyGet"), "alias must be substituted: {out}");
     }
 }
