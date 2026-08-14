@@ -49,6 +49,10 @@ pub fn parse(src: &str) -> Result<ShaderProgram> {
             p.skip_sampler_decl();
             continue;
         }
+        let save_idx = p.idx;
+        while matches!(p.peek_ident(), Some("const" | "static")) {
+            p.idx += 1;
+        }
         match p.peek_ident() {
             Some(name) if type_keyword(name).is_some() => {
                 if p.is_function_def() {
@@ -57,7 +61,10 @@ pub fn parse(src: &str) -> Result<ShaderProgram> {
                     body.push(s);
                 }
             }
-            _ => break,
+            _ => {
+                p.idx = save_idx;
+                break;
+            }
         }
     }
 
@@ -527,7 +534,7 @@ impl Parser {
                 }
             };
             let init = if self.eat(Sym::Eq) {
-                Some(self.expr()?)
+                Some(self.expr_no_comma()?)
             } else {
                 None
             };
@@ -541,15 +548,23 @@ impl Parser {
     }
 
     fn expr(&mut self) -> Result<Expr> {
-        self.ternary()
+        self.ternary_with_bp(0)
+    }
+
+    fn expr_no_comma(&mut self) -> Result<Expr> {
+        self.ternary_with_bp(2)
     }
 
     fn ternary(&mut self) -> Result<Expr> {
-        let cond = self.binary(0)?;
+        self.ternary_with_bp(0)
+    }
+
+    fn ternary_with_bp(&mut self, min_bp: u8) -> Result<Expr> {
+        let cond = self.binary(min_bp)?;
         if self.eat(Sym::Question) {
             let t = self.ternary()?;
             self.expect(Sym::Colon)?;
-            let f = self.ternary()?;
+            let f = self.ternary_with_bp(min_bp)?;
             Ok(Expr::Ternary {
                 cond: Box::new(cond),
                 t: Box::new(t),

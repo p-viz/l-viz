@@ -1034,6 +1034,15 @@ fn emit_stmt(
                 }
             }
             let (target, tsh) = lvalue(lhs, env)?;
+            if let Expr::Call { name, args } = rhs {
+                if name.to_ascii_lowercase() == "modf" && args.len() >= 2 && *op == AssignOp::Eq {
+                    let (arg0, _) = texpr(arg_expr(args, 0)?, env)?;
+                    let (arg1, _) = lvalue(arg_expr(args, 1)?, env)?;
+                    let _ = writeln!(wgsl, "{indent}{arg1} = trunc({arg0});");
+                    let _ = writeln!(wgsl, "{indent}{target} = fract({arg0});");
+                    return Ok(());
+                }
+            }
             let (rv, rsh) = texpr(rhs, env)?;
             let rv = coerce(rv, rsh, tsh);
             let assign = match op {
@@ -1113,9 +1122,12 @@ fn emit_stmt(
         }
         Stmt::Return(Some(e)) => {
             let (v, vs) = texpr(e, env)?;
-            // `void`-looking returns are left as-is; typed returns coerce.
+            let v = if let Some(&target_shape) = env.shapes.get("__ret__") {
+                coerce(v, vs, target_shape)
+            } else {
+                v
+            };
             let _ = writeln!(wgsl, "{indent}return {v};");
-            let _ = vs;
         }
         Stmt::Block(list) => {
             let _ = writeln!(wgsl, "{indent}{{");
@@ -1131,6 +1143,8 @@ fn emit_stmt(
 /// Emit a user-defined helper function as a WGSL function.
 fn emit_function(f: &Function, wgsl: &mut String, base_env: &Env) -> Result<(), GenError> {
     let mut env = base_env.clone();
+    env.shapes
+        .insert("__ret__".to_string(), shape_of_ty(f.ret_ty));
     let mut declared = BTreeSet::new();
     for p in &f.params {
         env.shapes.insert(p.name.clone(), shape_of_ty(p.ty));
@@ -1436,6 +1450,9 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             let a = coerce(a, ash, to);
             let b = coerce(b, bsh, to);
             Ok((format!("atan2({a}, {b})"), to))
+        }
+        "modf" => {
+            Ok((format!("fract({a})"), ash))
         }
         "atan" => {
             if args.len() >= 2 {
