@@ -446,6 +446,359 @@ pub fn render_statements(program: &Program) -> Result<Vec<String>, GenError> {
     Ok(out)
 }
 
+fn qvar_index(name: &str) -> Option<usize> {
+    let lower = name.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix('q') {
+        if let Ok(n) = rest.parse::<usize>() {
+            if (1..=32).contains(&n) {
+                return Some(n - 1);
+            }
+        }
+    }
+    None
+}
+
+fn canonical_var_name(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    if let Some(idx) = qvar_index(name) {
+        return format!("q{}", idx + 1);
+    }
+    match lower.as_str() {
+        "x" | "y" | "rad" | "ang" | "uv" | "time" | "bass" | "mid" | "treb" | "treble"
+        | "bass_att" | "mid_att" | "treb_att" | "treble_att" | "total_energy"
+        | "total_energy_att" | "spectral_flux" | "fps" | "frame" | "progress" | "aspect"
+        | "dx" | "dy" | "cx" | "cy" | "sx" | "sy" | "warp" | "zoom" | "rot" => lower,
+        _ => sanitize(name),
+    }
+}
+
+/// Format an NS-EEL2 expression as a WGSL expression of type `f32` in local scope.
+pub fn expr_local(e: &Expr) -> Result<String, GenError> {
+    let s = match e {
+        Expr::Num(n) => fmt_f32(*n),
+        Expr::Var(name) => canonical_var_name(name),
+        Expr::Unary(op, inner) => match op {
+            UnOp::Neg => format!("-{}", paren(expr_local(inner)?)),
+            UnOp::Not => format!("select(0.0, 1.0, {} == 0.0)", paren(expr_local(inner)?)),
+            UnOp::BitNot => format!("f32(i32({}) ^ -1)", paren(expr_local(inner)?)),
+        },
+        Expr::Assign(_name, rhs) => {
+            let r = expr_local(rhs)?;
+            return Ok(format!("({})", r));
+        }
+        Expr::MegabufWrite { value, .. } => {
+            let v = expr_local(value)?;
+            return Ok(format!("({})", v));
+        }
+        Expr::Binary(op, l, r) => binary(*op, expr_local(l)?, expr_local(r)?),
+        Expr::Call(name, args) => call_local(name, args)?,
+    };
+    Ok(s)
+}
+
+fn call_local(name: &str, args: &[Expr]) -> Result<String, GenError> {
+    let mut out = String::new();
+    let key = name.to_ascii_lowercase();
+
+    macro_rules! binary_builtin {
+        ($wgsl:expr) => {{
+            if args.len() >= 2 {
+                let a = expr_local(&args[0])?;
+                let b = expr_local(&args[1])?;
+                write!(out, "{}", $wgsl(a, b)).unwrap();
+            } else if args.len() == 1 {
+                let a = expr_local(&args[0])?;
+                write!(out, "{}", $wgsl(a.clone(), a.clone())).unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
+        }};
+    }
+
+    match key.as_str() {
+        "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sqrt" | "exp" | "floor" | "sign"
+        | "abs" => {
+            if let Some(a0) = args.first() {
+                let a = expr_local(a0)?;
+                write!(out, "{key}({a})").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
+        }
+        "atan2" => binary_builtin!(|a, b| format!("atan2({a}, {b})")),
+        "pow" => binary_builtin!(|a, b| format!("pow({a}, {b})")),
+        "min" => binary_builtin!(|a, b| format!("min({a}, {b})")),
+        "max" => binary_builtin!(|a, b| format!("max({a}, {b})")),
+        "sqr" => {
+            if let Some(a0) = args.first() {
+                let a = expr_local(a0)?;
+                write!(out, "({a} * {a})").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
+        }
+        "log" => {
+            if let Some(a0) = args.first() {
+                let a = expr_local(a0)?;
+                write!(out, "log({a})").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
+        }
+        "log10" => {
+            if let Some(a0) = args.first() {
+                let a = expr_local(a0)?;
+                write!(out, "(log({a}) / log(10.0))").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
+        }
+        "int" => {
+            if let Some(a0) = args.first() {
+                let a = expr_local(a0)?;
+                write!(out, "trunc({a})").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
+        }
+        "sigmoid" => binary_builtin!(|a, b| format!("({a} / ({b} + abs({a})))")),
+        "band" => binary_builtin!(|a, b| format!("f32(i32({a}) & i32({b}))")),
+        "bxor" => binary_builtin!(|a, b| format!("f32(i32({a}) ^ i32({b}))")),
+        "bor" => binary_builtin!(|a, b| format!("f32(i32({a}) | i32({b}))")),
+        "bnot" => {
+            if let Some(a0) = args.first() {
+                let a = expr_local(a0)?;
+                write!(out, "f32(i32({a}) ^ -1)").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
+        }
+        "equal" => binary_builtin!(|a, b| format!("select(0.0, 1.0, {a} == {b})")),
+        "above" => binary_builtin!(|a, b| format!("select(0.0, 1.0, {a} > {b})")),
+        "below" => binary_builtin!(|a, b| format!("select(0.0, 1.0, {a} < {b})")),
+        "exec2" | "exec3" | "exec4" | "exec5" => {
+            if let Some(last) = args.last() {
+                let v = expr_local(last)?;
+                write!(out, "{v}").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
+        }
+        "loop" | "while" => {
+            if args.len() >= 2 {
+                let v = expr_local(&args[1])?;
+                write!(out, "{v}").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
+        }
+        "if" => {
+            if args.is_empty() {
+                write!(out, "0.0").unwrap();
+            } else {
+                let cond = expr_local(&args[0])?;
+                let t = if args.len() >= 2 {
+                    expr_local(&args[1])?
+                } else {
+                    "0.0".to_string()
+                };
+                let f = if args.len() >= 3 {
+                    expr_local(&args[2])?
+                } else {
+                    "0.0".to_string()
+                };
+                write!(out, "select({f}, {t}, {cond} != 0.0)").unwrap();
+            }
+        }
+        "rand" => {
+            write!(out, "0.0").unwrap();
+        }
+        _ => write!(out, "0.0").unwrap(),
+    }
+    Ok(out)
+}
+
+fn render_assign_stmt_local(
+    name: &str,
+    value: &Expr,
+    out: &mut Vec<String>,
+) -> Result<(), GenError> {
+    let target = canonical_var_name(name);
+    if let Expr::Assign(inner, inner_val) = value {
+        render_assign_stmt_local(inner, inner_val, out)?;
+        let inner_target = canonical_var_name(inner);
+        out.push(format!("{} = {};", target, inner_target));
+        Ok(())
+    } else {
+        let rhs = expr_local(value)?;
+        out.push(format!("{} = {};", target, rhs));
+        Ok(())
+    }
+}
+
+fn render_stmt_list_local(
+    stmts: &[Stmt],
+    out: &mut Vec<String>,
+    counter: &mut usize,
+) -> Result<(), GenError> {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Expr(Expr::Assign(name, value)) => render_assign_stmt_local(name, value, out)?,
+            Stmt::Expr(Expr::MegabufWrite { value, .. }) => {
+                let v = expr_local(value)?;
+                let k = *counter;
+                *counter += 1;
+                out.push(format!("let _mbuf_{k} = {v};"));
+            }
+            Stmt::Expr(other) => {
+                let v = expr_local(other)?;
+                let k = *counter;
+                *counter += 1;
+                out.push(format!("let _t{k} = {v};"));
+            }
+            Stmt::Loop { body, .. } => render_stmt_list_local(body, out, counter)?,
+        }
+    }
+    Ok(())
+}
+
+/// Render an NS-EEL2 program as a self-contained contract per-pixel WGSL fragment module.
+pub fn render_per_pixel_contract_wgsl(program: &Program) -> Result<String, GenError> {
+    let mut out = String::new();
+
+    out.push_str(
+        r#"struct Uniforms {
+    bass: f32,
+    mid: f32,
+    treble: f32,
+    total_energy: f32,
+    spectral_flux: f32,
+    beat: i32,
+    time: f32,
+    delta_time: f32,
+    resolution: vec2<f32>,
+    bass_att: f32,
+    mid_att: f32,
+    treble_att: f32,
+    total_energy_att: f32,
+    iAudioLevel_x: f32,
+    iAudioLevel_y: f32,
+    iAudio_total: f32,
+    iDate_x: f32,
+    iDate_y: f32,
+    iDate_z: f32,
+    iDate_w: f32,
+    iChannelResolution: array<vec4<f32>, 10>,
+    iMouse: vec4<f32>,
+    iMouseButton: i32,
+    iSampleRate: f32,
+    _pad: vec2<f32>,
+    rand_frame: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> uniforms: Uniforms;
+@group(0) @binding(25) var<storage, read_write> q_vars: array<f32, 44>;
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) uv_orig: vec2<f32>,
+};
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let uv = in.uv;
+    var x = uv.x;
+    var y = uv.y;
+    var rad = sqrt((x - 0.5) * (x - 0.5) + (y - 0.5) * (y - 0.5));
+    var ang = atan2(y - 0.5, x - 0.5);
+
+    var time = uniforms.time;
+    var bass = uniforms.bass;
+    var mid = uniforms.mid;
+    var treb = uniforms.treble;
+    var treble = uniforms.treble;
+    var bass_att = uniforms.bass_att;
+    var mid_att = uniforms.mid_att;
+    var treb_att = uniforms.treble_att;
+    var treble_att = uniforms.treble_att;
+    var total_energy = uniforms.total_energy;
+    var total_energy_att = uniforms.total_energy_att;
+    var spectral_flux = uniforms.spectral_flux;
+    var fps = 60.0;
+    var frame = uniforms.time * 60.0;
+    var progress = 0.5;
+    var aspect = uniforms.resolution.x / uniforms.resolution.y;
+
+    var dx = q_vars[32];
+    var dy = q_vars[33];
+    var cx = q_vars[34];
+    var cy = q_vars[35];
+    var sx = q_vars[36];
+    var sy = q_vars[37];
+    var warp = q_vars[38];
+    var zoom = q_vars[39];
+    var rot = q_vars[40];
+
+"#,
+    );
+
+    for i in 1..=32 {
+        let _ = writeln!(out, "    var q{i} = q_vars[{}];", i - 1);
+    }
+
+    let all_vars = referenced_variables(program);
+    let predefined: BTreeSet<&str> = [
+        "x", "y", "rad", "ang", "uv", "time", "bass", "mid", "treb", "treble",
+        "bass_att", "mid_att", "treb_att", "treble_att", "total_energy", "total_energy_att",
+        "spectral_flux", "fps", "frame", "progress", "aspect", "dx", "dy", "cx", "cy",
+        "sx", "sy", "warp", "zoom", "rot",
+    ]
+    .into_iter()
+    .collect();
+
+    let mut declared_locals = BTreeSet::new();
+    for var_name in &all_vars {
+        let lower = var_name.to_ascii_lowercase();
+        if predefined.contains(lower.as_str()) || qvar_index(var_name).is_some() {
+            continue;
+        }
+        let sanitized = sanitize(var_name);
+        if declared_locals.insert(sanitized.clone()) {
+            let _ = writeln!(out, "    var {sanitized}: f32 = 0.0;");
+        }
+    }
+
+    let mut stmts = Vec::new();
+    let mut counter = 0usize;
+    render_stmt_list_local(&program.0, &mut stmts, &mut counter)?;
+    out.push('\n');
+    for s in stmts {
+        let _ = writeln!(out, "    {s}");
+    }
+
+    out.push('\n');
+    for i in 1..=32 {
+        let _ = writeln!(out, "    q_vars[{}] = q{i};", i - 1);
+    }
+    out.push_str(
+        r#"    q_vars[32] = dx;
+    q_vars[33] = dy;
+    q_vars[34] = cx;
+    q_vars[35] = cy;
+    q_vars[36] = sx;
+    q_vars[37] = sy;
+    q_vars[38] = warp;
+    q_vars[39] = zoom;
+    q_vars[40] = rot;
+
+    return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+}
+"#,
+    );
+
+    Ok(out)
+}
+
 /// A pass to be emitted into a WGSL module.
 #[derive(Debug, Clone)]
 pub struct Pass {

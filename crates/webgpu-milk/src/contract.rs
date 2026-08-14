@@ -8,16 +8,18 @@
 //! renderer (e.g. t-viz) can bind its existing buffers and bind group
 //! unchanged.
 
-/// The contract-targeted warp / composite WGSL for one preset.
+/// The contract-targeted warp / composite / per-pixel WGSL for one preset.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ContractOutput {
     /// Warp fragment shader WGSL, if the preset defines a warp shader.
     pub warp: Option<String>,
     /// Composite fragment shader WGSL, if the preset defines one.
     pub composite: Option<String>,
+    /// Per-pixel fragment shader WGSL, if the preset defines per-pixel equations.
+    pub per_pixel: Option<String>,
 }
 
-/// Transpile a `.milk` preset into contract-targeted warp/composite WGSL.
+/// Transpile a `.milk` preset into contract-targeted warp/composite/per-pixel WGSL.
 pub fn transpile_contract(src: &str) -> Result<ContractOutput, String> {
     let ir = crate::parse_preset(src)?;
 
@@ -39,5 +41,15 @@ pub fn transpile_contract(src: &str) -> Result<ContractOutput, String> {
             hlsl_to_wgsl::FragmentKind::Composite,
         )?)
     };
-    Ok(ContractOutput { warp, composite })
+    let per_pixel = if ir.per_pixel.trim().is_empty() {
+        None
+    } else {
+        let program = nseel2::parse(&ir.per_pixel).map_err(|e| e.to_string())?;
+        Some(nseel2_to_wgsl::render_per_pixel_contract_wgsl(&program).map_err(|e| e.to_string())?)
+    };
+    Ok(ContractOutput {
+        warp,
+        composite,
+        per_pixel,
+    })
 }
