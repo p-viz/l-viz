@@ -298,6 +298,16 @@ fn bool_num(cond: String) -> String {
     format!("select(0.0, 1.0, {cond})")
 }
 
+/// A numeric boolean from a condition expression for the given shape.
+fn bool_num_shape(cond: String, sh: Shape) -> String {
+    match sh {
+        Shape::V2 => format!("select(vec2f(0.0), vec2f(1.0), {cond})"),
+        Shape::V3 => format!("select(vec3f(0.0), vec3f(1.0), {cond})"),
+        Shape::V4 => format!("select(vec4f(0.0), vec4f(1.0), {cond})"),
+        _ => format!("select(0.0, 1.0, {cond})"),
+    }
+}
+
 /// Signature of a user-defined function.
 #[derive(Debug, Clone, PartialEq)]
 struct FuncSig {
@@ -446,9 +456,36 @@ fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), 
             Ok((bool_num(cond), Shape::S))
         }
         BinOp::Comma => {
-            let (ls, _) = texpr(l, env)?;
-            let (rs, rsh) = texpr(r, env)?;
-            Ok((format!("({ls}, {rs})"), rsh))
+            let mut flat = Vec::new();
+            fn flatten<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
+                if let Expr::Binary {
+                    op: BinOp::Comma,
+                    l,
+                    r,
+                } = e
+                {
+                    flatten(l, out);
+                    flatten(r, out);
+                } else {
+                    out.push(e);
+                }
+            }
+            flatten(l, &mut flat);
+            flatten(r, &mut flat);
+            let mut parts = Vec::new();
+            for item in &flat {
+                let (s, _) = texpr(item, env)?;
+                parts.push(s);
+            }
+            match parts.len() {
+                2 => Ok((format!("vec2f({})", parts.join(", ")), Shape::V2)),
+                3 => Ok((format!("vec3f({})", parts.join(", ")), Shape::V3)),
+                4 => Ok((format!("vec4f({})", parts.join(", ")), Shape::V4)),
+                _ => {
+                    let last = parts.last().cloned().unwrap_or_else(|| "0.0".to_string());
+                    Ok((last, Shape::S))
+                }
+            }
         }
         Lt | LtEq | Gt | GtEq | EqEq | NotEq => {
             let (ls, lsh) = texpr(l, env)?;
@@ -467,7 +504,7 @@ fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), 
             };
             // Component-wise comparison; the select yields a number of the same
             // width. Consumed by a numeric boolean (scalarized upstream).
-            Ok((bool_num(format!("{ls} {sym} {rs}")), to))
+            Ok((bool_num_shape(format!("{ls} {sym} {rs}"), to), to))
         }
         // Arithmetic: broadcast scalars so both operands share a shape.
         Add | Sub | Mul | Div | Mod => {
@@ -1668,10 +1705,10 @@ pub fn render_contract_wgsl(
     if hue_used {
         wgsl.push_str("var<private> hue_shader: vec3f;\n");
     }
-    if referenced.contains("uv") {
+    if referenced.contains("uv") || kind == FragmentKind::Warp {
         wgsl.push_str("var<private> uv: vec2f;\n");
     }
-    if referenced.contains("uv_orig") || warp_radials_used {
+    if referenced.contains("uv_orig") || warp_radials_used || kind == FragmentKind::Warp {
         wgsl.push_str("var<private> uv_orig: vec2f;\n");
     }
     if q_vars_used {
@@ -1723,6 +1760,12 @@ pub fn render_contract_wgsl(
     if hue_used {
         wgsl.push_str("    hue_shader = vs_vcolor.rgb;\n");
     }
+    if referenced.contains("uv") || kind == FragmentKind::Warp {
+        wgsl.push_str("    uv = vs_uv;\n");
+    }
+    if referenced.contains("uv_orig") || warp_radials_used || kind == FragmentKind::Warp {
+        wgsl.push_str("    uv_orig = vs_uv_orig;\n");
+    }
     if kind == FragmentKind::Warp {
         // Standard MilkDrop warp UV transform (projectM parity): the warp grid
         // is zoomed/rotated/stretched by per-frame q_vars before the shader
@@ -1757,12 +1800,6 @@ pub fn render_contract_wgsl(
     }
     if radials_used {
         wgsl.push_str("    rad = vs_rad_ang.x;\n    ang = vs_rad_ang.y;\n");
-    }
-    if referenced.contains("uv") {
-        wgsl.push_str("    uv = vs_uv;\n");
-    }
-    if referenced.contains("uv_orig") || warp_radials_used {
-        wgsl.push_str("    uv_orig = vs_uv_orig;\n");
     }
     if q_vars_used {
         for name in &referenced {
