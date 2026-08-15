@@ -129,7 +129,7 @@ pub fn is_radial_vertex(name: &str) -> bool {
 pub fn canonical_sampler(name: &str) -> String {
     let base = name.strip_prefix("sampler_").unwrap_or(name);
     let mut b = base;
-    for p in ["fw_", "bw_", "pw_", "pc_"] {
+    for p in ["fw_", "fc_", "bw_", "bc_", "pw_", "pc_"] {
         if let Some(r) = b.strip_prefix(p) {
             b = r;
             break;
