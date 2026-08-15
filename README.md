@@ -278,4 +278,6 @@ cargo run -p l-viz-cli -- report shaders/full-shader-suite/ --json report.json
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT License](LICENSE-MIT) at your option.
+This project is licensed under the [MIT License](LICENSE).
+
+Third-party shader presets included in this repository are provided by their original authors and remain unmodified. These presets may be subject to their own license terms (typically Creative Commons). See individual preset files for attribution and license details.
