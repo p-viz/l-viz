@@ -24,7 +24,7 @@ fn main() {
 
     for f in files {
         let text = std::fs::read_to_string(&f).unwrap_or_default();
-        let report = webgpu_milk::transpile(&text);
+        let report = l_viz::transpile(&text);
         let name = f.file_name().unwrap().to_string_lossy().into_owned();
         for b in &report.blocks {
             if b.transpiled && b.validated {

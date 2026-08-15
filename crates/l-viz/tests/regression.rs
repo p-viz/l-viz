@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use webgpu_milk::transpile;
+use l_viz::transpile;
 
 fn test_shaders_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

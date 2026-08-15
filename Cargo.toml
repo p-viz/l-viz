@@ -7,8 +7,8 @@ members = [
     "crates/hlsl-frontend",
     "crates/hlsl-to-wgsl",
     "crates/milk-ir",
-    "crates/webgpu-milk",
-    "crates/webgpu-milk-cli",
+    "crates/l-viz",
+    "crates/l-viz-cli",
 ]
 
 [workspace.package]
@@ -16,7 +16,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.96"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/example/webgpu-milk"
+repository = "https://github.com/example/l-viz"
 
 [workspace.dependencies]
 # Shared across crates; each crate opts in with `X.workspace = true`.
@@ -27,7 +27,7 @@ nseel2-to-wgsl = { path = "crates/nseel2-to-wgsl" }
 hlsl-frontend = { path = "crates/hlsl-frontend" }
 hlsl-to-wgsl = { path = "crates/hlsl-to-wgsl" }
 milk-ir = { path = "crates/milk-ir" }
-webgpu-milk = { path = "crates/webgpu-milk" }
+l-viz = { path = "crates/l-viz" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

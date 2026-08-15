@@ -1,10 +1,10 @@
 [package]
-name = "webgpu-milk"
+name = "l-viz"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Top-level library tying the .milk -> WGSL pipeline together."
+description = "Core shader transpilation and audio visualization processing library."
 
 [dependencies]
 milk-parser.workspace = true

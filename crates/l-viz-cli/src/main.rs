@@ -8,12 +8,12 @@ use std::process::ExitCode;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
-use webgpu_milk::{transpile, Report};
+use l_viz::{transpile, Report};
 
 #[derive(Parser)]
 #[command(
-    name = "webgpu-milk",
-    about = "Transpile MilkDrop .milk presets to WGSL"
+    name = "l-viz",
+    about = "Core shader transpilation and audio visualization processing CLI"
 )]
 struct Cli {
     #[command(subcommand)]

@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use webgpu_milk::transpile;
+use l_viz::transpile;
 
 fn category(kind: &str, err: &str) -> String {
     if let Some(rest) = err.strip_prefix("nseel2 parse:") {

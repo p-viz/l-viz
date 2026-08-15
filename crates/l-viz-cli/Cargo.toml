@@ -1,13 +1,13 @@
 [package]
-name = "webgpu-milk-cli"
+name = "l-viz-cli"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Command-line transpiler for .milk presets with naga validation and batch reports."
+description = "Command-line interface for l-viz shader transpilation and validation."
 
 [dependencies]
-webgpu-milk.workspace = true
+l-viz.workspace = true
 clap.workspace = true
 anyhow.workspace = true
 serde.workspace = true

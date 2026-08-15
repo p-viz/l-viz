@@ -1,7 +1,7 @@
 //! Debug: dump a preset's block sources and per-block errors.
 //! Run: cargo run -p webgpu-milk-cli --example dump -- <file.milk> [warp|composite]
 
-use webgpu_milk::transpile;
+use l_viz::transpile;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
