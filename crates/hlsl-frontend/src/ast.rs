@@ -94,6 +94,10 @@ pub enum UnOp {
     Neg,
     Not,
     BitNot,
+    PostInc,
+    PostDec,
+    PreInc,
+    PreDec,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -280,14 +284,15 @@ pub fn expr(e: &Expr) -> String {
             format!("{name}({})", args.join(", "))
         }
         Expr::Member { base, field } => format!("{}.{field}", expr(base)),
-        Expr::Unary { op, inner } => {
-            let s = match op {
-                UnOp::Neg => "-",
-                UnOp::Not => "!",
-                UnOp::BitNot => "~",
-            };
-            format!("{s}{}", expr(inner))
-        }
+        Expr::Unary { op, inner } => match op {
+            UnOp::Neg => format!("-{}", expr(inner)),
+            UnOp::Not => format!("!{}", expr(inner)),
+            UnOp::BitNot => format!("~{}", expr(inner)),
+            UnOp::PreInc => format!("++{}", expr(inner)),
+            UnOp::PreDec => format!("--{}", expr(inner)),
+            UnOp::PostInc => format!("{}++", expr(inner)),
+            UnOp::PostDec => format!("{}--", expr(inner)),
+        },
         Expr::Binary { op, l, r } => {
             let s = match op {
                 BinOp::Add => "+",

@@ -404,6 +404,8 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
                 UnOp::Neg => Ok((format!("(-{v})"), vs)),
                 UnOp::Not => Ok((bool_num(format!("{} == 0.0", scalarize(v, vs))), Shape::S)),
                 UnOp::BitNot => Ok((format!("f32(i32({}) ^ -1)", scalarize(v, vs)), Shape::S)),
+                UnOp::PostInc | UnOp::PreInc => Ok((format!("({v} + 1.0)"), vs)),
+                UnOp::PostDec | UnOp::PreDec => Ok((format!("({v} - 1.0)"), vs)),
             }
         }
         Expr::Call { name, args } => tcall(name, args, env),
@@ -995,10 +997,26 @@ fn emit_stmt(
                 }
             }
         }
-        Stmt::Expr(e) => {
-            let (v, _) = texpr(e, env)?;
-            let _ = writeln!(wgsl, "{indent}_ = {v};");
-        }
+        Stmt::Expr(e) => match e {
+            Expr::Unary {
+                op: UnOp::PostInc | UnOp::PreInc,
+                inner,
+            } => {
+                let (target, _) = lvalue(inner, env)?;
+                let _ = writeln!(wgsl, "{indent}{target} += 1.0;");
+            }
+            Expr::Unary {
+                op: UnOp::PostDec | UnOp::PreDec,
+                inner,
+            } => {
+                let (target, _) = lvalue(inner, env)?;
+                let _ = writeln!(wgsl, "{indent}{target} -= 1.0;");
+            }
+            _ => {
+                let (v, _) = texpr(e, env)?;
+                let _ = writeln!(wgsl, "{indent}_ = {v};");
+            }
+        },
         Stmt::Assign { lhs, op, rhs } => {
             // A non-prefix swizzle (`v.yz = X`, `v.zyx = X`) is not assignable in
             // WGSL; decompose it into per-component assignments.
@@ -1097,8 +1115,7 @@ fn emit_stmt(
             let _ = writeln!(wgsl, "{indent}    while ({cond_str}) {{");
             emit_stmt(body, depth + 2, wgsl, env, declared)?;
             if let Some(s) = step {
-                let (sv, _) = texpr(s, env)?;
-                let _ = writeln!(wgsl, "{indent}        _ = {sv};");
+                emit_stmt(&Stmt::Expr(s.clone()), depth + 2, wgsl, env, declared)?;
             }
             let _ = writeln!(wgsl, "{indent}    }}");
             let _ = writeln!(wgsl, "{indent}}}");

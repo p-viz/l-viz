@@ -639,6 +639,16 @@ impl Parser {
                 op: UnOp::BitNot,
                 inner: Box::new(self.unary()?),
             })
+        } else if self.eat(Sym::PlusPlus) {
+            Ok(Expr::Unary {
+                op: UnOp::PreInc,
+                inner: Box::new(self.unary()?),
+            })
+        } else if self.eat(Sym::MinusMinus) {
+            Ok(Expr::Unary {
+                op: UnOp::PreDec,
+                inner: Box::new(self.unary()?),
+            })
         } else {
             self.postfix()
         }
@@ -693,8 +703,16 @@ impl Parser {
                     base: Box::new(e),
                     index: Box::new(index),
                 };
-            } else if self.eat(Sym::PlusPlus) || self.eat(Sym::MinusMinus) {
-                // Postfix increment/decrement: ignored or simplified for expression
+            } else if self.eat(Sym::PlusPlus) {
+                e = Expr::Unary {
+                    op: UnOp::PostInc,
+                    inner: Box::new(e),
+                };
+            } else if self.eat(Sym::MinusMinus) {
+                e = Expr::Unary {
+                    op: UnOp::PostDec,
+                    inner: Box::new(e),
+                };
             } else {
                 break;
             }
