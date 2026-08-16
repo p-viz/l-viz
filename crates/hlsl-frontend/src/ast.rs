@@ -7,8 +7,8 @@ pub enum Ty {
     Vec2,
     Vec3,
     Vec4,
-    /// Square N×N matrix (`float2x2`, `float3x3`, `float4x4`).
-    Mat(u32),
+    /// Matrix (rows, cols), e.g. `float2x3` is `Mat(2, 3)`.
+    Mat(u32, u32),
 }
 
 /// `float x = init[, y = init2];`

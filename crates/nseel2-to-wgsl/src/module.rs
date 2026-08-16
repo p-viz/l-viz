@@ -31,9 +31,13 @@ pub fn render_module(passes: &[Pass]) -> Result<String, GenError> {
 }
 
 fn render_buffer(vars: &BTreeSet<String>) -> String {
-    let mut out = String::from("struct Vars {\n");
+    let mut sanitized_vars: BTreeSet<String> = BTreeSet::new();
     for name in vars {
-        let _ = writeln!(out, "    {}: f32,", sanitize(name));
+        sanitized_vars.insert(sanitize(name));
+    }
+    let mut out = String::from("struct Vars {\n");
+    for name in sanitized_vars {
+        let _ = writeln!(out, "    {name}: f32,");
     }
     out.push_str("}\n\n");
     out.push_str("@group(0) @binding(0)\n");

@@ -59,41 +59,144 @@ pub fn fmt_f32(x: f64) -> String {
 /// Renaming is safe because it is applied consistently to both the storage-field
 /// declaration and every reference.
 const WGSL_RESERVED: &[&str] = &[
+    "NULL",
+    "Self",
+    "abs",
+    "abstract",
+    "acos",
+    "acosh",
+    "active",
+    "alignas",
+    "alignof",
+    "all",
+    "any",
     "array",
     "as",
+    "asin",
+    "asinh",
+    "asm",
+    "asm_fragment",
+    "async",
+    "atan",
+    "atan2",
+    "atanh",
+    "atomic",
+    "attribute",
+    "auto",
+    "await",
+    "become",
     "binding",
+    "binding_array",
     "block",
     "bool",
     "break",
     "case",
     "cast",
+    "catch",
+    "ceil",
+    "clamp",
+    "class",
+    "co_await",
+    "co_return",
+    "co_yield",
+    "coherent",
+    "column_major",
+    "common",
+    "compile",
+    "compile_fragment",
+    "concept",
     "const",
+    "const_assert",
+    "const_cast",
+    "consteval",
+    "constexpr",
+    "constinit",
     "continue",
+    "continuing",
+    "cos",
+    "cosh",
+    "countLeadingZeros",
+    "countOneBits",
+    "countTrailingZeros",
+    "crate",
+    "cross",
+    "debugger",
+    "decltype",
     "default",
+    "degrees",
+    "delete",
     "demote",
     "demote_to_helper",
+    "determinant",
     "diagnostic",
     "discard",
+    "distance",
     "do",
+    "dot",
+    "dynamic_cast",
     "else",
     "enable",
-    "false",
+    "enum",
+    "exp",
+    "exp2",
+    "explicit",
+    "export",
+    "extends",
+    "extern",
+    "external",
+    "extractBits",
+    "f16",
     "f32",
+    "faceForward",
     "fallthrough",
+    "false",
+    "filter",
+    "final",
+    "finally",
+    "firstLeadingBit",
+    "firstTrailingBit",
+    "floor",
+    "fma",
     "fn",
     "for",
+    "fract",
+    "frexp",
+    "friend",
+    "from",
     "function",
-    "i32",
+    "fxgroup",
+    "get",
+    "goto",
+    "handle",
+    "highp",
     "i16",
+    "i32",
     "i64",
     "if",
+    "impl",
+    "implements",
     "import",
     "in",
+    "inline",
+    "inout",
+    "insertBits",
+    "instanceof",
+    "interface",
     "invariant",
+    "inverseSqrt",
+    "isinstance",
+    "ldexp",
+    "length",
     "let",
+    "line",
     "loc",
     "location",
+    "log",
+    "log2",
     "loop",
+    "lowp",
+    "macro",
+    "macro_rules",
     "mat2",
     "mat2x2",
     "mat2x3",
@@ -106,45 +209,172 @@ const WGSL_RESERVED: &[&str] = &[
     "mat4x2",
     "mat4x3",
     "mat4x4",
+    "match",
+    "max",
+    "mediump",
+    "meta",
+    "min",
+    "mix",
     "mod",
+    "modf",
+    "module",
+    "move",
+    "mut",
+    "mutable",
+    "namespace",
+    "new",
+    "nil",
+    "noexcept",
+    "noinline",
+    "noperspective",
+    "normalize",
     "not",
+    "null",
+    "nullptr",
+    "of",
     "offset",
+    "operator",
+    "out",
     "override",
+    "package",
+    "packoffset",
+    "partition",
+    "pass",
+    "patch",
     "pipe",
+    "pixelfragment",
     "pointer",
+    "pow",
+    "precise",
+    "precision",
+    "premerge",
+    "priv",
     "private",
+    "protected",
     "ptr",
+    "pub",
+    "public",
+    "radians",
+    "readonly",
+    "ref",
+    "reflect",
+    "refract",
+    "regardless",
+    "register",
+    "reinterpret_cast",
+    "requires",
+    "resource",
+    "restrict",
     "return",
+    "reverseBits",
+    "ring",
+    "round",
+    "row_major",
+    "safe",
+    "sample",
+    "sampler",
+    "sampler_comparison",
+    "saturate",
+    "scoped",
+    "sealed",
     "select",
+    "self",
     "set",
+    "shared",
+    "shared_memory",
+    "sign",
+    "sin",
+    "sinh",
+    "sizeof",
+    "smooth",
+    "smoothstep",
+    "snorm",
+    "sqrt",
     "static",
+    "static_assert",
+    "static_cast",
+    "std",
+    "step",
     "storage",
     "struct",
+    "subroutine",
+    "super",
     "switch",
+    "tan",
+    "tanh",
+    "target",
+    "template",
     "texture",
+    "texture_1d",
+    "texture_2d",
+    "texture_2d_array",
+    "texture_3d",
+    "texture_cube",
+    "texture_cube_array",
+    "texture_multisampled_2d",
+    "texture_storage_1d",
+    "texture_storage_2d",
+    "texture_storage_2d_array",
+    "texture_storage_3d",
+    "this",
+    "thread_local",
+    "throw",
+    "trait",
+    "transpose",
     "true",
+    "trunc",
+    "try",
     "type",
+    "typedef",
+    "typeid",
+    "typename",
+    "typeof",
+    "u16",
     "u32",
+    "u64",
     "uniform",
+    "union",
     "unless",
+    "unorm",
+    "unsafe",
+    "unsized",
+    "use",
+    "using",
     "var",
+    "varying",
     "vec2",
     "vec2f",
+    "vec2h",
+    "vec2i",
+    "vec2u",
     "vec3",
     "vec3f",
+    "vec3h",
+    "vec3i",
+    "vec3u",
     "vec4",
     "vec4f",
+    "vec4h",
+    "vec4i",
+    "vec4u",
     "vertex",
+    "virtual",
+    "volatile",
+    "wgsl",
+    "where",
     "while",
+    "with",
     "workgroup",
     "workgroup_size",
+    "writeonly",
+    "yield",
 ];
 
 /// Rename a variable, if needed, so its WGSL identifier is valid (alphanumeric
 /// plus `_`) and not a reserved word. Deterministic and applied consistently to
 /// field declarations and references.
 pub fn sanitize(name: &str) -> String {
-    let base: String = name
+    let mut base: String = name
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '_' {
@@ -154,7 +384,11 @@ pub fn sanitize(name: &str) -> String {
             }
         })
         .collect();
-    if WGSL_RESERVED.contains(&base.as_str()) {
+    if base.starts_with("__") {
+        base = format!("v{base}");
+    }
+    let lower = base.to_ascii_lowercase();
+    if WGSL_RESERVED.contains(&base.as_str()) || WGSL_RESERVED.contains(&lower.as_str()) {
         format!("{base}_")
     } else {
         base
@@ -199,13 +433,66 @@ fn bool_num(cond: String) -> String {
     format!("select(0.0, 1.0, {cond})")
 }
 
+fn is_literal_zero(s: &str) -> bool {
+    let trimmed = s.trim().trim_matches('(').trim_matches(')').trim();
+    trimmed == "0"
+        || trimmed == "0.0"
+        || trimmed == "0."
+        || trimmed == ".0"
+        || trimmed == "-0.0"
+        || trimmed == "+0.0"
+        || trimmed == "-0."
+        || trimmed == "+0."
+}
+
+fn is_literal_neg_one(s: &str) -> bool {
+    let trimmed = s.trim().trim_matches('(').trim_matches(')').trim();
+    trimmed == "-1"
+        || trimmed == "-1.0"
+        || trimmed == "-1."
+        || trimmed == "-(1.0)"
+        || trimmed == "-(1)"
+        || trimmed == "-(1.)"
+}
+
+fn is_literal_negative(s: &str) -> bool {
+    let trimmed = s.trim().trim_matches('(').trim_matches(')').trim();
+    trimmed.starts_with('-')
+        || trimmed.starts_with("-(0")
+        || trimmed.starts_with("-(1")
+        || trimmed.starts_with("-(2")
+        || trimmed.starts_with("-(3")
+        || trimmed.starts_with("-(4")
+        || trimmed.starts_with("-(5")
+        || trimmed.starts_with("-(6")
+        || trimmed.starts_with("-(7")
+        || trimmed.starts_with("-(8")
+        || trimmed.starts_with("-(9")
+}
+
+fn is_literal_non_positive(s: &str) -> bool {
+    is_literal_zero(s) || is_literal_negative(s)
+}
+
 fn binary(op: BinOp, l: String, r: String) -> String {
     match op {
         BinOp::Add => paren(format!("{l} + {r}")),
         BinOp::Sub => paren(format!("{l} - {r}")),
         BinOp::Mul => paren(format!("{l} * {r}")),
-        BinOp::Div => paren(format!("{l} / {r}")),
-        BinOp::Mod => paren(format!("{l} % {r}")),
+        BinOp::Div => {
+            if is_literal_zero(&r) {
+                "0.0".to_string()
+            } else {
+                paren(format!("{l} / {r}"))
+            }
+        }
+        BinOp::Mod => {
+            if is_literal_zero(&r) {
+                "0.0".to_string()
+            } else {
+                paren(format!("{l} % {r}"))
+            }
+        }
         BinOp::Eq => bool_num(format!("{l} == {r}")),
         BinOp::Ne => bool_num(format!("{l} != {r}")),
         BinOp::Lt => bool_num(format!("{l} < {r}")),
@@ -255,7 +542,15 @@ fn call(name: &str, args: &[Expr]) -> Result<String, GenError> {
             }
         }
         "atan2" => binary_builtin!(|a, b| format!("atan2({a}, {b})")),
-        "pow" => binary_builtin!(|a, b| format!("pow({a}, {b})")),
+        "pow" => binary_builtin!(|a: String, b: String| {
+            if is_literal_neg_one(&a) {
+                format!("select(1.0, -1.0, ({b} % 2.0) != 0.0)")
+            } else if is_literal_negative(&a) {
+                format!("pow(abs({a}), {b})")
+            } else {
+                format!("pow({a}, {b})")
+            }
+        }),
         "min" => binary_builtin!(|a, b| format!("min({a}, {b})")),
         "max" => binary_builtin!(|a, b| format!("max({a}, {b})")),
         "sqr" => {
@@ -269,7 +564,11 @@ fn call(name: &str, args: &[Expr]) -> Result<String, GenError> {
         "log" => {
             if let Some(a0) = args.first() {
                 let a = expr(a0)?;
-                write!(out, "log({a})").unwrap();
+                if is_literal_non_positive(&a) {
+                    write!(out, "log(1e-6)").unwrap();
+                } else {
+                    write!(out, "log({a})").unwrap();
+                }
             } else {
                 write!(out, "0.0").unwrap();
             }
@@ -277,7 +576,11 @@ fn call(name: &str, args: &[Expr]) -> Result<String, GenError> {
         "log10" => {
             if let Some(a0) = args.first() {
                 let a = expr(a0)?;
-                write!(out, "(log({a}) / log(10.0))").unwrap();
+                if is_literal_non_positive(&a) {
+                    write!(out, "(log(1e-6) / log(10.0))").unwrap();
+                } else {
+                    write!(out, "(log({a}) / log(10.0))").unwrap();
+                }
             } else {
                 write!(out, "0.0").unwrap();
             }

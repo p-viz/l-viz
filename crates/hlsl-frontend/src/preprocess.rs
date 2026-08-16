@@ -414,7 +414,7 @@ fn normalize(src: &str) -> String {
             }
             ',' => {
                 let at_stmt = paren == 0 && bracket == 0 && literal.iter().all(|l| !*l);
-                if at_stmt && line_break_after(src, i) {
+                if at_stmt && next_starts_new_statement(src, i) {
                     // trailing comma opens a fresh statement: drop it.
                     i += 1;
                 } else {
@@ -445,18 +445,114 @@ fn prev_non_ws(src: &str, idx: usize) -> Option<char> {
     None
 }
 
-/// True when only whitespace (and at least one newline) follows byte `idx`.
-fn line_break_after(src: &str, idx: usize) -> bool {
+/// True when a comma at byte `idx` is a stray statement separator followed by a new statement.
+fn next_starts_new_statement(src: &str, idx: usize) -> bool {
     let b = src.as_bytes();
     let mut j = idx + 1;
-    while j < b.len() {
-        match b[j] as char {
-            '\n' => return true,
-            c if c.is_whitespace() => j += 1,
-            _ => return false,
+    // Skip to next line
+    while j < b.len() && b[j] != b'\n' {
+        if !b[j].is_ascii_whitespace() {
+            return false; // not at end of line
         }
+        j += 1;
     }
-    true
+    if j >= b.len() {
+        return true; // end of file with trailing comma
+    }
+    j += 1; // skip \n
+    while j < b.len() && b[j].is_ascii_whitespace() {
+        j += 1;
+    }
+    if j >= b.len() {
+        return true;
+    }
+    if b[j] == b'}' {
+        return true; // comma right before closing brace
+    }
+    // Read the next identifier
+    let start = j;
+    while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
+        j += 1;
+    }
+    let word = std::str::from_utf8(&b[start..j]).unwrap_or("");
+    if matches!(
+        word,
+        "shader_body"
+            | "float"
+            | "float1"
+            | "float2"
+            | "float3"
+            | "float4"
+            | "half"
+            | "half1"
+            | "half2"
+            | "half3"
+            | "half4"
+            | "int"
+            | "int1"
+            | "int2"
+            | "int3"
+            | "int4"
+            | "uint"
+            | "uint1"
+            | "uint2"
+            | "uint3"
+            | "uint4"
+            | "bool"
+            | "bool1"
+            | "bool2"
+            | "bool3"
+            | "bool4"
+            | "float2x2"
+            | "float2x3"
+            | "float3x2"
+            | "float2x4"
+            | "float4x2"
+            | "float3x3"
+            | "float3x4"
+            | "float4x3"
+            | "float4x4"
+            | "half2x2"
+            | "half2x3"
+            | "half3x2"
+            | "half2x4"
+            | "half4x2"
+            | "half3x3"
+            | "half3x4"
+            | "half4x3"
+            | "half4x4"
+            | "sampler"
+            | "sampler1D"
+            | "sampler2D"
+            | "sampler3D"
+            | "Texture1D"
+            | "Texture2D"
+            | "Texture3D"
+            | "static"
+            | "const"
+            | "if"
+            | "while"
+            | "for"
+            | "do"
+            | "return"
+            | "break"
+            | "continue"
+    ) {
+        return true;
+    }
+    // Skip whitespace to see if next token is `=` or `+=` etc.
+    while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
+        j += 1;
+    }
+    if j < b.len()
+        && (b[j] == b'='
+            || (j + 1 < b.len()
+                && b[j + 1] == b'='
+                && matches!(b[j], b'+' | b'-' | b'*' | b'/')))
+    {
+        return true;
+    }
+    false
 }
 
 /// Replace object-like macros (`#define WIDTH 512`, `#define MyGet GetPixel`) in

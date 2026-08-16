@@ -767,9 +767,15 @@ fn type_keyword(name: &str) -> Option<Ty> {
         "float2" | "half2" | "int2" | "uint2" | "bool2" => Some(Ty::Vec2),
         "float3" | "half3" | "int3" | "uint3" | "bool3" => Some(Ty::Vec3),
         "float4" | "half4" | "int4" | "uint4" | "bool4" => Some(Ty::Vec4),
-        "float2x2" | "half2x2" | "int2x2" => Some(Ty::Mat(2)),
-        "float3x3" | "half3x3" | "int3x3" => Some(Ty::Mat(3)),
-        "float4x4" | "half4x4" | "int4x4" => Some(Ty::Mat(4)),
+        "float2x2" | "half2x2" | "int2x2" => Some(Ty::Mat(2, 2)),
+        "float2x3" | "half2x3" | "int2x3" => Some(Ty::Mat(2, 3)),
+        "float3x2" | "half3x2" | "int3x2" => Some(Ty::Mat(3, 2)),
+        "float2x4" | "half2x4" | "int2x4" => Some(Ty::Mat(2, 4)),
+        "float4x2" | "half4x2" | "int4x2" => Some(Ty::Mat(4, 2)),
+        "float3x3" | "half3x3" | "int3x3" => Some(Ty::Mat(3, 3)),
+        "float3x4" | "half3x4" | "int3x4" => Some(Ty::Mat(3, 4)),
+        "float4x3" | "half4x3" | "int4x3" => Some(Ty::Mat(4, 3)),
+        "float4x4" | "half4x4" | "int4x4" => Some(Ty::Mat(4, 4)),
         _ => None,
     }
 }
