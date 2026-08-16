@@ -159,17 +159,56 @@ impl Preset {
     }
 }
 
-/// Join a group's sources into a single program, in fragment order.
-///
-/// Fragments are joined with a newline so that an equation split across two
-/// `per_frame_N` entries continues on the next line (newlines are whitespace in
-/// NS-EEL2).
 pub fn join_sources<'a>(blocks: impl IntoIterator<Item = &'a CodeBlock>) -> String {
-    let mut parts = Vec::new();
+    let mut out = String::new();
     for b in blocks {
-        parts.push(b.source.as_str());
+        let s = b.source.trim();
+        if s.is_empty() {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            continue;
+        }
+        let is_hlsl = matches!(b.kind, BlockKind::Warp | BlockKind::Composite);
+        if out.is_empty() {
+            out.push_str(s);
+            continue;
+        }
+
+        if is_hlsl {
+            out.push('\n');
+            out.push_str(s);
+            continue;
+        }
+
+        let trimmed_out = out.trim_end();
+        let last_char = trimmed_out.chars().last().unwrap_or(' ');
+        let first_char = s.chars().next().unwrap_or(' ');
+
+        let mut depth: i32 = 0;
+        for c in trimmed_out.chars() {
+            match c {
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth -= 1,
+                _ => {}
+            }
+        }
+
+        let is_cut_token = last_char == '.'
+            || (depth > 0
+                && ((last_char.is_ascii_alphanumeric() && first_char.is_ascii_alphanumeric())
+                    || last_char == '_'
+                    || first_char == '_')
+                && (trimmed_out.len() >= 20));
+
+        if is_cut_token {
+            out.push_str(s);
+        } else {
+            out.push('\n');
+            out.push_str(s);
+        }
     }
-    parts.join("\n")
+    out
 }
 
 #[cfg(test)]

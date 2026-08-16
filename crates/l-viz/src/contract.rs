@@ -29,12 +29,18 @@ pub fn transpile_contract(src: &str) -> Result<ContractOutput, String> {
     };
 
     let warp = if ir.shaders.warp.is_empty() {
-        None
+        Some(render(
+            "shader_body { ret = tex2D(sampler_main, uv); }",
+            hlsl_to_wgsl::FragmentKind::Warp,
+        )?)
     } else {
         Some(render(&ir.shaders.warp, hlsl_to_wgsl::FragmentKind::Warp)?)
     };
     let composite = if ir.shaders.composite.is_empty() {
-        None
+        Some(render(
+            "shader_body { ret = tex2D(sampler_main, uv); }",
+            hlsl_to_wgsl::FragmentKind::Composite,
+        )?)
     } else {
         Some(render(
             &ir.shaders.composite,

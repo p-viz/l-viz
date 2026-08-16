@@ -186,6 +186,26 @@ impl<'a> Lexer<'a> {
         let tok = match b {
             b'0'..=b'9' => Tok::Num(self.lex_number()),
             b'.' if self.peek2().is_some_and(|c| c.is_ascii_digit()) => Tok::Num(self.lex_number()),
+            b'.' if self.peek2() == Some(b'-') => {
+                self.bump();
+                self.bump();
+                let start = self.pos;
+                while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+                    self.bump();
+                }
+                let count = self.pos - start;
+                if count > 0 {
+                    let text =
+                        std::str::from_utf8(&self.src[start..self.pos]).expect("ascii digits");
+                    let val: f64 = text.parse().unwrap_or(0.0);
+                    Tok::Num(-val / 10f64.powi(count as i32))
+                } else {
+                    return Err(LexError {
+                        pos,
+                        message: "unexpected character `.`".into(),
+                    });
+                }
+            }
             b'A'..=b'Z' | b'a'..=b'z' | b'_' => Tok::Ident(self.lex_ident()),
             b'=' if self.peek2() == Some(b'=') => {
                 self.bump();
