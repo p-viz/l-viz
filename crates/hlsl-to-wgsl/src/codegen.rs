@@ -552,7 +552,10 @@ impl Shape {
 }
 
 fn is_matrix(sh: Shape) -> bool {
-    matches!(sh, Shape::M2 | Shape::M3x2 | Shape::M2x3 | Shape::M3 | Shape::M4)
+    matches!(
+        sh,
+        Shape::M2 | Shape::M3x2 | Shape::M2x3 | Shape::M3 | Shape::M4
+    )
 }
 
 fn vec_width(sh: Shape) -> Option<u32> {
@@ -834,16 +837,20 @@ fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), 
                         Ok((format!("vec4f({p0}, {p1}, {p2}, {p3})"), Shape::V4))
                     }
                     _ => {
-                        let (last_s, last_sh) =
-                            parts.last().cloned().unwrap_or_else(|| ("0.0".to_string(), Shape::S));
+                        let (last_s, last_sh) = parts
+                            .last()
+                            .cloned()
+                            .unwrap_or_else(|| ("0.0".to_string(), Shape::S));
                         Ok((last_s, last_sh))
                     }
                 }
             } else if parts[0].1 != Shape::S {
                 Ok((parts[0].0.clone(), parts[0].1))
             } else {
-                let (last_s, last_sh) =
-                    parts.last().cloned().unwrap_or_else(|| ("0.0".to_string(), Shape::S));
+                let (last_s, last_sh) = parts
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| ("0.0".to_string(), Shape::S));
                 Ok((last_s, last_sh))
             }
         }
@@ -987,11 +994,7 @@ fn math_const(name: &str) -> Option<&'static str> {
 fn analyse(
     program: &ShaderProgram,
     env: &mut Env,
-) -> (
-    BTreeSet<String>,
-    BTreeMap<String, bool>,
-    BTreeSet<String>,
-) {
+) -> (BTreeSet<String>, BTreeMap<String, bool>, BTreeSet<String>) {
     let mut referenced = BTreeSet::new();
     let mut samplers: BTreeMap<String, bool> = BTreeMap::new();
 
@@ -1549,7 +1552,7 @@ fn emit_stmt(
             }
             let (target, tsh) = lvalue(lhs, env)?;
             if let Expr::Call { name, args } = rhs {
-                if name.to_ascii_lowercase() == "modf" && args.len() >= 2 && *op == AssignOp::Eq {
+                if name.eq_ignore_ascii_case("modf") && args.len() >= 2 && *op == AssignOp::Eq {
                     let (arg0, _) = texpr(arg_expr(args, 0)?, env)?;
                     let (arg1, _) = lvalue(arg_expr(args, 1)?, env)?;
                     let _ = writeln!(wgsl, "{indent}{arg1} = trunc({arg0});");
@@ -1727,26 +1730,24 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
         return Ok((format!("{}({})", sanitize(name), parts.join(", ")), sig.ret));
     }
     // Vector / matrix constructors.
-    if name == "float2x3" || name == "half2x3" {
-        if args.len() == 2 {
-            let (t, _) = texpr(&args[0], env)?;
-            let (s, _) = texpr(&args[1], env)?;
-            return Ok((
-                format!("mat3x2<f32>(vec2f(({t}).x, ({s}).x), vec2f(({t}).y, ({s}).y), vec2f(({t}).z, ({s}).z))"),
-                Shape::M4,
-            ));
-        }
+    if (name == "float2x3" || name == "half2x3") && args.len() == 2 {
+        let (t, _) = texpr(&args[0], env)?;
+        let (s, _) = texpr(&args[1], env)?;
+        return Ok((
+            format!("mat3x2<f32>(vec2f(({t}).x, ({s}).x), vec2f(({t}).y, ({s}).y), vec2f(({t}).z, ({s}).z))"),
+            Shape::M4,
+        ));
     }
-    if name == "float3x2" || name == "half3x2" {
-        if args.len() == 3 {
-            let (a, _) = texpr(&args[0], env)?;
-            let (b, _) = texpr(&args[1], env)?;
-            let (c, _) = texpr(&args[2], env)?;
-            return Ok((
-                format!("mat2x3<f32>(vec3f(({a}).x, ({b}).x, ({c}).x), vec3f(({a}).y, ({b}).y, ({c}).y))"),
-                Shape::M4,
-            ));
-        }
+    if (name == "float3x2" || name == "half3x2") && args.len() == 3 {
+        let (a, _) = texpr(&args[0], env)?;
+        let (b, _) = texpr(&args[1], env)?;
+        let (c, _) = texpr(&args[2], env)?;
+        return Ok((
+            format!(
+                "mat2x3<f32>(vec3f(({a}).x, ({b}).x, ({c}).x), vec3f(({a}).y, ({b}).y, ({c}).y))"
+            ),
+            Shape::M4,
+        ));
     }
     let constructor: Option<(&str, Shape)> = match name {
         "float2" | "half2" | "int2" | "bool2" => Some(("vec2f", Shape::V2)),
@@ -1932,8 +1933,8 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
     let (a, ash) = texpr(arg_expr(args, 0)?, env)?;
     let unary: Option<String> = match name {
         "abs" | "floor" | "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "ceil" | "sign"
-        | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh"
-        | "frac" | "log" | "log2" | "log10" | "exp" | "exp2" => {
+        | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "frac" | "log" | "log2"
+        | "log10" | "exp" | "exp2" => {
             let f = match name {
                 "frac" => "fract",
                 other => other,
@@ -2044,9 +2045,7 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             let b = coerce(b, bsh, to);
             Ok((format!("atan2({a}, {b})"), to))
         }
-        "modf" => {
-            Ok((format!("fract({a})"), ash))
-        }
+        "modf" => Ok((format!("fract({a})"), ash)),
         "atan" => {
             if args.len() >= 2 {
                 let (b, bsh) = texpr(arg_expr(args, 1)?, env)?;

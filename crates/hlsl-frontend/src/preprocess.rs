@@ -546,9 +546,7 @@ fn next_starts_new_statement(src: &str, idx: usize) -> bool {
     }
     if j < b.len()
         && (b[j] == b'='
-            || (j + 1 < b.len()
-                && b[j + 1] == b'='
-                && matches!(b[j], b'+' | b'-' | b'*' | b'/')))
+            || (j + 1 < b.len() && b[j + 1] == b'=' && matches!(b[j], b'+' | b'-' | b'*' | b'/')))
     {
         return true;
     }

@@ -769,8 +769,8 @@ fn canonical_var_name(name: &str) -> String {
     match lower.as_str() {
         "x" | "y" | "rad" | "ang" | "uv" | "time" | "bass" | "mid" | "treb" | "treble"
         | "bass_att" | "mid_att" | "treb_att" | "treble_att" | "total_energy"
-        | "total_energy_att" | "spectral_flux" | "fps" | "frame" | "progress" | "aspect"
-        | "dx" | "dy" | "cx" | "cy" | "sx" | "sy" | "warp" | "zoom" | "rot" => lower,
+        | "total_energy_att" | "spectral_flux" | "fps" | "frame" | "progress" | "aspect" | "dx"
+        | "dy" | "cx" | "cy" | "sx" | "sy" | "warp" | "zoom" | "rot" => lower,
         _ => sanitize(name),
     }
 }
@@ -1051,10 +1051,36 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let all_vars = referenced_variables(program);
     let predefined: BTreeSet<&str> = [
-        "x", "y", "rad", "ang", "uv", "time", "bass", "mid", "treb", "treble",
-        "bass_att", "mid_att", "treb_att", "treble_att", "total_energy", "total_energy_att",
-        "spectral_flux", "fps", "frame", "progress", "aspect", "dx", "dy", "cx", "cy",
-        "sx", "sy", "warp", "zoom", "rot",
+        "x",
+        "y",
+        "rad",
+        "ang",
+        "uv",
+        "time",
+        "bass",
+        "mid",
+        "treb",
+        "treble",
+        "bass_att",
+        "mid_att",
+        "treb_att",
+        "treble_att",
+        "total_energy",
+        "total_energy_att",
+        "spectral_flux",
+        "fps",
+        "frame",
+        "progress",
+        "aspect",
+        "dx",
+        "dy",
+        "cx",
+        "cy",
+        "sx",
+        "sy",
+        "warp",
+        "zoom",
+        "rot",
     ]
     .into_iter()
     .collect();

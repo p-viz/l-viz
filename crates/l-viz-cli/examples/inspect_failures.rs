@@ -1,6 +1,6 @@
+use l_viz::transpile;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use l_viz::transpile;
 
 fn main() {
     let dir = std::env::args()
@@ -33,7 +33,10 @@ fn main() {
             } else {
                 format!("{kind}::{}", &err[..40.min(err.len())])
             };
-            samples.entry(key).or_default().push(format!("{name} -> {err}"));
+            samples
+                .entry(key)
+                .or_default()
+                .push(format!("{name} -> {err}"));
         }
     }
 
