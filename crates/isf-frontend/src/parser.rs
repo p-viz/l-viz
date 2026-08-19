@@ -98,24 +98,20 @@ pub fn parse(src: &str) -> Result<IsfProgram> {
             continue;
         }
 
-        // Optional array suffix `[N]` on a global (rare).
-        if p.eat(Sym::LBracket) {
-            while !p.at(Sym::RBracket) && p.peek().kind != TokKind::End {
-                p.idx += 1;
-            }
-            let _ = p.eat(Sym::RBracket);
-        }
+        // Optional array suffix `[N]` on a global (rare, e.g. `vec2 offs[4]`).
+        let first_arr = p.parse_arr_len();
 
         // Collect `a = e1, b = e2, ...` declarators (multiple per line).
         let mut decls = Vec::new();
         let mut current = name;
+        let mut current_arr = first_arr;
         loop {
             let init = if p.eat(Sym::Eq) {
                 Some(p.expr_no_comma()?)
             } else {
                 None
             };
-            decls.push((current, init));
+            decls.push((current, current_arr.take(), init));
             if !p.eat(Sym::Comma) {
                 break;
             }
@@ -127,14 +123,16 @@ pub fn parse(src: &str) -> Result<IsfProgram> {
                 }
                 None => break,
             };
+            current_arr = p.parse_arr_len();
         }
         let _ = p.eat(Sym::Semi);
 
         let ty = ty.expect("global declarations require a type");
-        for (name, init) in decls {
+        for (name, arr_len, init) in decls {
             globals.push(Global {
                 ty,
                 name,
+                arr_len,
                 init,
                 is_uniform,
             });
@@ -298,6 +296,17 @@ impl Parser {
         }
         self.expect(Sym::RParen)?;
         Ok(params)
+    }
+
+    /// Parse an optional array suffix `[N]` after a declarator name, returning
+    /// the length expression (`N` is a numeric literal or a `const`-named size).
+    fn parse_arr_len(&mut self) -> Option<Expr> {
+        if !self.eat(Sym::LBracket) {
+            return None;
+        }
+        let e = self.expr_no_comma().ok();
+        let _ = self.eat(Sym::RBracket);
+        e
     }
 
     fn param_void_only(&self) -> bool {
@@ -611,12 +620,18 @@ impl Parser {
                     })
                 }
             };
+            let arr_len = self.parse_arr_len();
             let init = if self.eat(Sym::Eq) {
                 Some(self.expr_no_comma()?)
             } else {
                 None
             };
-            decls.push(Decl { ty, name, init });
+            decls.push(Decl {
+                ty,
+                name,
+                arr_len,
+                init,
+            });
             if !self.eat(Sym::Comma) {
                 break;
             }

@@ -68,6 +68,7 @@ cargo run -p l-viz-cli -- isf-report /path/to/full-corpus --json report.json
 | `052-ctor-intrinsic-coerce.fs` | GLSL implicit coercions: scalar `dot`, `vec3(vec4)` ctor truncation, scalar `refract` eta, vector `equal` select | `WGSL emit + naga PASS` |
 | `053-matrix-scalar-arith.fs` | Matrix/scalar arithmetic (per-column lowering) and `mat*vec`/`vec*mat` vector-shaped multiply | `WGSL emit + naga PASS` |
 | `054-stpq-swizzle.fs` | GLSL `stpq` texture swizzles + `vec4` `iMouse` access (`.z` out-of-bounds guard) | `WGSL emit + naga PASS` |
+| `055-arrays.fs` | Fixed-size local + global arrays (`array<T,N>`), const-ident sizes (`[n]`), element read/write | `WGSL emit + naga PASS` |
 
 ### Category 8: Audio Reactive
 | File | What It Tests | Status |
@@ -105,17 +106,16 @@ Current first-pass baseline (regenerated each phase):
 
 | Stage | Coverage |
 |-------|----------|
-| Parse GLSL body + header | 89.8% (141/157) |
-| AST → WGSL codegen | 89.8% (141/157) — every parseable shader codegens |
-| naga-valid WGSL | 136/157 (86.6%) |
+| Parse GLSL body + header | 91.7% (144/157) |
+| AST → WGSL codegen | 91.7% (144/157) — every parseable shader codegens |
+| naga-valid WGSL | 140/157 (89.2%) |
 
 Remaining failures are triaged into the same classes the MilkDrop corpus hit
-(see `TEST-SHADERS.md` Category 9): local/global array declarations
-(`vec3 m[16];` — `EyeballQuadTree`, `MetablobStarz`, `xLights Audio –
-PolarVisualizer`, `CMYK Halftone`), leftover acyclically-nested parse edges
-(e.g. `More spheres` `out vec2` return-param, `SkyForest2` chained
-`gl_FragColor =` assignment, `Cable+Cylinders` ternary-in-ctor), and a handful
-of type-coercion naga edges (`IsoLines` `vec4(vec3,vec4)` over-construction,
-`Jazz Universe` abstract-width literals, `70tiesMaelstrom` mismatched
-`vec2*mat3`). Each triage adds a new minimal fixture above rather than ad hoc
+(see `TEST-SHADERS.md` Category 9): left-over parse edges (`More spheres` `out
+vec2` return-param, `SkyForest2` chained `gl_FragColor =` assignment,
+`Cable+Cylinders` ternary-in-ctor, `KaliCircuitsExplorer`/`UltimateKaliCircuits`
+`#define`-heavy bodies), and a handful of type-coercion naga edges (`IsoLines`
+`vec4(vec3,vec4)` over-construction, `Jazz Universe` abstract-width literals,
+`70tiesMaelstrom` mismatched `vec2*mat3`, `Fractal Cartoon` writing to an `in`
+parameter). Each triage adds a new minimal fixture above rather than ad hoc
 fixes.

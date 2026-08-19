@@ -554,6 +554,11 @@ struct Env {
     shapes: BTreeMap<String, Shape>,
     funcs: BTreeMap<String, Vec<FuncSig>>,
     inputs: BTreeMap<String, Input>,
+    /// Fixed-size arrays: `name -> (element_count, element_shape)`. Element
+    /// access (`arr[i]`) yields the element shape.
+    arrays: BTreeMap<String, (u32, Shape)>,
+    /// Value of `const`-scalar globals (used to resolve `[nColors]` sizes).
+    consts: BTreeMap<String, f64>,
     /// Whether the entry uses the ShaderToy `mainImage(fragColor, fragCoord)`
     /// parameter names (so they must rebind to the fragment output / uv).
     shadertoy_params: bool,
@@ -719,13 +724,21 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
         Expr::Index { base, index } => {
             let (b, bsh) = texpr(base, env)?;
             let (idx, _) = texpr(index, env)?;
-            let res_sh = match bsh {
-                Shape::Mat(n) => match n {
-                    2 => Shape::V2,
-                    3 => Shape::V3,
-                    _ => Shape::V4,
+            // Indexing an array (`vec3 m[16]; m[i]`) yields one element.
+            let elem = match base.as_ref() {
+                Expr::Var(n) => env.arrays.get(n).map(|(_, e)| Some(*e)).unwrap_or(None),
+                _ => None,
+            };
+            let res_sh = match elem {
+                Some(sh) => sh,
+                None => match bsh {
+                    Shape::Mat(n) => match n {
+                        2 => Shape::V2,
+                        3 => Shape::V3,
+                        _ => Shape::V4,
+                    },
+                    _ => Shape::S,
                 },
-                _ => Shape::S,
             };
             Ok((format!("{b}[i32({idx})]"), res_sh))
         }
@@ -785,10 +798,24 @@ fn var_ref(name: &str, env: &Env) -> Result<(String, Shape), GenError> {
     if let Some(Input::Channel(n)) = env.input(name) {
         return Ok((format!("tex_iChannel{n}"), Shape::V4));
     }
+    if let Some((_, elem)) = env.arrays.get(name) {
+        return Ok((sanitize(name), *elem));
+    }
     if env.funcs.contains_key(name) || env.shapes.contains_key(name) {
         return Ok((sanitize(name), env.get(name)));
     }
     Err(GenError::UnknownVariable(name.to_string()))
+}
+
+/// Resolve an array-size expression (`[16]` or `[nColors]`) to a concrete count.
+fn arr_len(e: &Option<Expr>, env: &Env) -> Option<u32> {
+    let e = e.as_ref()?;
+    let v = match e {
+        Expr::Num(n) => Some(*n),
+        Expr::Var(name) => env.consts.get(name).copied(),
+        _ => None,
+    }?;
+    (v >= 0.0 && v <= u32::MAX as f64).then_some(v as u32)
 }
 
 fn channel_of_var(expr_name: &str, env: &Env) -> Option<u32> {
@@ -1263,13 +1290,20 @@ fn lvalue(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
         Expr::Index { base, index } => {
             let (b, bsh) = lvalue(base, env)?;
             let (idx, _) = texpr(index, env)?;
-            let res_sh = match bsh {
-                Shape::Mat(n) => match n {
-                    2 => Shape::V2,
-                    3 => Shape::V3,
-                    _ => Shape::V4,
+            let elem = match base.as_ref() {
+                Expr::Var(n) => env.arrays.get(n).map(|(_, e)| Some(*e)).unwrap_or(None),
+                _ => None,
+            };
+            let res_sh = match elem {
+                Some(sh) => sh,
+                None => match bsh {
+                    Shape::Mat(n) => match n {
+                        2 => Shape::V2,
+                        3 => Shape::V3,
+                        _ => Shape::V4,
+                    },
+                    _ => Shape::S,
                 },
-                _ => Shape::S,
             };
             Ok((format!("{b}[i32({idx})]"), res_sh))
         }
@@ -1313,6 +1347,13 @@ fn emit_stmt(
     match s {
         Stmt::Decls(decls) => {
             for d in decls {
+                // Local `const int N = <num>;` declarations feed array-size
+                // resolution (e.g. `vec3 colors[nColors];`).
+                if d.arr_len.is_none() && matches!(d.ty, Ty::Scalar) {
+                    if let Some(Expr::Num(n)) = &d.init {
+                        env.consts.insert(d.name.clone(), *n);
+                    }
+                }
                 let tsh = shape_of_ty(d.ty);
                 let ty = ty_wgsl(d.ty);
                 // A local named `fragColor` / `gl_FragColor` must be emitted
@@ -1328,6 +1369,17 @@ fn emit_stmt(
                         let v = coerce(v, vsh, env.get(&d.name));
                         let _ = writeln!(wgsl, "{indent}{emit_name} = {v};");
                     }
+                    continue;
+                }
+                // Fixed-size array local: `var m: array<vec3f, 16>();`
+                if let Some(len) = arr_len(&d.arr_len, env) {
+                    env.arrays.insert(d.name.clone(), (len, tsh));
+                    declared.insert(emit_name.clone());
+                    let elem = ty_wgsl(d.ty);
+                    let _ = writeln!(
+                        wgsl,
+                        "{indent}var {emit_name}: array<{elem}, {len}> = array<{elem}, {len}>();"
+                    );
                     continue;
                 }
                 env.shapes.insert(d.name.clone(), tsh);
@@ -1692,6 +1744,8 @@ fn emit_function(f: &Function, wgsl: &mut String, env: &Env) -> Result<(), GenEr
         shapes: env.shapes.clone(),
         funcs: env.funcs.clone(),
         inputs: env.inputs.clone(),
+        arrays: env.arrays.clone(),
+        consts: env.consts.clone(),
         shadertoy_params: false,
         entry_color: None,
         entry_coord: None,
@@ -1749,6 +1803,8 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         shapes: BTreeMap::new(),
         funcs: BTreeMap::new(),
         inputs: BTreeMap::new(),
+        arrays: BTreeMap::new(),
+        consts: BTreeMap::new(),
         shadertoy_params: false,
         entry_color: None,
         entry_coord: None,
@@ -1841,9 +1897,16 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         });
     }
 
-    // Globals: record shapes.
+    // Globals: record shapes, constants, and fixed-size arrays.
     for g in &program.globals {
-        env.shapes.insert(g.name.clone(), shape_of_ty(g.ty));
+        if let Some(Expr::Num(n)) = &g.init {
+            env.consts.insert(g.name.clone(), *n);
+        }
+        if let Some(len) = arr_len(&g.arr_len, &env) {
+            env.arrays.insert(g.name.clone(), (len, shape_of_ty(g.ty)));
+        } else {
+            env.shapes.insert(g.name.clone(), shape_of_ty(g.ty));
+        }
     }
 
     // Entry point selection.
@@ -1925,6 +1988,16 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
     let mut global_decls: Vec<String> = Vec::new();
     for g in &program.globals {
         if skip_global(g, &env) {
+            continue;
+        }
+        if let Some(len) = env.arrays.get(&g.name).map(|(l, _)| *l) {
+            // Fixed-size global array: `var<private> m: array<vec2f, 4>;`
+            let elem = ty_wgsl(g.ty);
+            let _ = writeln!(
+                wgsl,
+                "var<private> {}: array<{elem}, {len}>;",
+                sanitize(&g.name)
+            );
             continue;
         }
         let _ = writeln!(

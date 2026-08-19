@@ -81,6 +81,8 @@ pub struct IsfMetadata {
 pub struct Global {
     pub ty: Ty,
     pub name: String,
+    /// For an array global (`vec2 offs[4]`), the element count expression.
+    pub arr_len: Option<Expr>,
     pub init: Option<Expr>,
     /// Whether this corresponds to a header input (uniform) rather than a
     /// derived/computed global.
@@ -235,6 +237,8 @@ pub enum Expr {
 pub struct Decl {
     pub ty: Ty,
     pub name: String,
+    /// For an array declarator (`vec3 m[16]`), the element count expression.
+    pub arr_len: Option<Expr>,
     pub init: Option<Expr>,
 }
 
