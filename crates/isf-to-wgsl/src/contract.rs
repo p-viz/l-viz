@@ -21,8 +21,12 @@ pub const fn ichannel_sampler(n: u32) -> u32 {
 }
 
 /// `(wgsl_type, field)` for every field of the canonical ISF-facing `AudioBlock`
-/// struct, in layout order. Mirrors t-viz `_isf_audio_block` / the ISF `Uniforms`
-/// contract so a host writes it once and ISF shaders read it identically.
+/// struct, in layout order. This is the WGSL mirror of the host renderer's
+/// binding-0 uniform struct (t-viz `ShaderUniforms`), field-for-field and
+/// byte-for-byte, so a host that writes `ShaderUniforms` once serves every ISF
+/// `AudioBlock` readback identically. The `i_channel_pad` / `pad` members hold
+/// the host's explicit std140 alignment so the WGSL struct never deviates from
+/// the C-side layout (including around the 16-byte-aligned vec4 members).
 pub const AUDIO_FIELDS: &[(&str, &str)] = &[
     ("f32", "bass"),
     ("f32", "mid"),
@@ -33,17 +37,28 @@ pub const AUDIO_FIELDS: &[(&str, &str)] = &[
     ("f32", "time"),
     ("f32", "delta_time"),
     ("vec2<f32>", "resolution"),
+    ("f32", "bass_att"),
+    ("f32", "mid_att"),
+    ("f32", "treble_att"),
+    ("f32", "total_energy_att"),
     ("f32", "i_audio_level_l"),
     ("f32", "i_audio_level_r"),
-    ("f32", "i_audio_total"),
+    ("f32", "i_audio"),
     ("f32", "i_date_year"),
     ("f32", "i_date_month"),
     ("f32", "i_date_day"),
     ("f32", "i_date_seconds"),
+    // 12-byte pad aligns i_channel_resolution (array<vec4>) to 16 bytes.
+    ("f32", "i_channel_pad0"),
+    ("f32", "i_channel_pad1"),
+    ("f32", "i_channel_pad2"),
     ("array<vec4<f32>, 10>", "i_channel_resolution"),
     ("vec4<f32>", "i_mouse"),
     ("u32", "i_mouse_button"),
     ("f32", "i_sample_rate"),
+    // 8-byte pad aligns rand_frame (vec4) to 16 bytes.
+    ("f32", "pad0"),
+    ("f32", "pad1"),
     ("vec4<f32>", "rand_frame"),
 ];
 
@@ -80,5 +95,75 @@ pub fn uniform_source(name: &str) -> Option<&'static str> {
         "iSampleRate" => Some("audio.i_sample_rate"),
         "iMouse_button" | "iMouseButton" => Some("f32(audio.i_mouse_button)"),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Byte size of a WGSL type (as laid out in a `var<uniform>` block).
+    fn wgsl_type_size(ty: &str) -> usize {
+        match ty {
+            "f32" | "u32" => 4,
+            "vec2<f32>" => 8,
+            "vec3<f32>" => 12,
+            "vec4<f32>" => 16,
+            "array<vec4<f32>, 10>" => 160,
+            _ => panic!("unknown AudioBlock field type {ty}"),
+        }
+    }
+
+    /// The WGSL `AudioBlock` must be a byte-for-byte mirror of the host
+    /// binding-0 uniform struct (t-viz `ShaderUniforms`): same field order,
+    /// types, padding, and total size (304 bytes = 19 × vec4).
+    #[test]
+    fn audio_block_mirrors_host_shader_uniforms() {
+        let names: Vec<&str> = AUDIO_FIELDS.iter().map(|(_, n)| *n).collect();
+        let expect_first = [
+            "bass", "mid", "treble", "total_energy", "spectral_flux", "beat", "time",
+            "delta_time", "resolution",
+        ];
+        assert!(
+            names.starts_with(&expect_first),
+            "leading host fields must match ShaderUniforms, got {names:?}"
+        );
+        assert_eq!(AUDIO_FIELDS[9], ("f32", "bass_att"));
+        assert_eq!(AUDIO_FIELDS[10], ("f32", "mid_att"));
+        assert_eq!(AUDIO_FIELDS[11], ("f32", "treble_att"));
+        assert_eq!(AUDIO_FIELDS[12], ("f32", "total_energy_att"));
+        assert_eq!(AUDIO_FIELDS[13], ("f32", "i_audio_level_l"));
+        assert_eq!(AUDIO_FIELDS[14], ("f32", "i_audio_level_r"));
+        assert_eq!(AUDIO_FIELDS[15], ("f32", "i_audio"));
+        assert_eq!(AUDIO_FIELDS[20], ("f32", "i_channel_pad0"));
+        assert_eq!(AUDIO_FIELDS[21], ("f32", "i_channel_pad1"));
+        assert_eq!(AUDIO_FIELDS[22], ("f32", "i_channel_pad2"));
+        assert_eq!(
+            AUDIO_FIELDS[23],
+            ("array<vec4<f32>, 10>", "i_channel_resolution")
+        );
+        assert_eq!(AUDIO_FIELDS[24], ("vec4<f32>", "i_mouse"));
+        assert_eq!(AUDIO_FIELDS[25], ("u32", "i_mouse_button"));
+        assert_eq!(AUDIO_FIELDS[26], ("f32", "i_sample_rate"));
+        assert_eq!(AUDIO_FIELDS[27], ("f32", "pad0"));
+        assert_eq!(AUDIO_FIELDS[28], ("f32", "pad1"));
+        assert_eq!(AUDIO_FIELDS[29], ("vec4<f32>", "rand_frame"));
+
+        let total: usize = AUDIO_FIELDS.iter().map(|(ty, _)| wgsl_type_size(ty)).sum();
+        assert_eq!(total, 304, "AudioBlock must total 304 bytes (ShaderUniforms)");
+        assert!(total % 16 == 0, "AudioBlock size must stay 16-byte aligned");
+    }
+
+    /// The WGSL struct emission must include every mirrored field so offsets
+    /// never collapse around a skipped member.
+    #[test]
+    fn audio_block_struct_emits_every_field() {
+        let block = audio_block_struct();
+        for (_, name) in AUDIO_FIELDS {
+            assert!(
+                block.contains(&format!("{name}:")),
+                "AudioBlock must declare `{name}`:\n{block}"
+            );
+        }
     }
 }
