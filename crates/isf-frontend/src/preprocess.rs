@@ -420,8 +420,8 @@ fn substitute_once(line: &str, macros: &HashMap<String, Macro>) -> (String, bool
                 i += 1;
             }
             let word: String = chars[start..i].iter().collect();
-            let prev_ident = start > 0
-                && (chars[start - 1].is_ascii_alphanumeric() || chars[start - 1] == '_');
+            let prev_ident =
+                start > 0 && (chars[start - 1].is_ascii_alphanumeric() || chars[start - 1] == '_');
             let is_macro = !prev_ident && macros.contains_key(&word);
             if is_macro {
                 match macros.get(&word) {
@@ -473,13 +473,25 @@ fn read_args(chars: &[char], open: usize) -> Option<(Vec<String>, usize)> {
             ')' => {
                 depth -= 1;
                 if depth == 0 {
-                    args.push(chars[start..i].iter().collect::<String>().trim().to_string());
+                    args.push(
+                        chars[start..i]
+                            .iter()
+                            .collect::<String>()
+                            .trim()
+                            .to_string(),
+                    );
                     return Some((args, i + 1));
                 }
                 i += 1;
             }
             ',' if depth == 1 => {
-                args.push(chars[start..i].iter().collect::<String>().trim().to_string());
+                args.push(
+                    chars[start..i]
+                        .iter()
+                        .collect::<String>()
+                        .trim()
+                        .to_string(),
+                );
                 start = i + 1;
                 i += 1;
             }

@@ -45,10 +45,9 @@ impl BlockKind {
             (Self::WavePerFrame, t)
         } else if let Some(t) = tail.strip_prefix("_per_point") {
             (Self::WavePerPoint, t)
-        } else if let Some(t) = tail.strip_prefix("_init") {
-            (Self::WaveInit, t)
         } else {
-            return None;
+            let t = tail.strip_prefix("_init")?;
+            (Self::WaveInit, t)
         };
         let frag = if frag_text.is_empty() {
             0
@@ -101,7 +100,8 @@ fn classify(param: &Param) -> Option<CodeBlock> {
     } else if let Some(rest) = key_lower.strip_prefix("wave_") {
         let (kind, index, fragment) = BlockKind::from_wave_shape_key(rest, &key_lower)?;
         (kind, index, fragment)
-    } else if let Some(rest) = key_lower.strip_prefix("shape_") {
+    } else {
+        let rest = key_lower.strip_prefix("shape_")?;
         let (kind, index, fragment) = match rest {
             r if r.chars().next().is_some_and(|c| c.is_ascii_digit()) => {
                 let digits: String = r.chars().take_while(|c| c.is_ascii_digit()).collect();
@@ -113,18 +113,15 @@ fn classify(param: &Param) -> Option<CodeBlock> {
                 } else if let Some(t) = tail.strip_prefix("_per_point") {
                     let frag = if t.is_empty() { 0 } else { t.parse().ok()? };
                     (BlockKind::ShapePerPoint, w, frag)
-                } else if let Some(t) = tail.strip_prefix("_init") {
+                } else {
+                    let t = tail.strip_prefix("_init")?;
                     let frag = if t.is_empty() { 0 } else { t.parse().ok()? };
                     (BlockKind::ShapeInit, w, frag)
-                } else {
-                    return None;
                 }
             }
             _ => return None,
         };
         (kind, index, fragment)
-    } else {
-        return None;
     };
 
     // Strip the editor's backtick line-continuation marker if present.

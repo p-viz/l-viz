@@ -597,7 +597,10 @@ impl Parser {
         // once the expression grammar is assignment-capable; lift it to a
         // statement assignment so the LHS is treated as a plain lvalue target.
         if let Expr::Assign { lhs, op, rhs } = expr {
-            let is_lvalue = matches!(*lhs, Expr::Var(_) | Expr::Member { .. } | Expr::Index { .. });
+            let is_lvalue = matches!(
+                *lhs,
+                Expr::Var(_) | Expr::Member { .. } | Expr::Index { .. }
+            );
             if !is_lvalue {
                 return Err(ParseError::Unexpected {
                     pos: self.peek().pos,
