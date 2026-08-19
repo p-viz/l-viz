@@ -465,6 +465,14 @@ fn is_matrix(sh: Shape) -> bool {
     matches!(sh, Shape::Mat(_))
 }
 
+/// The (square) dimension of a matrix shape, or 0 for non-matrices.
+fn mat_dim(sh: Shape) -> u32 {
+    match sh {
+        Shape::Mat(n) => n,
+        _ => 0,
+    }
+}
+
 fn max_shape(a: Shape, b: Shape) -> Shape {
     if is_matrix(a) || is_matrix(b) {
         return Shape::Mat(4);
@@ -524,6 +532,9 @@ fn bool_num_shape(cond: String, sh: Shape) -> String {
 #[derive(Clone)]
 struct FuncSig {
     ret: Shape,
+    /// Whether the GLSL function returns `void` (used so statement-level
+    /// calls emit a bare `f();` rather than an invalid `_ = f();`).
+    is_void: bool,
     params: Vec<(Ty, String)>,
     /// The unique WGSL function name this overload is emitted under.
     emit: String,
@@ -571,6 +582,11 @@ fn swizzle_field(field: &str) -> String {
             'g' => 'y',
             'b' => 'z',
             'a' => 'w',
+            // GLSL texture-coordinate swizzle set (stpq) maps onto xyzw.
+            's' => 'x',
+            't' => 'y',
+            'p' => 'z',
+            'q' => 'w',
             other => other,
         })
         .collect()
@@ -647,7 +663,7 @@ fn audio_builtin(name: &str) -> Option<(&'static str, Shape)> {
         "FRAMEINDEX" => Some(("i32(audio.time * 60.0)", Shape::S)),
         "PASSINDEX" => Some(("0.0", Shape::S)),
         "iSampleRate" => Some(("f32(audio.i_sample_rate)", Shape::S)),
-        "iMouse" => Some(("vec2f(audio.i_mouse.xy)", Shape::V2)),
+        "iMouse" => Some(("audio.i_mouse", Shape::V4)),
         "DATE" | "iDate" => Some((
             "vec4f(audio.i_date_year, audio.i_date_month, audio.i_date_day, audio.i_date_seconds)",
             Shape::V4,
@@ -948,27 +964,14 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
     }
 
     // User-defined function (possibly overloaded).
-    if let Some(overloads) = env.funcs.get(name) {
-        let mut arg_shapes = Vec::new();
-        let mut parts = Vec::new();
-        for a in args {
-            let (s, sh) = texpr(a, env)?;
-            arg_shapes.push(sh);
-            parts.push(s);
-        }
-        // Resolve the overload whose parameter types match the argument shapes;
-        // fall back to a same-arity overload, then the first definition.
-        let sig = overloads
-            .iter()
-            .find(|s| {
-                s.params.len() == args.len()
-                    && s.params
-                        .iter()
-                        .zip(&arg_shapes)
-                        .all(|((ty, _), sh)| shape_of_ty(*ty) == *sh)
-            })
-            .or_else(|| overloads.iter().find(|s| s.params.len() == args.len()))
-            .unwrap_or_else(|| overloads.first().unwrap());
+    let mut arg_shapes = Vec::new();
+    let mut parts = Vec::new();
+    for a in args {
+        let (s, sh) = texpr(a, env)?;
+        arg_shapes.push(sh);
+        parts.push(s);
+    }
+    if let Some(sig) = resolve_overload(name, &arg_shapes, env) {
         // Coerce each argument toward the chosen overload's parameter type
         // (GLSL implicit scalar/vector conversions).
         let mut coerced = Vec::new();
@@ -984,6 +987,29 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
     }
 
     Err(GenError::UnknownFunction(name.to_string()))
+}
+
+/// Resolve which overload of a same-named user function a call site should
+/// use, from the argument shapes.
+fn resolve_overload<'a>(name: &str, arg_shapes: &[Shape], env: &'a Env) -> Option<&'a FuncSig> {
+    let overloads = env.funcs.get(name)?;
+    Some(
+        overloads
+            .iter()
+            .find(|s| {
+                s.params.len() == arg_shapes.len()
+                    && s.params
+                        .iter()
+                        .zip(arg_shapes)
+                        .all(|((ty, _), sh)| shape_of_ty(*ty) == *sh)
+            })
+            .or_else(|| {
+                overloads
+                    .iter()
+                    .find(|s| s.params.len() == arg_shapes.len())
+            })
+            .unwrap_or_else(|| overloads.first().unwrap()),
+    )
 }
 
 fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Shape)>, GenError> {
@@ -1074,7 +1100,10 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
                 "greaterThanEqual" => ">=",
                 _ => "==",
             };
-            Some((bool_num_shape(format!("({} {sym} {})", a[0], a[1]), common), common))
+            Some((
+                bool_num_shape(format!("({} {sym} {})", a[0], a[1]), common),
+                common,
+            ))
         }
         "any" => Some(scalar(format!("select(0.0, 1.0, any(({} != 0.0)))", a[0]))),
         "all" => Some(scalar(format!("select(0.0, 1.0, all(({} != 0.0)))", a[0]))),
@@ -1172,9 +1201,6 @@ fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), 
         Add | Sub | Mul | Div | Mod => {
             let (ls, lsh) = texpr(l, env)?;
             let (rs, rsh) = texpr(r, env)?;
-            let to = max_shape(lsh, rsh);
-            let ls = coerce(ls, lsh, to);
-            let rs = coerce(rs, rsh, to);
             let sym = match op {
                 Add => "+",
                 Sub => "-",
@@ -1183,6 +1209,37 @@ fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), 
                 Mod => "%",
                 _ => unreachable!(),
             };
+            // WGSL has no component-wise matrix-scalar arithmetic, so when a
+            // matrix is combined with a scalar, apply the operator to each
+            // column vector (`M / s` → `mat3x3<f32>(M[0]/s, M[1]/s, M[2]/s)`).
+            if is_matrix(lsh) && rsh == Shape::S {
+                let n = mat_dim(lsh);
+                let cols = (0..n)
+                    .map(|i| format!("({ls})[{i}] {sym} {rs}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Ok((format!("mat{n}x{n}<f32>({cols})"), lsh));
+            }
+            if is_matrix(rsh) && lsh == Shape::S {
+                let n = mat_dim(rsh);
+                let cols = (0..n)
+                    .map(|i| format!("{ls} {sym} ({rs})[{i}]"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Ok((format!("mat{n}x{n}<f32>({cols})"), rsh));
+            }
+            // Matrix × vector (either order) is native to WGSL and yields a
+            // vector (a column of the matrix / a row times the matrix). Never
+            // coerce the vector into a matrix, and report the vector shape.
+            if Mul == op && is_matrix(lsh) && !is_matrix(rsh) {
+                return Ok((format!("({ls} * {rs})"), rsh));
+            }
+            if Mul == op && is_matrix(rsh) && !is_matrix(lsh) {
+                return Ok((format!("({ls} * {rs})"), lsh));
+            }
+            let to = max_shape(lsh, rsh);
+            let ls = coerce(ls, lsh, to);
+            let rs = coerce(rs, rsh, to);
             Ok((format!("({ls} {sym} {rs})"), to))
         }
     }
@@ -1282,11 +1339,8 @@ fn emit_stmt(
                         let _ = writeln!(wgsl, "{indent}var {emit_name}: {ty} = {v};");
                     }
                     None => {
-                        let _ = writeln!(
-                            wgsl,
-                            "{indent}var {emit_name}: {ty} = {};",
-                            ty_zero(d.ty)
-                        );
+                        let _ =
+                            writeln!(wgsl, "{indent}var {emit_name}: {ty} = {};", ty_zero(d.ty));
                     }
                 }
             }
@@ -1311,7 +1365,23 @@ fn emit_stmt(
                 return Ok(());
             }
             let (v, _) = texpr(e, env)?;
-            let _ = writeln!(wgsl, "{indent}_ = {v};");
+            // A statement that is a call to a void-returning user function must
+            // be emitted as a bare `f();` — WGSL rejects `_ = f();` for a void
+            // call ("function does not return any value").
+            let bare_void = if let Expr::Call { name, args } = e {
+                let mut shapes = Vec::new();
+                for a in args {
+                    shapes.push(texpr(a, env)?.1);
+                }
+                matches!(resolve_overload(name, &shapes, env), Some(s) if s.is_void)
+            } else {
+                false
+            };
+            if bare_void {
+                let _ = writeln!(wgsl, "{indent}{v};");
+            } else {
+                let _ = writeln!(wgsl, "{indent}_ = {v};");
+            }
         }
         Stmt::Assign { lhs, op, rhs } => {
             if let Expr::Member { base, field } = lhs {
@@ -1367,11 +1437,15 @@ fn emit_stmt(
             let (cv, csh) = texpr(cond, env)?;
             let cn = format!("({} != 0.0)", scalarize(cv, csh));
             let _ = writeln!(wgsl, "{indent}if ({cn}) {{");
-            scoped(env, declared, |env, d| emit_stmt(then, depth + 1, wgsl, env, d))?;
+            scoped(env, declared, |env, d| {
+                emit_stmt(then, depth + 1, wgsl, env, d)
+            })?;
             match else_ {
                 Some(e) => {
                     let _ = writeln!(wgsl, "{indent}}} else {{");
-                    scoped(env, declared, |env, d| emit_stmt(e, depth + 1, wgsl, env, d))?;
+                    scoped(env, declared, |env, d| {
+                        emit_stmt(e, depth + 1, wgsl, env, d)
+                    })?;
                     let _ = writeln!(wgsl, "{indent}}}");
                 }
                 None => {
@@ -1383,7 +1457,9 @@ fn emit_stmt(
             let (cv, csh) = texpr(cond, env)?;
             let cn = format!("({} != 0.0)", scalarize(cv, csh));
             let _ = writeln!(wgsl, "{indent}while ({cn}) {{");
-            scoped(env, declared, |env, d| emit_stmt(body, depth + 1, wgsl, env, d))?;
+            scoped(env, declared, |env, d| {
+                emit_stmt(body, depth + 1, wgsl, env, d)
+            })?;
             let _ = writeln!(wgsl, "{indent}}}");
         }
         Stmt::For {
@@ -1410,7 +1486,9 @@ fn emit_stmt(
                 }
                 let inner = "    ".repeat(depth + 1);
                 let _ = writeln!(wgsl, "{inner}while ({cond_txt}) {{");
-                scoped(env, d, |env2, d2| emit_stmt(body, depth + 2, wgsl, env2, d2))?;
+                scoped(env, d, |env2, d2| {
+                    emit_stmt(body, depth + 2, wgsl, env2, d2)
+                })?;
                 if let Some(s) = step {
                     emit_stmt(s, depth + 2, wgsl, env, d)?;
                 }
@@ -1421,7 +1499,9 @@ fn emit_stmt(
         }
         Stmt::DoWhile { body, cond } => {
             let _ = writeln!(wgsl, "{indent}loop {{");
-            scoped(env, declared, |env, d| emit_stmt(body, depth + 1, wgsl, env, d))?;
+            scoped(env, declared, |env, d| {
+                emit_stmt(body, depth + 1, wgsl, env, d)
+            })?;
             let (cv, csh) = texpr(cond, env)?;
             let cn = format!("({} != 0.0)", scalarize(cv, csh));
             let _ = writeln!(wgsl, "{indent}if (!({cn})) {{ break; }}");
@@ -1555,7 +1635,11 @@ fn topo_order<'a>(funcs: &'a [Function], names: &BTreeSet<String>) -> Vec<&'a Fu
     /// Overload-aware identity: `name(p1,p2,…)` so same-named GLSL overloads
     /// are each visited exactly once.
     fn key(f: &Function) -> String {
-        let params: Vec<String> = f.params.iter().map(|(_, ty, _)| format!("{ty:?}")).collect();
+        let params: Vec<String> = f
+            .params
+            .iter()
+            .map(|(_, ty, _)| format!("{ty:?}"))
+            .collect();
         format!("{}({})", f.name, params.join(","))
     }
     fn visit<'a>(
@@ -1751,6 +1835,7 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
                 RetTy::Void => Shape::S,
                 RetTy::Value(ty) => shape_of_ty(ty),
             },
+            is_void: matches!(f.ret, RetTy::Void),
             params: f.params.iter().map(|(_, ty, n)| (*ty, n.clone())).collect(),
             emit,
         });

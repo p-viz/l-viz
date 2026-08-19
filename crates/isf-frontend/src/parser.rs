@@ -42,23 +42,22 @@ pub fn parse(src: &str) -> Result<IsfProgram> {
             continue;
         }
 
-        // `void name(params) { ... }` function definitions.
-        if p.at_void_function() {
-            let f = p.void_function()?;
-            funcs.push(f);
-            continue;
-        }
-
-        let ty = match p.peek_ident().and_then(ty_of) {
-            Some(t) => {
-                p.idx += 1;
-                t
-            }
-            None => {
-                // Unsupported top-level construct: skip a balanced statement so
-                // a single oddity doesn't abort the whole program.
-                p.skip_to_stmt_end();
-                continue;
+        // `void name(params) { ... }` definitions and prototypes.
+        let is_void = p.eat_ident("void");
+        let ty = if is_void {
+            None
+        } else {
+            match p.peek_ident().and_then(ty_of) {
+                Some(t) => {
+                    p.idx += 1;
+                    Some(t)
+                }
+                None => {
+                    // Unsupported top-level construct: skip a balanced statement
+                    // so a single oddity doesn't abort the whole program.
+                    p.skip_to_stmt_end();
+                    continue;
+                }
             }
         };
 
@@ -77,8 +76,25 @@ pub fn parse(src: &str) -> Result<IsfProgram> {
         };
 
         if p.at(Sym::LParen) {
-            let f = p.function_from(ty, name)?;
-            funcs.push(f);
+            let params = p.parse_params()?;
+            // A function prototype ends in `;` (forward declaration). The real
+            // definition appears later and drives overload resolution/codegen,
+            // so the stub is skipped here rather than emitted.
+            if p.eat(Sym::Semi) {
+                continue;
+            }
+            p.expect(Sym::LBrace)?;
+            let body = p.parse_block()?;
+            let _ = p.eat(Sym::Semi);
+            funcs.push(Function {
+                ret: match ty {
+                    Some(t) => RetTy::Value(t),
+                    None => RetTy::Void,
+                },
+                name,
+                params,
+                body,
+            });
             continue;
         }
 
@@ -114,6 +130,7 @@ pub fn parse(src: &str) -> Result<IsfProgram> {
         }
         let _ = p.eat(Sym::Semi);
 
+        let ty = ty.expect("global declarations require a type");
         for (name, init) in decls {
             globals.push(Global {
                 ty,
@@ -173,25 +190,6 @@ impl Parser {
         }
     }
 
-    /// True when the next tokens form a `void name (` function definition.
-    fn at_void_function(&self) -> bool {
-        self.peek_ident() == Some("void")
-            && matches!(
-                self.toks.get(self.idx + 1),
-                Some(Token {
-                    kind: TokKind::Ident(_),
-                    ..
-                })
-            )
-            && matches!(
-                self.toks.get(self.idx + 2),
-                Some(Token {
-                    kind: TokKind::Sym(Sym::LParen),
-                    ..
-                })
-            )
-    }
-
     fn eat_ident_any(&mut self, words: &[&str]) -> bool {
         if let Some(w) = self.peek_ident() {
             if words.contains(&w) {
@@ -238,12 +236,16 @@ impl Parser {
         }
     }
 
-    /// Parse a definition `Name(params) { body }` given the already-consumed
-    /// return value `ret` and name.
-    fn function_from(&mut self, ret: Ty, name: String) -> Result<Function> {
+    /// Parse a `(params)` list, consuming the closing `)`. A lone `void`
+    /// parameter (`f(void)`) reads as "no parameters".
+    fn parse_params(&mut self) -> Result<Vec<(String, Ty, String)>> {
         self.expect(Sym::LParen)?;
         let mut params = Vec::new();
-        if !self.at(Sym::RParen) {
+        let lone_void = self.peek_ident() == Some("void") && self.param_void_only();
+        if lone_void {
+            // `f(void)` — a lone `void` parameter means no parameters.
+            let _ = self.eat_ident("void");
+        } else if !self.at(Sym::RParen) {
             loop {
                 let qual = if self.eat_ident("inout") {
                     "inout".to_string()
@@ -295,15 +297,17 @@ impl Parser {
             }
         }
         self.expect(Sym::RParen)?;
-        self.expect(Sym::LBrace)?;
-        let body = self.parse_block()?;
-        let _ = self.eat(Sym::Semi);
-        Ok(Function {
-            ret: RetTy::Value(ret),
-            name,
-            params,
-            body,
-        })
+        Ok(params)
+    }
+
+    fn param_void_only(&self) -> bool {
+        matches!(
+            self.toks.get(self.idx + 1),
+            Some(Token {
+                kind: TokKind::Sym(Sym::RParen),
+                ..
+            })
+        )
     }
 
     /// Parse a `void name(params) { body }` definition.
@@ -322,53 +326,7 @@ impl Parser {
                 })
             }
         };
-        self.expect(Sym::LParen)?;
-        let mut params = Vec::new();
-        if !self.at(Sym::RParen) {
-            // `void main(void)` — a lone `void` param marks "no parameters".
-            self.eat_ident("void");
-            while !self.at(Sym::RParen) && self.peek().kind != TokKind::End {
-                let qual = if self.eat_ident("inout") {
-                    "inout".to_string()
-                } else if self.eat_ident("out") {
-                    "out".to_string()
-                } else if self.eat_ident("in") {
-                    "in".to_string()
-                } else {
-                    String::new()
-                };
-                let pty = match self.peek_ident().and_then(ty_of) {
-                    Some(t) => {
-                        self.idx += 1;
-                        t
-                    }
-                    None => {
-                        return Err(ParseError::Unexpected {
-                            pos: self.peek().pos,
-                            expected: "parameter type",
-                        })
-                    }
-                };
-                let pname = match self.peek_ident() {
-                    Some(n) => {
-                        let n = n.to_string();
-                        self.idx += 1;
-                        n
-                    }
-                    None => {
-                        return Err(ParseError::Unexpected {
-                            pos: self.peek().pos,
-                            expected: "parameter name",
-                        })
-                    }
-                };
-                params.push((qual, pty, pname));
-                if !self.eat(Sym::Comma) {
-                    break;
-                }
-            }
-        }
-        self.expect(Sym::RParen)?;
+        let params = self.parse_params()?;
         self.expect(Sym::LBrace)?;
         let body = self.parse_block()?;
         let _ = self.eat(Sym::Semi);

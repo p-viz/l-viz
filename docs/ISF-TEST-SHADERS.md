@@ -43,6 +43,7 @@ cargo run -p l-viz-cli -- isf-report /path/to/full-corpus --json report.json
 | `021-globals-consts.fs` | Top-level `const mat3`, derived globals, module-private init in entry | `WGSL emit + naga PASS` |
 | `022-multideclarator-globals.fs` | Multiple declarators per global line (`float gain, offset;`, `mat2 rot;`, `vec3 base, tint;`) | `WGSL emit + naga PASS` |
 | `023-overloaded-functions.fs` | GLSL function overloading (`mod196`/`noise` in float/vec2/vec3/vec4) resolved by argument shape, emitted under unique names | `WGSL emit + naga PASS` |
+| `024-function-prototypes.fs` | Top-level function prototypes (forward declarations) `float f(float);` + duplicate decls, definitions later | `WGSL emit + naga PASS` |
 
 ### Category 5: Entry Points
 | File | What It Tests | Status |
@@ -50,6 +51,7 @@ cargo run -p l-viz-cli -- isf-report /path/to/full-corpus --json report.json
 | `030-mainImage-shadertoy.fs` | Classic ShaderToy `mainImage(out fragColor, in fragCoord)` + `main(void)` wrapper | `WGSL emit + naga PASS` |
 | `031-mainImage-renamed-params.fs` | `mainImage(out vec4 outCol, in vec2 uv0)` — renamed ShaderToy params rebound to fragment output/uv | `WGSL emit + naga PASS` |
 | `032-helper-fragbuiltins.fs` | `gl_FragCoord` / `RENDERSIZE` used from helper functions (module-scope `frag_coord`), local `vec4 fragColor` declaration remapped | `WGSL emit + naga PASS` |
+| `033-void-call-statement.fs` | Statement-level calls to `void` helper functions emitted as bare `f();` (not `_ = f();`) | `WGSL emit + naga PASS` |
 
 ### Category 6: Control Flow
 | File | What It Tests | Status |
@@ -64,6 +66,8 @@ cargo run -p l-viz-cli -- isf-report /path/to/full-corpus --json report.json
 | `050.matrix.fs` | `mat2` rotation helper, scalar matrix constructors, matrix index + swizzle | `WGSL emit + naga PASS` |
 | `051-matrix-swizzle-assign.fs` | Multi-component swizzle assignment with matrix RHS (`p.zy *= mat2`) lowering to `v = v * M` | `WGSL emit + naga PASS` |
 | `052-ctor-intrinsic-coerce.fs` | GLSL implicit coercions: scalar `dot`, `vec3(vec4)` ctor truncation, scalar `refract` eta, vector `equal` select | `WGSL emit + naga PASS` |
+| `053-matrix-scalar-arith.fs` | Matrix/scalar arithmetic (per-column lowering) and `mat*vec`/`vec*mat` vector-shaped multiply | `WGSL emit + naga PASS` |
+| `054-stpq-swizzle.fs` | GLSL `stpq` texture swizzles + `vec4` `iMouse` access (`.z` out-of-bounds guard) | `WGSL emit + naga PASS` |
 
 ### Category 8: Audio Reactive
 | File | What It Tests | Status |
@@ -101,12 +105,17 @@ Current first-pass baseline (regenerated each phase):
 
 | Stage | Coverage |
 |-------|----------|
-| Parse GLSL body + header | 88.5% (139/157) |
-| AST → WGSL codegen | 88.5% (139/157) — every parseable shader codegens |
-| naga-valid WGSL | 126/157 (80.3%) first pass, fast-growing |
+| Parse GLSL body + header | 89.8% (141/157) |
+| AST → WGSL codegen | 89.8% (141/157) — every parseable shader codegens |
+| naga-valid WGSL | 136/157 (86.6%) |
 
 Remaining failures are triaged into the same classes the MilkDrop corpus hit
-(see `TEST-SHADERS.md` Category 9): leftover parse edges (`#define` macro
-expansion, `081`; metadata-header parsing, `082`), block/global scoping (`032`,
-`042`), matrix/vec type coercions (`051`, `052`), and GLSL function overloading
-(`023`). Each triage adds a new minimal fixture above rather than ad hoc fixes.
+(see `TEST-SHADERS.md` Category 9): local/global array declarations
+(`vec3 m[16];` — `EyeballQuadTree`, `MetablobStarz`, `xLights Audio –
+PolarVisualizer`, `CMYK Halftone`), leftover acyclically-nested parse edges
+(e.g. `More spheres` `out vec2` return-param, `SkyForest2` chained
+`gl_FragColor =` assignment, `Cable+Cylinders` ternary-in-ctor), and a handful
+of type-coercion naga edges (`IsoLines` `vec4(vec3,vec4)` over-construction,
+`Jazz Universe` abstract-width literals, `70tiesMaelstrom` mismatched
+`vec2*mat3`). Each triage adds a new minimal fixture above rather than ad hoc
+fixes.
