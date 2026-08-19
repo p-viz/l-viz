@@ -8,54 +8,69 @@ use crate::ast::IsfMetadata;
 
 /// Extract the JSON metadata block from an ISF shader source.
 ///
-/// Returns the JSON content (trimmed) or `None` if no block is found.
+/// Returns the JSON content (trimmed) or `None` if no block is found. Leading
+/// `//` line comments and non-metadata `/* ... */` blocks (attribution/license
+/// headers) are skipped so the `/*{ ... */` header can appear after them.
 pub fn extract_metadata(src: &str) -> Option<String> {
     let b = src.as_bytes();
     let mut i = 0usize;
-    // Skip leading whitespace / bytes to find `/*{`.
     while i < b.len() {
         let c = b[i] as char;
         if c.is_whitespace() {
             i += 1;
-        } else {
-            break;
+            continue;
         }
-    }
-    // Expect `/*{` (possibly `/* {`).
-    if i + 3 > b.len() || b[i] != b'/' || b[i + 1] != b'*' {
-        return None;
-    }
-    let mut j = i + 2;
-    while j < b.len() && (b[j] as char).is_whitespace() {
-        j += 1;
-    }
-    if j >= b.len() || b[j] != b'{' {
-        return None;
-    }
-    // Scan balanced braces to the matching `*/`.
-    let mut depth = 0;
-    let mut k = j;
-    while k < b.len() {
-        match b[k] as char {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    // Expect `*/` right after the closing brace.
-                    let mut l = k + 1;
-                    while l < b.len() && (b[l] as char).is_whitespace() {
-                        l += 1;
-                    }
-                    if l + 1 < b.len() && b[l] == b'*' && b[l + 1] == b'/' {
-                        let text = String::from_utf8_lossy(&b[j..k + 1]);
-                        return Some(text.trim().to_string());
-                    }
-                    return None;
-                }
+        if c == '/' && i + 1 < b.len() && b[i + 1] == b'/' {
+            // `//` line comment: skip to end of line.
+            while i < b.len() && (b[i] as char) != '\n' {
+                i += 1;
             }
-            _ => {}
+            continue;
         }
-        k += 1;
+        if c == '/' && i + 1 < b.len() && b[i + 1] == b'*' {
+            // Block comment. If the next non-space char is `{` this is the
+            // metadata header; otherwise skip the comment and keep scanning.
+            let mut j = i + 2;
+            while j < b.len() && (b[j] as char).is_whitespace() {
+                j += 1;
+            }
+            if j < b.len() && b[j] == b'{' {
+                // Scan balanced braces to the matching `*/`.
+                let mut depth = 0;
+                let mut k = j;
+                while k < b.len() {
+                    match b[k] as char {
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                // Expect `*/` right after the closing brace.
+                                let mut l = k + 1;
+                                while l < b.len() && (b[l] as char).is_whitespace() {
+                                    l += 1;
+                                }
+                                if l + 1 < b.len() && b[l] == b'*' && b[l + 1] == b'/' {
+                                    let text = String::from_utf8_lossy(&b[j..k + 1]);
+                                    return Some(text.trim().to_string());
+                                }
+                                return None;
+                            }
+                        }
+                        _ => {}
+                    }
+                    k += 1;
+                }
+                return None;
+            }
+            // Non-metadata block comment: skip to the closing `*/`.
+            while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                i += 1;
+            }
+            i += 2;
+            continue;
+        }
+        // Any other leading content means there is no metadata header.
+        return None;
     }
     None
 }

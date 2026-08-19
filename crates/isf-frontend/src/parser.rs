@@ -90,19 +90,38 @@ pub fn parse(src: &str) -> Result<IsfProgram> {
             let _ = p.eat(Sym::RBracket);
         }
 
-        let init = if p.eat(Sym::Eq) {
-            Some(p.expr()?)
-        } else {
-            None
-        };
+        // Collect `a = e1, b = e2, ...` declarators (multiple per line).
+        let mut decls = Vec::new();
+        let mut current = name;
+        loop {
+            let init = if p.eat(Sym::Eq) {
+                Some(p.expr_no_comma()?)
+            } else {
+                None
+            };
+            decls.push((current, init));
+            if !p.eat(Sym::Comma) {
+                break;
+            }
+            current = match p.peek_ident() {
+                Some(n) => {
+                    let n = n.to_string();
+                    p.idx += 1;
+                    n
+                }
+                None => break,
+            };
+        }
         let _ = p.eat(Sym::Semi);
 
-        globals.push(Global {
-            ty,
-            name,
-            init,
-            is_uniform,
-        });
+        for (name, init) in decls {
+            globals.push(Global {
+                ty,
+                name,
+                init,
+                is_uniform,
+            });
+        }
     }
 
     Ok(IsfProgram {

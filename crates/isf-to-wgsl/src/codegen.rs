@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use isf_frontend::ast::{
-    AssignOp, BinOp, Expr, Function, IsfInput, IsfProgram, RetTy, Stmt, Ty, UnOp,
+    AssignOp, BinOp, Expr, Function, Global, IsfInput, IsfProgram, RetTy, Stmt, Ty, UnOp,
 };
 
 /// Errors produced while lowering to WGSL.
@@ -413,6 +413,20 @@ fn shape_of_ty(ty: Ty) -> Shape {
     }
 }
 
+/// WGSL type name for a `Shape` (used for temporaries carrying a swizzle
+/// value before it is decomposed into single-component writes).
+fn shape_wgsl(sh: Shape) -> &'static str {
+    match sh {
+        Shape::S => "f32",
+        Shape::V2 => "vec2f",
+        Shape::V3 => "vec3f",
+        Shape::V4 => "vec4f",
+        Shape::Mat(2) => "mat2x2<f32>",
+        Shape::Mat(3) => "mat3x3<f32>",
+        Shape::Mat(_) => "mat4x4<f32>",
+    }
+}
+
 fn ty_zero(ty: Ty) -> &'static str {
     match ty {
         Ty::Scalar => "0.0",
@@ -505,11 +519,14 @@ fn bool_num_shape(cond: String, sh: Shape) -> String {
     }
 }
 
-/// Signatures of a user-defined function.
+/// Signatures of a user-defined function. GLSL permits overloading, so the
+/// `emit` name disambiguates same-named functions in the emitted WGSL module.
 #[derive(Clone)]
 struct FuncSig {
     ret: Shape,
     params: Vec<(Ty, String)>,
+    /// The unique WGSL function name this overload is emitted under.
+    emit: String,
 }
 
 /// Where a header input's value lives in the emitted module.
@@ -524,11 +541,17 @@ enum Input {
 /// Type environment.
 struct Env {
     shapes: BTreeMap<String, Shape>,
-    funcs: BTreeMap<String, FuncSig>,
+    funcs: BTreeMap<String, Vec<FuncSig>>,
     inputs: BTreeMap<String, Input>,
     /// Whether the entry uses the ShaderToy `mainImage(fragColor, fragCoord)`
     /// parameter names (so they must rebind to the fragment output / uv).
     shadertoy_params: bool,
+    /// The actual name of the entry's `out vec4` color parameter (e.g.
+    /// `fragColor` or `outCol`), rebound to the fragment output.
+    entry_color: Option<String>,
+    /// The actual name of the entry's `in vec2` coord parameter (e.g.
+    /// `fragCoord` or `uv0`), rebound to the normalized fragment position.
+    entry_coord: Option<String>,
 }
 
 impl Env {
@@ -622,6 +645,7 @@ fn audio_builtin(name: &str) -> Option<(&'static str, Shape)> {
         "u_energy" => Some(("audio.total_energy", Shape::S)),
         "u_spectral_flux" => Some(("audio.spectral_flux", Shape::S)),
         "FRAMEINDEX" => Some(("i32(audio.time * 60.0)", Shape::S)),
+        "PASSINDEX" => Some(("0.0", Shape::S)),
         "iSampleRate" => Some(("f32(audio.i_sample_rate)", Shape::S)),
         "iMouse" => Some(("vec2f(audio.i_mouse.xy)", Shape::V2)),
         "DATE" | "iDate" => Some((
@@ -639,6 +663,15 @@ fn audio_builtin(name: &str) -> Option<(&'static str, Shape)> {
 
 fn global_to_skip(name: &str) -> bool {
     audio_builtin(name).is_some() && name != "RENDERSIZE" && name != "DATE"
+}
+
+/// Whether a program-level global is omitted from the emitted module: audio
+/// builtins are aliased to `audio.*`, and header inputs are served through the
+/// `isf` uniform struct. A body-declared `uniform` that is *not* a header input
+/// (e.g. `uniform vec2 mouse;`) is kept as a private module global instead of
+/// being silently dropped.
+fn skip_global(g: &Global, env: &Env) -> bool {
+    global_to_skip(&g.name) || (g.is_uniform && env.input(&g.name).is_some())
 }
 
 #[allow(clippy::too_many_lines)]
@@ -720,6 +753,12 @@ fn var_ref(name: &str, env: &Env) -> Result<(String, Shape), GenError> {
         "gl_FragCoord" => return Ok(("frag_coord".to_string(), Shape::V4)),
         "fragCoord" => return Ok(("frag_coord.xy".to_string(), Shape::V2)),
         _ => {}
+    }
+    if env.entry_color.as_deref() == Some(name) {
+        return Ok(("frag_color".to_string(), Shape::V4));
+    }
+    if env.entry_coord.as_deref() == Some(name) {
+        return Ok(("frag_coord.xy".to_string(), Shape::V2));
     }
     if let Some((src, sh)) = audio_builtin(name) {
         return Ok((src.to_string(), sh));
@@ -879,6 +918,21 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             };
             return Ok((format!("{}({joined})", ty_wgsl(ty)), shape_of_ty(ty)));
         }
+        // Vector constructors with a single vector argument: GLSL truncates
+        // (`vec3(v4)` → first three components) or one-fills (`vec4(v3)` → w=1).
+        if args.len() == 1 {
+            let (v, sh) = (parts[0].clone(), shapes[0]);
+            let out = match (ty, sh) {
+                (Ty::Vec3, Shape::V4) => Some(format!("vec3f(({v}).rgb)")),
+                (Ty::Vec2, Shape::V4) => Some(format!("vec2f(({v}).rg)")),
+                (Ty::Vec2, Shape::V3) => Some(format!("vec2f(({v}).rg)")),
+                (Ty::Vec4, Shape::V3) => Some(format!("vec4f({v}, 1.0)")),
+                _ => None,
+            };
+            if let Some(o) = out {
+                return Ok((o, shape_of_ty(ty)));
+            }
+        }
         if parts.is_empty() {
             parts.push(ty_zero(ty).to_string());
         }
@@ -893,22 +947,40 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
         return Ok(r);
     }
 
-    // User-defined function.
-    if env.funcs.contains_key(name) {
-        let sig = env.funcs.get(name).unwrap();
-        if args.len() != sig.params.len() {
-            return Err(GenError::Internal(format!(
-                "call to {name} has {} args, expected {}",
-                args.len(),
-                sig.params.len()
-            )));
-        }
+    // User-defined function (possibly overloaded).
+    if let Some(overloads) = env.funcs.get(name) {
+        let mut arg_shapes = Vec::new();
         let mut parts = Vec::new();
         for a in args {
-            let (s, _) = texpr(a, env)?;
+            let (s, sh) = texpr(a, env)?;
+            arg_shapes.push(sh);
             parts.push(s);
         }
-        return Ok((format!("{}({})", sanitize(name), parts.join(", ")), sig.ret));
+        // Resolve the overload whose parameter types match the argument shapes;
+        // fall back to a same-arity overload, then the first definition.
+        let sig = overloads
+            .iter()
+            .find(|s| {
+                s.params.len() == args.len()
+                    && s.params
+                        .iter()
+                        .zip(&arg_shapes)
+                        .all(|((ty, _), sh)| shape_of_ty(*ty) == *sh)
+            })
+            .or_else(|| overloads.iter().find(|s| s.params.len() == args.len()))
+            .unwrap_or_else(|| overloads.first().unwrap());
+        // Coerce each argument toward the chosen overload's parameter type
+        // (GLSL implicit scalar/vector conversions).
+        let mut coerced = Vec::new();
+        for (i, p) in parts.iter().enumerate() {
+            let target = sig
+                .params
+                .get(i)
+                .map(|(ty, _)| shape_of_ty(*ty))
+                .unwrap_or(arg_shapes[i]);
+            coerced.push(coerce(p.clone(), arg_shapes[i], target));
+        }
+        return Ok((format!("{}({})", sig.emit, coerced.join(", ")), sig.ret));
     }
 
     Err(GenError::UnknownFunction(name.to_string()))
@@ -968,6 +1040,9 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
         "step" => Some(one(format!("step({}, {})", a[0], a[1]))),
         // Scalar-result intrinsics regardless of argument shape.
         "length" => Some(scalar(format!("length({})", a[0]))),
+        // GLSL has no scalar `dot`; some shaders call it on floats anyway
+        // (treating the args as 1-vectors) — lower to a product.
+        "dot" if common == Shape::S => Some(scalar(format!("({} * {})", a[0], a[1]))),
         "dot" => Some(scalar(format!("dot({}, {})", a[0], a[1]))),
         "distance" => Some(scalar(format!("distance({}, {})", a[0], a[1]))),
         "cross" => Some((format!("cross({}, {})", a[0], a[1]), Shape::V3)),
@@ -977,12 +1052,30 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
         "saturate" => Some(one(format!("clamp({}, 0.0, 1.0)", a[0]))),
         "faceforward" => Some(one(format!("faceForward({}, {}, {})", a[0], a[1], a[2]))),
         "reflect" => Some(one(format!("reflect({}, {})", a[0], a[1]))),
-        "refract" => Some(one(format!("refract({}, {}, {})", a[0], a[1], a[2]))),
-        "transpose" => Some(one(format!("transpose({})", a[0]))),
-        "equal" | "lessThanEqual" => Some(scalar(format!(
-            "(f32({} == {}) - f32({} == {}))",
-            a[0], a[1], a[0], a[1]
+        // `refract(I, N, eta)`: the ratio must be a scalar in WGSL even though
+        // the general argument broadcast may have widened it.
+        "refract" => Some(one(format!(
+            "refract({}, {}, {})",
+            a[0],
+            a[1],
+            scalarize(a[2].clone(), common)
         ))),
+        "transpose" => Some(one(format!("transpose({})", a[0]))),
+        // Component-wise comparisons (`equal`, `lessThan`, …) return a bool
+        // vector in GLSL; emit a select so vector uses don't produce a
+        // `vecN<bool>` that WGSL cannot cast to float.
+        "equal" | "notEqual" | "lessThan" | "lessThanEqual" | "greaterThan"
+        | "greaterThanEqual" => {
+            let sym = match name {
+                "notEqual" => "!=",
+                "lessThan" => "<",
+                "lessThanEqual" => "<=",
+                "greaterThan" => ">",
+                "greaterThanEqual" => ">=",
+                _ => "==",
+            };
+            Some((bool_num_shape(format!("({} {sym} {})", a[0], a[1]), common), common))
+        }
         "any" => Some(scalar(format!("select(0.0, 1.0, any(({} != 0.0)))", a[0]))),
         "all" => Some(scalar(format!("select(0.0, 1.0, all(({} != 0.0)))", a[0]))),
         _ => None,
@@ -1138,6 +1231,19 @@ fn assign_sym(op: &AssignOp) -> &'static str {
     }
 }
 
+/// The arithmetic operator a compound assignment is built from (`a *= b`
+/// computes `a * b`).
+fn bin_sym(op: &AssignOp) -> &'static str {
+    match op {
+        AssignOp::Eq => "=",
+        AssignOp::AddEq => "+",
+        AssignOp::SubEq => "-",
+        AssignOp::MulEq => "*",
+        AssignOp::DivEq => "/",
+        AssignOp::ModEq => "%",
+    }
+}
+
 /// Emit a statement into the WGSL body.
 fn emit_stmt(
     s: &Stmt,
@@ -1152,27 +1258,33 @@ fn emit_stmt(
             for d in decls {
                 let tsh = shape_of_ty(d.ty);
                 let ty = ty_wgsl(d.ty);
-                if declared.contains(&d.name) {
+                // A local named `fragColor` / `gl_FragColor` must be emitted
+                // under the same remapped name (`frag_color`) the expression
+                // side uses, otherwise the declaration and its uses diverge.
+                let emit_name = match d.name.as_str() {
+                    "fragColor" | "gl_FragColor" => "frag_color".to_string(),
+                    other => sanitize(other),
+                };
+                if declared.contains(&emit_name) {
                     if let Some(init) = &d.init {
                         let (v, vsh) = texpr(init, env)?;
                         let v = coerce(v, vsh, env.get(&d.name));
-                        let _ = writeln!(wgsl, "{indent}{} = {v};", sanitize(&d.name));
+                        let _ = writeln!(wgsl, "{indent}{emit_name} = {v};");
                     }
                     continue;
                 }
                 env.shapes.insert(d.name.clone(), tsh);
-                declared.insert(d.name.clone());
+                declared.insert(emit_name.clone());
                 match &d.init {
                     Some(init) => {
                         let (v, vsh) = texpr(init, env)?;
                         let v = coerce(v, vsh, tsh);
-                        let _ = writeln!(wgsl, "{indent}var {}: {ty} = {v};", sanitize(&d.name));
+                        let _ = writeln!(wgsl, "{indent}var {emit_name}: {ty} = {v};");
                     }
                     None => {
                         let _ = writeln!(
                             wgsl,
-                            "{indent}var {}: {ty} = {};",
-                            sanitize(&d.name),
+                            "{indent}var {emit_name}: {ty} = {};",
                             ty_zero(d.ty)
                         );
                     }
@@ -1208,13 +1320,39 @@ fn emit_stmt(
                 // (`v.x = ...`). Decompose multi-component writes into one
                 // assignment per component.
                 if wgsl_field.chars().count() >= 2 {
-                    let (basev, _) = texpr(base, env)?;
-                    let bv = paren_if_needed(base, basev);
+                    let (bv, bs) = texpr(base, env)?;
+                    let bv = paren_if_needed(base, bv);
+                    let sw_shape = member_shape(bs, field);
                     let (rv, rsh) = texpr(rhs, env)?;
-                    let rv = coerce(rv, rsh, Shape::V4);
-                    let sym = assign_sym(op);
+                    // Evaluate the whole assignment once, then write each
+                    // component. A matrix RHS stays a matrix so `v *= M`
+                    // lowers to the GLSL row-vector multiply `v = v * M`
+                    // (a vec2 * mat2 column would be a type error).
+                    let value = if matches!(op, AssignOp::Eq) {
+                        coerce(rv, rsh, sw_shape)
+                    } else {
+                        let cur = format!("{bv}.{wgsl_field}");
+                        let rv2 = if is_matrix(rsh) {
+                            rv
+                        } else {
+                            coerce(rv, rsh, sw_shape)
+                        };
+                        format!("({cur} {} {rv2})", bin_sym(op))
+                    };
+                    let mut tmp = "_sw".to_string();
+                    let mut n = 0usize;
+                    while declared.contains(&tmp) {
+                        n += 1;
+                        tmp = format!("_sw{n}");
+                    }
+                    declared.insert(tmp.clone());
+                    let _ = writeln!(
+                        wgsl,
+                        "{indent}let {tmp}: {} = {value};",
+                        shape_wgsl(sw_shape)
+                    );
                     for (i, ch) in wgsl_field.chars().enumerate() {
-                        let _ = writeln!(wgsl, "{indent}{bv}.{ch} {sym} ({rv})[{i}];");
+                        let _ = writeln!(wgsl, "{indent}{bv}.{ch} = {tmp}[{i}];");
                     }
                     return Ok(());
                 }
@@ -1229,11 +1367,11 @@ fn emit_stmt(
             let (cv, csh) = texpr(cond, env)?;
             let cn = format!("({} != 0.0)", scalarize(cv, csh));
             let _ = writeln!(wgsl, "{indent}if ({cn}) {{");
-            emit_stmt(then, depth + 1, wgsl, env, declared)?;
+            scoped(env, declared, |env, d| emit_stmt(then, depth + 1, wgsl, env, d))?;
             match else_ {
                 Some(e) => {
                     let _ = writeln!(wgsl, "{indent}}} else {{");
-                    emit_stmt(e, depth + 1, wgsl, env, declared)?;
+                    scoped(env, declared, |env, d| emit_stmt(e, depth + 1, wgsl, env, d))?;
                     let _ = writeln!(wgsl, "{indent}}}");
                 }
                 None => {
@@ -1245,7 +1383,7 @@ fn emit_stmt(
             let (cv, csh) = texpr(cond, env)?;
             let cn = format!("({} != 0.0)", scalarize(cv, csh));
             let _ = writeln!(wgsl, "{indent}while ({cn}) {{");
-            emit_stmt(body, depth + 1, wgsl, env, declared)?;
+            scoped(env, declared, |env, d| emit_stmt(body, depth + 1, wgsl, env, d))?;
             let _ = writeln!(wgsl, "{indent}}}");
         }
         Stmt::For {
@@ -1254,28 +1392,36 @@ fn emit_stmt(
             step,
             body,
         } => {
-            // Lower `for (init; cond; step) body` to `init; while (cond) {
-            // body; step; }`. WGSL's own `for` continuing clause is restricted
-            // (no arbitrary expressions), so a while loop is safer and
-            // semantically identical for the GLSL subset ISF uses.
-            if let Some(i) = init {
-                emit_stmt(i, depth, wgsl, env, declared)?;
-            }
-            let mut cond_txt = String::new();
-            if let Some(c) = cond {
-                let (cv, csh) = texpr(c, env)?;
-                cond_txt = format!("({} != 0.0)", scalarize(cv, csh));
-            }
-            let _ = writeln!(wgsl, "{indent}while ({cond_txt}) {{");
-            emit_stmt(body, depth + 1, wgsl, env, declared)?;
-            if let Some(s) = step {
-                emit_stmt(s, depth + 1, wgsl, env, declared)?;
-            }
+            // Lower `for (init; cond; step) body` to `{ init; while (cond) {
+            // body; step; } }`. The outer block scopes the loop counter so a
+            // same-named declaration in a later block redeclares rather than
+            // reassigning an out-of-scope variable. WGSL's own `for` continuing
+            // clause is restricted (no arbitrary expressions), so a while loop
+            // is safer and semantically identical for the GLSL subset ISF uses.
+            let _ = writeln!(wgsl, "{indent}{{");
+            scoped(env, declared, |env, d| {
+                if let Some(i) = init {
+                    emit_stmt(i, depth + 1, wgsl, env, d)?;
+                }
+                let mut cond_txt = String::new();
+                if let Some(c) = cond {
+                    let (cv, csh) = texpr(c, env)?;
+                    cond_txt = format!("({} != 0.0)", scalarize(cv, csh));
+                }
+                let inner = "    ".repeat(depth + 1);
+                let _ = writeln!(wgsl, "{inner}while ({cond_txt}) {{");
+                scoped(env, d, |env2, d2| emit_stmt(body, depth + 2, wgsl, env2, d2))?;
+                if let Some(s) = step {
+                    emit_stmt(s, depth + 2, wgsl, env, d)?;
+                }
+                let _ = writeln!(wgsl, "{inner}}}");
+                Ok(())
+            })?;
             let _ = writeln!(wgsl, "{indent}}}");
         }
         Stmt::DoWhile { body, cond } => {
             let _ = writeln!(wgsl, "{indent}loop {{");
-            emit_stmt(body, depth + 1, wgsl, env, declared)?;
+            scoped(env, declared, |env, d| emit_stmt(body, depth + 1, wgsl, env, d))?;
             let (cv, csh) = texpr(cond, env)?;
             let cn = format!("({} != 0.0)", scalarize(cv, csh));
             let _ = writeln!(wgsl, "{indent}if (!({cn})) {{ break; }}");
@@ -1299,13 +1445,32 @@ fn emit_stmt(
         }
         Stmt::Block(list) => {
             let _ = writeln!(wgsl, "{indent}{{");
-            for s in list {
-                emit_stmt(s, depth + 1, wgsl, env, declared)?;
-            }
+            scoped(env, declared, |env, d| {
+                for s in list {
+                    emit_stmt(s, depth + 1, wgsl, env, d)?;
+                }
+                Ok(())
+            })?;
             let _ = writeln!(wgsl, "{indent}}}");
         }
     }
     Ok(())
+}
+
+/// Run `f` in a fresh lexical scope: local declarations (both the `declared`
+/// set and shape table) made inside `f` are rolled back on exit, so variables
+/// declared in one block are not treated as in-scope in a sibling block.
+fn scoped<T>(
+    env: &mut Env,
+    declared: &mut BTreeSet<String>,
+    f: impl FnOnce(&mut Env, &mut BTreeSet<String>) -> Result<T, GenError>,
+) -> Result<T, GenError> {
+    let saved_shapes = env.shapes.clone();
+    let saved_declared = declared.clone();
+    let r = f(env, declared);
+    env.shapes = saved_shapes;
+    *declared = saved_declared;
+    r
 }
 
 fn shape_of_input(type_: &str) -> Option<(Shape, Ty)> {
@@ -1387,6 +1552,12 @@ fn topo_order<'a>(funcs: &'a [Function], names: &BTreeSet<String>) -> Vec<&'a Fu
 
     let mut order = Vec::new();
     let mut visited = BTreeSet::new();
+    /// Overload-aware identity: `name(p1,p2,…)` so same-named GLSL overloads
+    /// are each visited exactly once.
+    fn key(f: &Function) -> String {
+        let params: Vec<String> = f.params.iter().map(|(_, ty, _)| format!("{ty:?}")).collect();
+        format!("{}({})", f.name, params.join(","))
+    }
     fn visit<'a>(
         f: &'a Function,
         all: &'a [Function],
@@ -1395,16 +1566,17 @@ fn topo_order<'a>(funcs: &'a [Function], names: &BTreeSet<String>) -> Vec<&'a Fu
         order: &mut Vec<&'a Function>,
         stack: &mut BTreeSet<String>,
     ) {
-        if visited.contains(&f.name) || !stack.insert(f.name.clone()) {
+        let k = key(f);
+        if visited.contains(&k) || !stack.insert(k.clone()) {
             return;
         }
         for c in callees(f, names) {
-            if let Some(callee) = all.iter().find(|x| x.name == c) {
+            for callee in all.iter().filter(|x| x.name == c) {
                 visit(callee, all, names, visited, order, stack);
             }
         }
-        stack.remove(&f.name);
-        visited.insert(f.name.clone());
+        stack.remove(&k);
+        visited.insert(k);
         order.push(f);
     }
     for f in funcs {
@@ -1428,12 +1600,17 @@ fn emit_function(f: &Function, wgsl: &mut String, env: &Env) -> Result<(), GenEr
         .map(|(_, ty, name)| format!("arg_{}: {}", sanitize(name), ty_wgsl(*ty)))
         .collect();
     let sig = sig.join(", ");
-    let _ = writeln!(wgsl, "fn {}({sig}){ret} {{", sanitize(&f.name));
+    // Emit under the overload's unique name (first definition keeps the plain
+    // name; later overloads get a suffix).
+    let emit = overload_emit(f, env);
+    let _ = writeln!(wgsl, "fn {emit}({sig}){ret} {{");
     let mut env_mut = Env {
         shapes: env.shapes.clone(),
         funcs: env.funcs.clone(),
         inputs: env.inputs.clone(),
         shadertoy_params: false,
+        entry_color: None,
+        entry_coord: None,
     };
     let mut declared = BTreeSet::new();
     let mut param_copy = String::new();
@@ -1459,6 +1636,21 @@ fn emit_function(f: &Function, wgsl: &mut String, env: &Env) -> Result<(), GenEr
     Ok(())
 }
 
+/// The unique WGSL name a given GLSL function definition is emitted under,
+/// matching its parameter types against the registered overloads.
+fn overload_emit(f: &Function, env: &Env) -> String {
+    if let Some(overloads) = env.funcs.get(&f.name) {
+        let mine: Vec<Ty> = f.params.iter().map(|(_, ty, _)| *ty).collect();
+        for o in overloads {
+            let theirs: Vec<Ty> = o.params.iter().map(|(ty, _)| *ty).collect();
+            if theirs == mine {
+                return o.emit.clone();
+            }
+        }
+    }
+    sanitize(&f.name)
+}
+
 fn ty_zero_val(ret: RetTy) -> String {
     match ret {
         RetTy::Void => "0.0".to_string(),
@@ -1474,6 +1666,8 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         funcs: BTreeMap::new(),
         inputs: BTreeMap::new(),
         shadertoy_params: false,
+        entry_color: None,
+        entry_coord: None,
     };
 
     // Header metadata (only the first block is honoured; later blocks are
@@ -1535,22 +1729,31 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         }
     }
 
-    // User functions (everything except the entry points).
+    // User functions (everything except the entry points). GLSL permits
+    // overloads (`mod196(vec3)`, `mod196(vec4)`, `noise(float)` …), so each
+    // same-named function gets a unique `emit` name; call sites resolve the
+    // overload by argument shapes.
     let func_names: BTreeSet<String> = program.funcs.iter().map(|f| f.name.clone()).collect();
+    let mut emitted_counts: BTreeMap<String, usize> = BTreeMap::new();
     for f in &program.funcs {
         if matches!(f.name.as_str(), "main" | "mainImage") {
             continue;
         }
-        env.funcs.insert(
-            f.name.clone(),
-            FuncSig {
-                ret: match f.ret {
-                    RetTy::Void => Shape::S,
-                    RetTy::Value(ty) => shape_of_ty(ty),
-                },
-                params: f.params.iter().map(|(_, ty, n)| (*ty, n.clone())).collect(),
+        let ordinal = emitted_counts.entry(f.name.clone()).or_insert(0);
+        let emit = if *ordinal == 0 {
+            sanitize(&f.name)
+        } else {
+            format!("{}_o{}", sanitize(&f.name), ordinal)
+        };
+        *ordinal += 1;
+        env.funcs.entry(f.name.clone()).or_default().push(FuncSig {
+            ret: match f.ret {
+                RetTy::Void => Shape::S,
+                RetTy::Value(ty) => shape_of_ty(ty),
             },
-        );
+            params: f.params.iter().map(|(_, ty, n)| (*ty, n.clone())).collect(),
+            emit,
+        });
     }
 
     // Globals: record shapes.
@@ -1567,6 +1770,17 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         .ok_or(GenError::NoEntryPoint)?;
     env.shadertoy_params = entry_fn.name == "mainImage";
     if env.shadertoy_params {
+        // Bind the ShaderToy-style entry parameters by role so
+        // `mainImage(out vec4 fragColor, in vec2 fragCoord)` and renamed
+        // variants (`outCol` / `uv0`) both work: the `out vec4` param is the
+        // fragment output, the `in vec2` param is the normalized position.
+        for (qual, ty, pname) in &entry_fn.params {
+            match (qual.as_str(), ty) {
+                ("out", Ty::Vec4) => env.entry_color = Some(pname.clone()),
+                ("in", Ty::Vec2) => env.entry_coord = Some(pname.clone()),
+                _ => {}
+            }
+        }
         env.shapes.insert("fragColor".into(), Shape::V4);
         env.shapes.insert("fragCoord".into(), Shape::V2);
     }
@@ -1616,10 +1830,16 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         wgsl.push('\n');
     }
 
+    // Fragment builtins live at module scope so helper functions can reference
+    // the fragment position / output, not just the entry point. `fs_main` loads
+    // the builtin position into `frag_coord` and returns the module `frag_color`.
+    wgsl.push_str("var<private> frag_coord: vec4f;\n");
+    wgsl.push_str("var<private> frag_color: vec4f;\n\n");
+
     // Global private vars (except audio-block builtins, which are aliased).
     let mut global_decls: Vec<String> = Vec::new();
     for g in &program.globals {
-        if g.is_uniform || global_to_skip(&g.name) {
+        if skip_global(g, &env) {
             continue;
         }
         let _ = writeln!(
@@ -1655,9 +1875,10 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
     // Entry point.
     let _ = writeln!(
         wgsl,
-        "@fragment\nfn fs_main(@builtin(position) frag_coord: vec4f) -> @location(0) vec4f {{"
+        "@fragment\nfn fs_main(@builtin(position) frag_coord_in: vec4f) -> @location(0) vec4f {{"
     );
-    let _ = writeln!(wgsl, "    var frag_color: vec4f = vec4f(0.0);");
+    let _ = writeln!(wgsl, "    frag_coord = frag_coord_in;");
+    let _ = writeln!(wgsl, "    frag_color = vec4f(0.0);");
 
     // Global initialisers run before the shader body.
     for g in &global_decls {
@@ -1673,7 +1894,7 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
     // Register module globals as declared so local decls reuse them rather than
     // redeclaring.
     for g in &program.globals {
-        if !g.is_uniform && !global_to_skip(&g.name) {
+        if !skip_global(g, &env) {
             declared.insert(g.name.clone());
         }
     }

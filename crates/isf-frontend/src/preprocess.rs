@@ -9,18 +9,30 @@
 //! - `#version NNN` is recorded and the line is dropped.
 //! - `#if` / `#elif` / `#else` / `#endif` select a single branch.
 //! - `#ifdef` / `#ifndef` test whether a macro is defined.
-//! - `#define NAME tokens` records object-like macros; plain numeric and
-//!   single-identifier values are substituted into the surviving code.
+//! - `#define NAME tokens` records object-like macros; conflicting with
+//!   `#define NAME(params...) body` records function-like macros. Both are
+//!   substituted into the surviving code (object-like macros may have a complex
+//!   replacement body, and function-like macros expand their arguments).
 //! - `#include` / `#pragma` / `#extension` / `#precision` lines are dropped.
 //! - `#undef NAME` removes a macro.
 
 use std::collections::HashMap;
 
+/// A preprocessor macro: object-like (`#define NAME replacement`) or
+/// function-like (`#define NAME(p, q) body`).
+#[derive(Clone)]
+enum Macro {
+    Object(String),
+    Fn { params: Vec<String>, body: String },
+}
+
 /// Tokenise and evaluate a `#if` condition expression.
 mod cond {
     use std::collections::HashMap;
 
-    pub fn eval(input: &str, macros: &HashMap<String, String>) -> bool {
+    use super::Macro;
+
+    pub fn eval(input: &str, macros: &HashMap<String, Macro>) -> bool {
         let chars: Vec<char> = input.chars().collect();
         let mut p = Parser {
             c: &chars,
@@ -33,7 +45,7 @@ mod cond {
     struct Parser<'a> {
         c: &'a [char],
         pos: usize,
-        macros: &'a HashMap<String, String>,
+        macros: &'a HashMap<String, Macro>,
     }
 
     impl<'a> Parser<'a> {
@@ -201,11 +213,12 @@ mod cond {
         }
     }
 
-    /// Resolve an identifier: if it is a numeric macro return it, else 0.
-    fn macro_value(name: &str, macros: &HashMap<String, String>) -> Option<i64> {
+    /// Resolve an identifier: if it names a numeric object macro return its
+    /// value, else 0 (function-like macros and non-numeric bodies yield 0).
+    fn macro_value(name: &str, macros: &HashMap<String, Macro>) -> Option<i64> {
         match macros.get(name) {
-            Some(expr) => expr.trim().parse::<i64>().ok().or(Some(0)),
-            None => Some(0),
+            Some(Macro::Object(expr)) => expr.trim().parse::<i64>().ok().or(Some(0)),
+            _ => Some(0),
         }
     }
 }
@@ -226,7 +239,7 @@ fn split_directive(line: &str) -> Option<(String, String)> {
 /// Resolve GLSL preprocessor directives, returning the surviving source and
 /// the declared `#version NNN` (if any).
 pub fn preprocess(src: &str) -> (String, Option<i32>) {
-    let mut macros: HashMap<String, String> = HashMap::new();
+    let mut macros: HashMap<String, Macro> = HashMap::new();
     let mut stack: Vec<(bool, bool)> = Vec::new();
     let mut emit = true;
     let mut out = String::new();
@@ -295,17 +308,8 @@ pub fn preprocess(src: &str) -> (String, Option<i32>) {
                 }
             }
             "define" => {
-                let mut it = arg.splitn(2, char::is_whitespace);
-                let name = it.next().unwrap_or("").trim();
-                let value = it
-                    .next()
-                    .unwrap_or("")
-                    .split("//")
-                    .next()
-                    .unwrap_or("")
-                    .trim();
-                if !name.is_empty() {
-                    macros.insert(name.to_string(), value.to_string());
+                if let Some(m) = parse_define(&arg) {
+                    macros.insert(m.0, m.1);
                 }
             }
             "undef" => {
@@ -331,61 +335,196 @@ pub fn preprocess(src: &str) -> (String, Option<i32>) {
     (out, version)
 }
 
-/// Replace object-like macros (`#define WIDTH 512`, `#define MyGet GetPixel`) in
-/// a code line. Substitutes macros whose value is a plain numeric literal or a
-/// single identifier (function aliases); more complex values are left alone.
-fn substitute(line: &str, macros: &HashMap<String, String>) -> String {
-    fn is_numeric(v: &str) -> bool {
-        !v.is_empty()
-            && v.chars()
-                .all(|c| c.is_ascii_digit() || c == '.' || c == '-' || c == '+')
+/// Parse a `#define` line (the text after the `#define` keyword) into a named
+/// macro. Handles both object-like (`NAME body`) and function-like
+/// (`NAME(a, b) body`) forms.
+fn parse_define(arg: &str) -> Option<(String, Macro)> {
+    let chars: Vec<char> = arg.chars().collect();
+    let mut i = 0;
+    while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+        i += 1;
     }
-    fn is_ident(v: &str) -> bool {
-        let mut it = v.chars();
-        match it.next() {
-            Some(c) if c.is_ascii_alphabetic() || c == '_' => {
-                it.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    if i == 0 {
+        return None;
+    }
+    let name: String = chars[..i].iter().collect();
+    let rest = &arg[i..];
+
+    // Function-like? `NAME(` directly after the identifier.
+    if rest.starts_with('(') {
+        let mut depth = 0usize;
+        let mut close = None;
+        for (j, c) in rest.chars().enumerate() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(j);
+                        break;
+                    }
+                }
+                _ => {}
             }
-            _ => false,
+        }
+        let Some(close) = close else {
+            return Some((name, Macro::Object(String::new())));
+        };
+        let params: Vec<String> = rest[1..close]
+            .split(',')
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect();
+        let body = strip_comment(&rest[close + 1..]);
+        Some((name, Macro::Fn { params, body }))
+    } else {
+        let body = strip_comment(rest.trim_start());
+        Some((name, Macro::Object(body)))
+    }
+}
+
+/// Strip a trailing `//` line comment (and surrounding whitespace) from a
+/// macro replacement body.
+fn strip_comment(s: &str) -> String {
+    let body = s.split("//").next().unwrap_or("").trim();
+    body.to_string()
+}
+
+/// Replace macros in `line`. Re-scans until no further substitution happens
+/// (bounded) so that object-like bodies and function-like expansions may
+/// themselves reference other macros.
+fn substitute(line: &str, macros: &HashMap<String, Macro>) -> String {
+    let mut cur = line.to_string();
+    for _ in 0..64 {
+        let (next, changed) = substitute_once(&cur, macros);
+        cur = next;
+        if !changed {
+            break;
         }
     }
-    let simple: Vec<String> = macros
-        .iter()
-        .filter(|(_, v)| {
-            let v = v.trim();
-            is_numeric(v) || is_ident(v)
-        })
-        .map(|(k, _)| k.to_string())
-        .collect();
-    if simple.is_empty() {
-        return line.to_string();
-    }
+    cur
+}
+
+/// A single substitution pass over a line. Returns the new text and whether
+/// any macro was expanded.
+fn substitute_once(line: &str, macros: &HashMap<String, Macro>) -> (String, bool) {
+    let chars: Vec<char> = line.chars().collect();
     let mut result = String::with_capacity(line.len());
-    let bytes = line.as_bytes();
+    let mut changed = false;
     let mut i = 0;
-    while i < bytes.len() {
-        let c = bytes[i] as char;
+    while i < chars.len() {
+        let c = chars[i];
         if c.is_ascii_alphabetic() || c == '_' {
             let start = i;
-            while i < bytes.len() && {
-                let ch = bytes[i] as char;
-                ch.is_ascii_alphanumeric() || ch == '_'
-            } {
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
                 i += 1;
             }
-            let word = &line[start..i];
-            let prev_ident = start > 0 && {
-                let pc = bytes[start - 1] as char;
-                pc.is_ascii_alphanumeric() || pc == '_'
-            };
-            if !prev_ident && simple.iter().any(|n| n == word) {
-                result.push_str(macros.get(word).map(|v| v.trim()).unwrap_or("0"));
+            let word: String = chars[start..i].iter().collect();
+            let prev_ident = start > 0
+                && (chars[start - 1].is_ascii_alphanumeric() || chars[start - 1] == '_');
+            let is_macro = !prev_ident && macros.contains_key(&word);
+            if is_macro {
+                match macros.get(&word) {
+                    Some(Macro::Object(val)) => {
+                        result.push_str(val);
+                        changed = true;
+                        continue;
+                    }
+                    Some(Macro::Fn { params, body }) => {
+                        if i < chars.len() && chars[i] == '(' {
+                            if let Some((args, next_i)) = read_args(&chars, i) {
+                                let expanded = expand_fn(body, params, &args);
+                                result.push_str(&expanded);
+                                i = next_i;
+                                changed = true;
+                                continue;
+                            }
+                        }
+                        // Not a callable invocation; emit the name literally.
+                        result.push_str(&word);
+                        continue;
+                    }
+                    None => {}
+                }
+            }
+            result.push_str(&word);
+        } else {
+            result.push(chars[i]);
+            i += 1;
+        }
+    }
+    (result, changed)
+}
+
+/// Read a parenthesised argument list starting at `open` (whose char is `(`).
+/// Returns the top-level comma-separated arguments and the index just past the
+/// closing `)`, or `None` if unbalanced.
+fn read_args(chars: &[char], open: usize) -> Option<(Vec<String>, usize)> {
+    let mut depth = 1usize;
+    let mut start = open + 1;
+    let mut args = Vec::new();
+    let mut i = open + 1;
+    while i < chars.len() {
+        match chars[i] {
+            '(' => {
+                depth += 1;
+                i += 1;
+            }
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    args.push(chars[start..i].iter().collect::<String>().trim().to_string());
+                    return Some((args, i + 1));
+                }
+                i += 1;
+            }
+            ',' if depth == 1 => {
+                args.push(chars[start..i].iter().collect::<String>().trim().to_string());
+                start = i + 1;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// Expand a function-like macro body by substituting each parameter with its
+/// corresponding argument (whole-word replacement).
+fn expand_fn(body: &str, params: &[String], args: &[String]) -> String {
+    if params.len() != args.len() {
+        return body.to_string();
+    }
+    let mut out = body.to_string();
+    for (p, a) in params.iter().zip(args) {
+        if p.is_empty() {
+            continue;
+        }
+        out = replace_word(&out, p, a);
+    }
+    out
+}
+
+/// Whole-word replacement of `word` with `repl` inside `text`.
+fn replace_word(text: &str, word: &str, repl: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut result = String::with_capacity(text.len() + repl.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_ascii_alphabetic() || c == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let w: String = chars[start..i].iter().collect();
+            if w == word {
+                result.push_str(repl);
             } else {
-                result.push_str(word);
+                result.push_str(&w);
             }
         } else {
-            let ch = bytes[i] as char;
-            result.push(ch);
+            result.push(chars[i]);
             i += 1;
         }
     }

@@ -41,22 +41,29 @@ cargo run -p l-viz-cli -- isf-report /path/to/full-corpus --json report.json
 |------|---------------|--------|
 | `020-helper-functions.fs` | Multiple helper functions incl. forward references, topo-order emission | `WGSL emit + naga PASS` |
 | `021-globals-consts.fs` | Top-level `const mat3`, derived globals, module-private init in entry | `WGSL emit + naga PASS` |
+| `022-multideclarator-globals.fs` | Multiple declarators per global line (`float gain, offset;`, `mat2 rot;`, `vec3 base, tint;`) | `WGSL emit + naga PASS` |
+| `023-overloaded-functions.fs` | GLSL function overloading (`mod196`/`noise` in float/vec2/vec3/vec4) resolved by argument shape, emitted under unique names | `WGSL emit + naga PASS` |
 
 ### Category 5: Entry Points
 | File | What It Tests | Status |
 |------|---------------|--------|
 | `030-mainImage-shadertoy.fs` | Classic ShaderToy `mainImage(out fragColor, in fragCoord)` + `main(void)` wrapper | `WGSL emit + naga PASS` |
+| `031-mainImage-renamed-params.fs` | `mainImage(out vec4 outCol, in vec2 uv0)` — renamed ShaderToy params rebound to fragment output/uv | `WGSL emit + naga PASS` |
+| `032-helper-fragbuiltins.fs` | `gl_FragCoord` / `RENDERSIZE` used from helper functions (module-scope `frag_coord`), local `vec4 fragColor` declaration remapped | `WGSL emit + naga PASS` |
 
 ### Category 6: Control Flow
 | File | What It Tests | Status |
 |------|---------------|--------|
 | `040-loops.fs` | `for` (with declared init + `i++`/`+=` step) and `while` loops | `WGSL emit + naga PASS` |
+| `042-scoped-shadowing.fs` | Same-named locals declared in sibling `if/else`/loop blocks are block-scoped (no cross-block leakage) | `WGSL emit + naga PASS` |
 
 ### Category 7: Swizzles & Matrices
 | File | What It Tests | Status |
 |------|---------------|--------|
 | `041-swizzle.fs` | `rg`/`zy`/`bbb` swizzle reads + multi-component swizzle assignment decomposition | `WGSL emit + naga PASS` |
 | `050.matrix.fs` | `mat2` rotation helper, scalar matrix constructors, matrix index + swizzle | `WGSL emit + naga PASS` |
+| `051-matrix-swizzle-assign.fs` | Multi-component swizzle assignment with matrix RHS (`p.zy *= mat2`) lowering to `v = v * M` | `WGSL emit + naga PASS` |
+| `052-ctor-intrinsic-coerce.fs` | GLSL implicit coercions: scalar `dot`, `vec3(vec4)` ctor truncation, scalar `refract` eta, vector `equal` select | `WGSL emit + naga PASS` |
 
 ### Category 8: Audio Reactive
 | File | What It Tests | Status |
@@ -69,10 +76,12 @@ cargo run -p l-viz-cli -- isf-report /path/to/full-corpus --json report.json
 | `070-image-input.fs` | `IMG_THIS_PIXEL` and `IMG_NORM_PIXEL` pixel-macro sampling | `WGSL emit + naga PASS` |
 | `071-texture-input.fs` | Raw `texture(inputImage, uv)` → `textureSample` | `WGSL emit + naga PASS` |
 
-### Category 10: Preprocessor
+### Category 10: Preprocessor & Metadata
 | File | What It Tests | Status |
 |------|---------------|--------|
 | `080-preprocessor.fs` | `#version`, `#define` numeric macros, `#if/#else/#endif` | `WGSL emit + naga PASS` |
+| `081-macros-fn-object.fs` | Function-like macros (`ROT(a)`, `REP(p,s)`, `SMOOTH(a,b,t)`, `OSC(t)`) and complex object-like macros (`T`, `AMP`, `COLOR1`) with nested expansion | `WGSL emit + naga PASS` |
+| `082-metadata-robustness.fs` | Numeric `"ISFVSN": 2.0`, leading `//` comment before the header, body-declared `uniform vec2 mouse;`, `PASSINDEX` builtin | `WGSL emit + naga PASS` |
 
 ### Category 11: Noise / Corpus-mined
 | File | What It Tests | Status |
@@ -93,10 +102,11 @@ Current first-pass baseline (regenerated each phase):
 | Stage | Coverage |
 |-------|----------|
 | Parse GLSL body + header | 88.5% (139/157) |
-| AST → WGSL codegen | 65.6% (103/157) |
-| naga-valid WGSL | 71/157 (45%) first pass, fast-growing |
+| AST → WGSL codegen | 88.5% (139/157) — every parseable shader codegens |
+| naga-valid WGSL | 126/157 (80.3%) first pass, fast-growing |
 
 Remaining failures are triaged into the same classes the MilkDrop corpus hit
-(see `TEST-SHADERS.md` Category 9): leftover parse edges, shadowed-global
-scoping, and matrix/vec type coercions. Each triage adds a new minimal fixture
-above rather than ad hoc fixes.
+(see `TEST-SHADERS.md` Category 9): leftover parse edges (`#define` macro
+expansion, `081`; metadata-header parsing, `082`), block/global scoping (`032`,
+`042`), matrix/vec type coercions (`051`, `052`), and GLSL function overloading
+(`023`). Each triage adds a new minimal fixture above rather than ad hoc fixes.

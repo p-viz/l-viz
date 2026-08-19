@@ -1,5 +1,21 @@
 //! AST for the GLSL subset used by ISF (Interactive Shader Format 2.x) shaders.
 
+use serde::Deserialize;
+
+/// Deserialize the `ISFVSN` field, which ISF shaders write either as a JSON
+/// string (`"2"`) or as a number (`2.0`). Accept both.
+fn de_version<'de, D>(d: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(match v {
+        serde_json::Value::String(s) => Some(s),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    })
+}
+
 /// A vector/scalar/matrix data type (declarations only).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ty {
@@ -55,7 +71,7 @@ pub struct IsfMetadata {
     pub inputs: Vec<IsfInput>,
     #[serde(default, alias = "PASSES")]
     pub passes: Vec<Pass>,
-    #[serde(default, alias = "ISFVSN")]
+    #[serde(default, alias = "ISFVSN", deserialize_with = "de_version")]
     pub version: Option<String>,
 }
 
