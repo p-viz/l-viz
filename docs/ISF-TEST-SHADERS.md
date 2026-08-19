@@ -70,6 +70,7 @@ cargo run -p l-viz-cli -- isf-report /path/to/full-corpus --json report.json
 | `054-stpq-swizzle.fs` | GLSL `stpq` texture swizzles + `vec4` `iMouse` access (`.z` out-of-bounds guard) | `WGSL emit + naga PASS` |
 | `055-arrays.fs` | Fixed-size local + global arrays (`array<T,N>`), const-ident sizes (`[n]`), element read/write | `WGSL emit + naga PASS` |
 | `056-assignment-expr.fs` | Side-effecting assignment-expressions: chained `a=b=c`, assignment in declarator init / `if` cond / constructor arg; hoisted to preceding statements | `WGSL emit + naga PASS` |
+| `057-vector-ctor-trunc.fs` | Vector constructors with over-long/under-filled component lists (`vec3(s,s,vec2)`, `vec3(vec4)`) truncate/zero-fill; `float(...)` stays f32 | `WGSL emit + naga PASS` |
 
 ### Category 8: Audio Reactive
 | File | What It Tests | Status |
@@ -108,14 +109,13 @@ Current first-pass baseline (regenerated each phase):
 | Stage | Coverage |
 |-------|----------|
 | Parse GLSL body + header | 100% (157/157) |
-| AST → WGSL codegen | 98.1% (154/157) |
-| naga-valid WGSL | 149/157 (94.9%) |
+| AST → WGSL codegen | 157/157 |
+| naga-valid WGSL | 151/157 (96.2%) |
 
-Every shader in the corpus now parses and almost all codegen; what remains is a
-handful of type-coercion / semantic edges split across `isf-to-wgsl`:
+Every shader in the corpus now parses, codegens and almost naga-validates. The
+six remaining failures are niche type/flow edges in `isf-to-wgsl`:
 `Square Tunnel` / `UltimateKaliCircuits` (comma-operator statement sequences),
-`Wolfenstein_3D` (`vec3 != scalar`), `More spheres` (`vec3` ctor with 4 args),
-`IsoLines` (`vec4(vec3,vec4)` over-construction), `Jazz Universe`
+`Wolfenstein_3D` (`vec3 != scalar` inside a helper), `Jazz Universe`
 (abstract-width literal), `70tiesMaelstrom` (mismatched `vec2*mat3`),
 `Fractal Cartoon` (write to an `in` param). Each triage adds a new minimal
 fixture above rather than ad hoc fixes.

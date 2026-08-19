@@ -1001,6 +1001,53 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
         if parts.is_empty() {
             parts.push(ty_zero(ty).to_string());
         }
+        // For vector constructors, flatten every argument to scalar components
+        // and truncate / zero-fill to the target size. GLSL takes the needed
+        // leading components then pads (vec3(s,s,vec2) -> first three;
+        // vec4(vec3,vec4) -> first four). Scalar/matrix constructors emit the
+        // plain `T(args)` form instead.
+        if matches!(ty, Ty::Vec2 | Ty::Vec3 | Ty::Vec4) {
+            let target = match ty {
+                Ty::Vec2 => 2,
+                Ty::Vec3 => 3,
+                _ => 4,
+            };
+            let comps_full: Vec<String> = parts
+                .iter()
+                .zip(&shapes)
+                .flat_map(|(p, sh)| {
+                    let n = match sh {
+                        Shape::S => 1,
+                        Shape::V2 => 2,
+                        Shape::V3 => 3,
+                        _ => 4,
+                    };
+                    let letters = match sh {
+                        Shape::S => "",
+                        Shape::V2 => "xy",
+                        Shape::V3 => "xyz",
+                        _ => "xyzw",
+                    };
+                    (0..n).map(move |i| {
+                        if letters.is_empty() {
+                            p.clone()
+                        } else {
+                            format!("({p}).{}", letters.chars().nth(i).unwrap())
+                        }
+                    })
+                })
+                .collect();
+            let mut comps: Vec<String> = comps_full.into_iter().take(target).collect();
+            while comps.len() < target {
+                comps.push("0.0".to_string());
+            }
+            let wgsl_vec = match target {
+                2 => "vec2f",
+                3 => "vec3f",
+                _ => "vec4f",
+            };
+            return Ok((format!("{wgsl_vec}({})", comps.join(", ")), shape_of_ty(ty)));
+        }
         return Ok((
             format!("{}({})", ty_wgsl(ty), parts.join(", ")),
             shape_of_ty(ty),
