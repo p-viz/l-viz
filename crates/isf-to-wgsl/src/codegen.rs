@@ -544,8 +544,11 @@ struct FuncSig {
 /// Where a header input's value lives in the emitted module.
 #[derive(Debug, Clone)]
 enum Input {
-    /// Scalar/vector uniform stored in `IsfUniforms` (binding 2).
-    Uniform(Shape),
+    /// Scalar/vector uniform stored in `IsfUniforms` (binding 2). The second
+    /// element is the WGSL field type (`f32`/`i32`/`u32`/`vec2f`/`vec4f`) the
+    /// host writes, so a read is emitted with the matching cast (`i32`/`u32`
+    /// scalars are coerced to `f32` at the use site).
+    Uniform(Shape, &'static str),
     /// An image / audio / audioFFT input mapped to an iChannel.
     Channel(u32),
 }
@@ -814,8 +817,15 @@ fn var_ref(name: &str, env: &Env) -> Result<(String, Shape), GenError> {
     if let Some((src, sh)) = audio_builtin(name) {
         return Ok((src.to_string(), sh));
     }
-    if let Some(Input::Uniform(shape)) = env.input(name) {
-        return Ok((format!("isf.{}", sanitize(name)), *shape));
+    if let Some(Input::Uniform(shape, field_ty)) = env.input(name) {
+        // Non-`f32` scalar uniform members (`i32`/`u32`) are coerced to `f32`
+        // at the use site so the expression keeps its scalar arithmetic shape;
+        // vector members (`vec2f`/`vec4f`) are read directly.
+        let read = match *field_ty {
+            "i32" | "u32" => format!("f32(isf.{})", sanitize(name)),
+            _ => format!("isf.{}", sanitize(name)),
+        };
+        return Ok((read, *shape));
     }
     if let Some(Input::Channel(n)) = env.input(name) {
         return Ok((format!("tex_iChannel{n}"), Shape::V4));
@@ -1717,6 +1727,22 @@ fn shape_of_input(type_: &str) -> Option<(Shape, Ty)> {
     }
 }
 
+/// The WGSL uniform-field type a scalar `IsfUniforms` member is emitted under,
+/// matching the type the host writes for that ISF input kind (integer → `i32`,
+/// bool → `u32`, everything else `f32`).
+fn uniform_field_type(type_: &str) -> &'static str {
+    match type_ {
+        "integer" | "long" => "i32",
+        "bool" => "u32",
+        _ => "f32",
+    }
+}
+
+/// The WGSL uniform-field type for a non-scalar input's declared `Ty`.
+fn uniform_field_type_of(ty: Ty) -> &'static str {
+    ty_wgsl(ty)
+}
+
 /// Order `funcs` so every callee precedes its callers (post-order DFS).
 fn topo_order<'a>(funcs: &'a [Function], names: &BTreeSet<String>) -> Vec<&'a Function> {
     fn callees(f: &Function, names: &BTreeSet<String>) -> Vec<String> {
@@ -1966,8 +1992,13 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
     let mut uniform_inputs: Vec<IsfInput> = Vec::new();
     if let Some(m) = header {
         for p in &m.inputs {
-            if let Some((shape, _)) = shape_of_input(&p.type_) {
-                env.inputs.insert(p.name.clone(), Input::Uniform(shape));
+            if let Some((shape, ty)) = shape_of_input(&p.type_) {
+                let field_ty = if matches!(ty, Ty::Scalar) {
+                    uniform_field_type(&p.type_)
+                } else {
+                    uniform_field_type_of(ty)
+                };
+                env.inputs.insert(p.name.clone(), Input::Uniform(shape, field_ty));
                 env.shapes.insert(p.name.clone(), shape);
                 uniform_inputs.push(p.clone());
             }
@@ -2051,7 +2082,12 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         let _ = writeln!(wgsl, "struct IsfUniforms {{");
         for p in &uniform_inputs {
             let (_, ty) = shape_of_input(&p.type_).unwrap();
-            let _ = writeln!(wgsl, "    {}: {},", sanitize(&p.name), ty_wgsl(ty));
+            let field_ty = if matches!(ty, Ty::Scalar) {
+                uniform_field_type(&p.type_)
+            } else {
+                uniform_field_type_of(ty)
+            };
+            let _ = writeln!(wgsl, "    {}: {},", sanitize(&p.name), field_ty);
         }
         let _ = writeln!(wgsl, "}}\n");
         let _ = writeln!(
@@ -2207,6 +2243,35 @@ void main() {
         assert!(wgsl.contains("fn fs_main"));
         assert!(wgsl.contains("IsfUniforms"));
         assert!(wgsl.contains("isf.zoom"));
+        assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
+    }
+
+    #[test]
+    fn integer_and_bool_uniforms_match_host_field_types() {
+        let src = r#"/*{
+  "INPUTS": [
+    { "NAME": "level", "TYPE": "integer", "DEFAULT": 3 },
+    { "NAME": "warp", "TYPE": "bool", "DEFAULT": true },
+    { "NAME": "strength", "TYPE": "float", "DEFAULT": 0.5 }
+  ],
+  "ISFVSN": "2"
+}*/
+void main() {
+    vec2 uv = gl_FragCoord.xy / RENDERSIZE;
+    float c = (level > 1 ? strength : 0.0) + (warp ? 0.1 : 0.0);
+    c *= float(level);
+    gl_FragColor = vec4(c * uv.x, warp ? c : 0.0, strength, 1.0);
+}
+"#;
+        let wgsl = render_wgsl(&parse_shader(src).unwrap()).unwrap();
+        // Host-compatible storage types in the bound struct.
+        assert!(wgsl.contains("    level: i32,"), "integer -> i32:\n{wgsl}");
+        assert!(wgsl.contains("    warp: u32,"), "bool -> u32:\n{wgsl}");
+        assert!(wgsl.contains("    strength: f32,"), "float -> f32:\n{wgsl}");
+        // Reads are coerced back to scalar floats.
+        assert!(wgsl.contains("f32(isf.level)"), "integer read coerced:\n{wgsl}");
+        assert!(wgsl.contains("f32(isf.warp)"), "bool read coerced:\n{wgsl}");
+        assert!(wgsl.contains("isf.strength"), "float read direct:\n{wgsl}");
         assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
     }
 }
