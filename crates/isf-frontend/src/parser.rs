@@ -552,6 +552,47 @@ impl Parser {
         }
 
         let expr = self.expr()?;
+        // A comma-sequence statement (`U *= A, r /= B, O = C;`) is one
+        // expression with several side effects; split it into a block of
+        // statements, lifting each top-level assignment.
+        fn expr_to_stmt(e: Expr) -> Stmt {
+            match e {
+                Expr::Assign { lhs, op, rhs } => Stmt::Assign {
+                    lhs: *lhs,
+                    op,
+                    rhs: *rhs,
+                },
+                other => Stmt::Expr(other),
+            }
+        }
+        fn is_comma(e: &Expr) -> bool {
+            matches!(
+                e,
+                Expr::Binary {
+                    op: BinOp::Comma,
+                    ..
+                }
+            )
+        }
+        if is_comma(&expr) {
+            let mut list = Vec::new();
+            let mut stack = vec![expr];
+            while let Some(e) = stack.pop() {
+                match e {
+                    Expr::Binary {
+                        op: BinOp::Comma,
+                        l,
+                        r,
+                    } => {
+                        stack.push(*r);
+                        stack.push(*l);
+                    }
+                    other => list.push(expr_to_stmt(other)),
+                }
+            }
+            list.reverse();
+            return Ok(Some(Stmt::Block(list)));
+        }
         // A top-level assignment (`a = b = c;`) arrives as an `Expr::Assign`
         // once the expression grammar is assignment-capable; lift it to a
         // statement assignment so the LHS is treated as a plain lvalue target.
@@ -642,11 +683,27 @@ impl Parser {
         Ok(Stmt::Decls(decls))
     }
 
+    /// Parse a full expression. The comma operator sequences a list of
+    /// assignment/ternary expressions (`U *= A, r /= B, O = C`), so it is
+    /// handled at the outermost level rather than nested inside an assignment.
     fn expr(&mut self) -> Result<Expr> {
-        self.assign_with_bp(0)
+        let mut e = self.assign_expr()?;
+        while self.eat(Sym::Comma) {
+            let r = self.assign_expr()?;
+            e = Expr::Binary {
+                op: BinOp::Comma,
+                l: Box::new(e),
+                r: Box::new(r),
+            };
+        }
+        Ok(e)
     }
 
     fn expr_no_comma(&mut self) -> Result<Expr> {
+        self.assign_expr()
+    }
+
+    fn assign_expr(&mut self) -> Result<Expr> {
         self.assign_with_bp(2)
     }
 

@@ -71,6 +71,7 @@ cargo run -p l-viz-cli -- isf-report /path/to/full-corpus --json report.json
 | `055-arrays.fs` | Fixed-size local + global arrays (`array<T,N>`), const-ident sizes (`[n]`), element read/write | `WGSL emit + naga PASS` |
 | `056-assignment-expr.fs` | Side-effecting assignment-expressions: chained `a=b=c`, assignment in declarator init / `if` cond / constructor arg; hoisted to preceding statements | `WGSL emit + naga PASS` |
 | `057-vector-ctor-trunc.fs` | Vector constructors with over-long/under-filled component lists (`vec3(s,s,vec2)`, `vec3(vec4)`) truncate/zero-fill; `float(...)` stays f32 | `WGSL emit + naga PASS` |
+| `058-comma-seq.fs` | Comma-operator statement sequences (`a += x, b = c, d = e;`) split into a block; `any`/`all` broadcast `!= 0.0` to vector shape | `WGSL emit + naga PASS` |
 
 ### Category 8: Audio Reactive
 | File | What It Tests | Status |
@@ -110,12 +111,11 @@ Current first-pass baseline (regenerated each phase):
 |-------|----------|
 | Parse GLSL body + header | 100% (157/157) |
 | AST → WGSL codegen | 157/157 |
-| naga-valid WGSL | 151/157 (96.2%) |
+| naga-valid WGSL | 154/157 (98.1%) |
 
 Every shader in the corpus now parses, codegens and almost naga-validates. The
-six remaining failures are niche type/flow edges in `isf-to-wgsl`:
-`Square Tunnel` / `UltimateKaliCircuits` (comma-operator statement sequences),
-`Wolfenstein_3D` (`vec3 != scalar` inside a helper), `Jazz Universe`
-(abstract-width literal), `70tiesMaelstrom` (mismatched `vec2*mat3`),
-`Fractal Cartoon` (write to an `in` param). Each triage adds a new minimal
-fixture above rather than ad hoc fixes.
+three remaining failures are niche type/flow edges in `isf-to-wgsl`:
+`Jazz Universe` (a literal keeps an abstract width in a `smoothstep` fold),
+`70tiesMaelstrom` (mismatched `vec2*mat3` dimension), `Fractal Cartoon`
+(writes to an `isf.` input uniform, which naga keeps read-only). Each triage
+adds a new minimal fixture above rather than ad hoc fixes.

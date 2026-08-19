@@ -1201,8 +1201,16 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
                 common,
             ))
         }
-        "any" => Some(scalar(format!("select(0.0, 1.0, any(({} != 0.0)))", a[0]))),
-        "all" => Some(scalar(format!("select(0.0, 1.0, all(({} != 0.0)))", a[0]))),
+        "any" => {
+            // Broadcast the comparison scalar to the operand shape so
+            // `any(vector)` yields a component-wise `!= 0.0`.
+            let zero = coerce("0.0".to_string(), Shape::S, shapes[0]);
+            Some(scalar(format!("select(0.0, 1.0, any(({} != {zero})))", a[0])))
+        }
+        "all" => {
+            let zero = coerce("0.0".to_string(), Shape::S, shapes[0]);
+            Some(scalar(format!("select(0.0, 1.0, all(({} != {zero})))", a[0])))
+        }
         _ => None,
     };
     Ok(res)
