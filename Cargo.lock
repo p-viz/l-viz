@@ -326,6 +326,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
+name = "isf-frontend"
+version = "0.1.0"
+dependencies = [
+ "naga",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "isf-to-wgsl"
+version = "0.1.0"
+dependencies = [
+ "isf-frontend",
+ "naga",
+ "thiserror",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -337,6 +356,8 @@ version = "0.1.0"
 dependencies = [
  "hlsl-frontend",
  "hlsl-to-wgsl",
+ "isf-frontend",
+ "isf-to-wgsl",
  "milk-ir",
  "milk-parser",
  "naga",
@@ -352,6 +373,8 @@ dependencies = [
  "anyhow",
  "clap",
  "hlsl-frontend",
+ "isf-frontend",
+ "isf-to-wgsl",
  "l-viz",
  "milk-ir",
  "milk-parser",

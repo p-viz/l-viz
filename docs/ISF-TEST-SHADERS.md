@@ -1,0 +1,102 @@
+# ISF Test-Shader Suite & Validation Plan
+
+Every `.fs` file below is enforced by the **permanent CI regression gate**
+(`crates/l-viz/tests/isf_regression.rs` and the lower-level
+`crates/isf-to-wgsl/tests/fixture_regression.rs`): each ISF shader must parse to
+an AST, lower to WGSL, and the emitted module must pass naga validation. The
+suite mirrors the MilkDrop `shaders/milkdrop/test-shaders/` layout and growth
+strategy: minimal primitives first, then features built on them, then
+corpus-mined regressions (see `docs/TEST-SHADERS.md` for the MilkDrop
+counterpart).
+
+Batch validation across a corpus:
+
+```
+cargo run -p l-viz-cli -- isf-report shaders/isf/test-shaders
+cargo run -p l-viz-cli -- isf-transpile shaders/isf/test-shaders/090-noise-fbm.fs --out /tmp/out.wgsl
+cargo run -p l-viz-cli -- isf-report /path/to/full-corpus --json report.json
+```
+
+### Category 1: Basics
+| File | What It Tests | Status |
+|------|---------------|--------|
+| `000-empty.fs` | Minimal header + flat black `main` | `WGSL emit + naga PASS` |
+| `001-single-color.fs` | Constant `vec4` output | `WGSL emit + naga PASS` |
+
+### Category 2: Coordinates & Builtins
+| File | What It Tests | Status |
+|------|---------------|--------|
+| `010-uv-sweep.fs` | `gl_FragCoord.xy / RENDERSIZE` normalized sweep | `WGSL emit + naga PASS` |
+
+### Category 3: Metadata Inputs (uniforms)
+| File | What It Tests | Status |
+|------|---------------|--------|
+| `011-float-uniforms.fs` | Multiple `float` inputs read from `IsfUniforms` (binding 2) | `WGSL emit + naga PASS` |
+| `012-color-uniform.fs` | `color` (vec4) input with rgb swizzle | `WGSL emit + naga PASS` |
+| `013-point2d-uniform.fs` | `point2D` input + `distance` | `WGSL emit + naga PASS` |
+| `014-int-bool-inputs.fs` | `integer`/`bool` inputs in `if/else if` chains | `WGSL emit + naga PASS` |
+
+### Category 4: Functions & Globals
+| File | What It Tests | Status |
+|------|---------------|--------|
+| `020-helper-functions.fs` | Multiple helper functions incl. forward references, topo-order emission | `WGSL emit + naga PASS` |
+| `021-globals-consts.fs` | Top-level `const mat3`, derived globals, module-private init in entry | `WGSL emit + naga PASS` |
+
+### Category 5: Entry Points
+| File | What It Tests | Status |
+|------|---------------|--------|
+| `030-mainImage-shadertoy.fs` | Classic ShaderToy `mainImage(out fragColor, in fragCoord)` + `main(void)` wrapper | `WGSL emit + naga PASS` |
+
+### Category 6: Control Flow
+| File | What It Tests | Status |
+|------|---------------|--------|
+| `040-loops.fs` | `for` (with declared init + `i++`/`+=` step) and `while` loops | `WGSL emit + naga PASS` |
+
+### Category 7: Swizzles & Matrices
+| File | What It Tests | Status |
+|------|---------------|--------|
+| `041-swizzle.fs` | `rg`/`zy`/`bbb` swizzle reads + multi-component swizzle assignment decomposition | `WGSL emit + naga PASS` |
+| `050.matrix.fs` | `mat2` rotation helper, scalar matrix constructors, matrix index + swizzle | `WGSL emit + naga PASS` |
+
+### Category 8: Audio Reactive
+| File | What It Tests | Status |
+|------|---------------|--------|
+| `060-audio-reactivity.fs` | `u_bass`/`u_mid`/`u_treble` spectral reaction + `smoothstep` | `WGSL emit + naga PASS` |
+
+### Category 9: Image / Texture Inputs
+| File | What It Tests | Status |
+|------|---------------|--------|
+| `070-image-input.fs` | `IMG_THIS_PIXEL` and `IMG_NORM_PIXEL` pixel-macro sampling | `WGSL emit + naga PASS` |
+| `071-texture-input.fs` | Raw `texture(inputImage, uv)` → `textureSample` | `WGSL emit + naga PASS` |
+
+### Category 10: Preprocessor
+| File | What It Tests | Status |
+|------|---------------|--------|
+| `080-preprocessor.fs` | `#version`, `#define` numeric macros, `#if/#else/#endif` | `WGSL emit + naga PASS` |
+
+### Category 11: Noise / Corpus-mined
+| File | What It Tests | Status |
+|------|---------------|--------|
+| `090-noise-fbm.fs` | Value-noise fbm via `hash`/`noise`/`sfbm2` helpers (70tiesMaelstrom family) | `WGSL emit + naga PASS` |
+| `300-audio-orbs.fs` | Audio+uniform+`for` accumulation orb shader (Acid-Jelly family) | `WGSL emit + naga PASS` |
+
+### Category 12: Multi-Pass
+| File | What It Tests | Status |
+|------|---------------|--------|
+| `400-multipass.fs` | `PASSES[].TARGET` in metadata; pass-target channels | `WGSL emit + naga PASS` |
+
+## Status against the full 157-preset corpus
+
+Run with `l-viz-cli isf-report` over the t-viz `presets/debugging/isf/` corpus.
+Current first-pass baseline (regenerated each phase):
+
+| Stage | Coverage |
+|-------|----------|
+| Parse GLSL body + header | 88.5% (139/157) |
+| AST → WGSL codegen | 65.6% (103/157) |
+| naga-valid WGSL | 71/157 (45%) first pass, fast-growing |
+
+Remaining failures are triaged into the same classes the MilkDrop corpus hit
+(see `TEST-SHADERS.md` Category 9): leftover parse edges, shadowed-global
+scoping, and matrix/vec type coercions. Each triage adds a new minimal fixture
+above rather than ad hoc fixes.

@@ -49,6 +49,8 @@
 | [`milk-ir`](crates/milk-ir) | `crates/milk-ir` | Intermediate representation for MilkDrop presets, shapes, and waves. |
 | [`hlsl-frontend`](crates/hlsl-frontend) | `crates/hlsl-frontend` | Lexer, preprocessor, AST, and parser for HLSL shader code. |
 | [`hlsl-to-wgsl`](crates/hlsl-to-wgsl) | `crates/hlsl-to-wgsl` | AST-level lowering from HLSL to idiomatic, Naga-validated WGSL. |
+| [`isf-frontend`](crates/isf-frontend) | `crates/isf-frontend` | Lexer, preprocessor, AST, parser and JSON metadata header for ISF 2.x GLSL shaders. |
+| [`isf-to-wgsl`](crates/isf-to-wgsl) | `crates/isf-to-wgsl` | AST-level lowering from ISF GLSL to Naga-validated WGSL fragment modules (contract binding). |
 | [`nseel2`](crates/nseel2) | `crates/nseel2` | Tokenizer, AST parser, and fast interpreter for Winamp EEL2 math. |
 | [`nseel2-to-wgsl`](crates/nseel2-to-wgsl) | `crates/nseel2-to-wgsl` | Compiler lowering NSEEL2 per-frame/per-vertex/per-pixel equations to WGSL compute & fragment code. |
 
@@ -255,11 +257,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+### Transpiling an ISF (`Interactive Shader Format 2.x`) Shader
+
+```rust
+use l_viz::transpile_isf;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let isf_source = std::fs::read_to_string("presets/isf/Rainbow.fs")?;
+
+    // Parse the GLSL body + JSON metadata header into an AST, lower it to a
+    // naga-valid WGSL fragment module targeting the frozen render contract.
+    let outcome = transpile_isf(&isf_source)?;
+    assert!(outcome.validated);
+
+    // Declared input uniforms (for bind-group construction) are also exposed.
+    let inputs = l_viz::isf_inputs(&isf_source)?;
+    println!("{} inputs: {:?}", inputs.len(), inputs);
+
+    println!("// Fragment shader WGSL:\n{}", outcome.wgsl);
+    Ok(())
+}
+```
+
+ISF support builds on the same tokenizer → parser → AST → codegen pipeline as
+the MilkDrop path: `isf-frontend` (lexer/preprocessor/parser + ISF metadata
+header) and `isf-to-wgsl` (typed AST lowering to contract-bound fragment WGSL,
+no GLSL text intermediary). The regression corpus lives in
+`shaders/isf/test-shaders/` and is cataloged in `docs/ISF-TEST-SHADERS.md`.
+
 ### Using the CLI Tool
 
 ```bash
 # Transpile single preset with Naga validation
 cargo run -p l-viz-cli -- transpile presets/test.milk --out /tmp/wgsl_out
+
+# Transpile an ISF 2.x shader with Naga validation
+cargo run -p l-viz-cli -- isf-transpile presets/isf/shader.fs --out /tmp/shader.fs.wgsl
+
+# Batch report across a tree of ISF shaders
+cargo run -p l-viz-cli -- isf-report shaders/isf/test-shaders --json report.json
 
 # Run batch report across preset corpus
 cargo run -p l-viz-cli -- report shaders/full-shader-suite/ --json report.json
@@ -273,6 +309,11 @@ cargo run -p l-viz-cli -- report shaders/full-shader-suite/ --json report.json
 - **Per-Pixel & Math Engine:** WebGPU compute + fragment math equation lowering complete.
 - **Corpus Coverage:** >93% valid on 9,800+ full community preset archive.
 - **Zero GLSL Intermediary:** Direct HLSL AST → WGSL translation.
+- **ISF (WGSL-IN) Migration:** `isf-frontend` + `isf-to-wgsl` ship a tokenizer/
+  parser/AST/codegen pipeline for ISF 2.x GLSL (no regex rewriting, no GLSL
+  intermediary). The 20-fixture `shaders/isf/test-shaders/` regression corpus is
+  100% parse + naga-valid (see `docs/ISF-TEST-SHADERS.md`); the full 157-preset
+  corpus baseline is tracked per-phase there.
 
 ---
 

@@ -7,11 +7,13 @@ license.workspace = true
 description = "Core shader transpilation and audio visualization processing library."
 
 [dependencies]
+thiserror.workspace = true
 milk-parser.workspace = true
-nseel2.workspace = true
-nseel2-to-wgsl.workspace = true
+milk-ir.workspace = true
 hlsl-frontend.workspace = true
 hlsl-to-wgsl.workspace = true
-milk-ir.workspace = true
+nseel2.workspace = true
+nseel2-to-wgsl.workspace = true
+isf-frontend.workspace = true
+isf-to-wgsl.workspace = true
 naga.workspace = true
-thiserror.workspace = true

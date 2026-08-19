@@ -1,0 +1,73 @@
+//! Extraction and (de)serialization of the ISF JSON metadata header.
+//!
+//! ISF 2.x shaders begin with a `/*{ ... */` (or a SHADERDATA-compatible)
+//! JSON block describing inputs, passes, and the ISF version. The rest of the
+//! file is the GLSL body.
+
+use crate::ast::IsfMetadata;
+
+/// Extract the JSON metadata block from an ISF shader source.
+///
+/// Returns the JSON content (trimmed) or `None` if no block is found.
+pub fn extract_metadata(src: &str) -> Option<String> {
+    let b = src.as_bytes();
+    let mut i = 0usize;
+    // Skip leading whitespace / bytes to find `/*{`.
+    while i < b.len() {
+        let c = b[i] as char;
+        if c.is_whitespace() {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    // Expect `/*{` (possibly `/* {`).
+    if i + 3 > b.len() || b[i] != b'/' || b[i + 1] != b'*' {
+        return None;
+    }
+    let mut j = i + 2;
+    while j < b.len() && (b[j] as char).is_whitespace() {
+        j += 1;
+    }
+    if j >= b.len() || b[j] != b'{' {
+        return None;
+    }
+    // Scan balanced braces to the matching `*/`.
+    let mut depth = 0;
+    let mut k = j;
+    while k < b.len() {
+        match b[k] as char {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    // Expect `*/` right after the closing brace.
+                    let mut l = k + 1;
+                    while l < b.len() && (b[l] as char).is_whitespace() {
+                        l += 1;
+                    }
+                    if l + 1 < b.len() && b[l] == b'*' && b[l + 1] == b'/' {
+                        let text = String::from_utf8_lossy(&b[j..k + 1]);
+                        return Some(text.trim().to_string());
+                    }
+                    return None;
+                }
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    None
+}
+
+/// Deserialize an ISF metadata JSON string. Returns the parsed metadata or a
+/// human-readable error when the block is malformed.
+pub fn parse_metadata(json: &str) -> Result<IsfMetadata, String> {
+    serde_json::from_str::<IsfMetadata>(json).map_err(|e| format!("ISF metadata: {e}"))
+}
+
+/// Extract `version ISFVSN` from the header. ISF shaders optionally declare a
+/// version string (`"2"`); it is otherwise omitted.
+pub fn header_version(json: &str) -> Option<String> {
+    parse_metadata(json).ok().and_then(|m| m.version)
+}

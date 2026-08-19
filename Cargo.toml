@@ -7,6 +7,8 @@ members = [
     "crates/hlsl-frontend",
     "crates/hlsl-to-wgsl",
     "crates/milk-ir",
+    "crates/isf-frontend",
+    "crates/isf-to-wgsl",
     "crates/l-viz",
     "crates/l-viz-cli",
 ]
@@ -27,6 +29,8 @@ nseel2-to-wgsl = { path = "crates/nseel2-to-wgsl" }
 hlsl-frontend = { path = "crates/hlsl-frontend" }
 hlsl-to-wgsl = { path = "crates/hlsl-to-wgsl" }
 milk-ir = { path = "crates/milk-ir" }
+isf-frontend = { path = "crates/isf-frontend" }
+isf-to-wgsl = { path = "crates/isf-to-wgsl" }
 l-viz = { path = "crates/l-viz" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
