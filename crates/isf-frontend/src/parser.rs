@@ -552,20 +552,22 @@ impl Parser {
         }
 
         let expr = self.expr()?;
-        let is_lvalue = matches!(
-            expr,
-            Expr::Var(_) | Expr::Member { .. } | Expr::Index { .. }
-        );
-        if let Some(op) = self.peek_assign_op() {
+        // A top-level assignment (`a = b = c;`) arrives as an `Expr::Assign`
+        // once the expression grammar is assignment-capable; lift it to a
+        // statement assignment so the LHS is treated as a plain lvalue target.
+        if let Expr::Assign { lhs, op, rhs } = expr {
+            let is_lvalue = matches!(*lhs, Expr::Var(_) | Expr::Member { .. } | Expr::Index { .. });
             if !is_lvalue {
                 return Err(ParseError::Unexpected {
                     pos: self.peek().pos,
                     expected: "assignment target (variable or member)",
                 });
             }
-            self.idx += 1;
-            let rhs = self.expr()?;
-            return Ok(Some(Stmt::Assign { lhs: expr, op, rhs }));
+            return Ok(Some(Stmt::Assign {
+                lhs: *lhs,
+                op,
+                rhs: *rhs,
+            }));
         }
         Ok(Some(Stmt::Expr(expr)))
     }
@@ -641,11 +643,27 @@ impl Parser {
     }
 
     fn expr(&mut self) -> Result<Expr> {
-        self.ternary_with_bp(0)
+        self.assign_with_bp(0)
     }
 
     fn expr_no_comma(&mut self) -> Result<Expr> {
-        self.ternary_with_bp(2)
+        self.assign_with_bp(2)
+    }
+
+    /// Parse a ternary/binary expression, then any trailing right-associative
+    /// assignmer chains (`a = b = c`, `c = cos(t)` as a call argument).
+    fn assign_with_bp(&mut self, min_bp: u8) -> Result<Expr> {
+        let mut e = self.ternary_with_bp(min_bp)?;
+        while let Some(op) = self.peek_assign_op() {
+            self.idx += 1;
+            let rhs = self.assign_with_bp(min_bp)?;
+            e = Expr::Assign {
+                lhs: Box::new(e),
+                op,
+                rhs: Box::new(rhs),
+            };
+        }
+        Ok(e)
     }
 
     fn ternary_with_bp(&mut self, min_bp: u8) -> Result<Expr> {
@@ -763,7 +781,7 @@ impl Parser {
                 let mut args = Vec::new();
                 if !self.at(Sym::RParen) {
                     loop {
-                        args.push(self.binary(3)?);
+                        args.push(self.assign_with_bp(3)?);
                         if !self.eat(Sym::Comma) {
                             break;
                         }

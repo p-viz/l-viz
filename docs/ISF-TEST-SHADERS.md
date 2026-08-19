@@ -69,6 +69,7 @@ cargo run -p l-viz-cli -- isf-report /path/to/full-corpus --json report.json
 | `053-matrix-scalar-arith.fs` | Matrix/scalar arithmetic (per-column lowering) and `mat*vec`/`vec*mat` vector-shaped multiply | `WGSL emit + naga PASS` |
 | `054-stpq-swizzle.fs` | GLSL `stpq` texture swizzles + `vec4` `iMouse` access (`.z` out-of-bounds guard) | `WGSL emit + naga PASS` |
 | `055-arrays.fs` | Fixed-size local + global arrays (`array<T,N>`), const-ident sizes (`[n]`), element read/write | `WGSL emit + naga PASS` |
+| `056-assignment-expr.fs` | Side-effecting assignment-expressions: chained `a=b=c`, assignment in declarator init / `if` cond / constructor arg; hoisted to preceding statements | `WGSL emit + naga PASS` |
 
 ### Category 8: Audio Reactive
 | File | What It Tests | Status |
@@ -106,16 +107,15 @@ Current first-pass baseline (regenerated each phase):
 
 | Stage | Coverage |
 |-------|----------|
-| Parse GLSL body + header | 91.7% (144/157) |
-| AST → WGSL codegen | 91.7% (144/157) — every parseable shader codegens |
-| naga-valid WGSL | 140/157 (89.2%) |
+| Parse GLSL body + header | 100% (157/157) |
+| AST → WGSL codegen | 98.1% (154/157) |
+| naga-valid WGSL | 149/157 (94.9%) |
 
-Remaining failures are triaged into the same classes the MilkDrop corpus hit
-(see `TEST-SHADERS.md` Category 9): left-over parse edges (`More spheres` `out
-vec2` return-param, `SkyForest2` chained `gl_FragColor =` assignment,
-`Cable+Cylinders` ternary-in-ctor, `KaliCircuitsExplorer`/`UltimateKaliCircuits`
-`#define`-heavy bodies), and a handful of type-coercion naga edges (`IsoLines`
-`vec4(vec3,vec4)` over-construction, `Jazz Universe` abstract-width literals,
-`70tiesMaelstrom` mismatched `vec2*mat3`, `Fractal Cartoon` writing to an `in`
-parameter). Each triage adds a new minimal fixture above rather than ad hoc
-fixes.
+Every shader in the corpus now parses and almost all codegen; what remains is a
+handful of type-coercion / semantic edges split across `isf-to-wgsl`:
+`Square Tunnel` / `UltimateKaliCircuits` (comma-operator statement sequences),
+`Wolfenstein_3D` (`vec3 != scalar`), `More spheres` (`vec3` ctor with 4 args),
+`IsoLines` (`vec4(vec3,vec4)` over-construction), `Jazz Universe`
+(abstract-width literal), `70tiesMaelstrom` (mismatched `vec2*mat3`),
+`Fractal Cartoon` (write to an `in` param). Each triage adds a new minimal
+fixture above rather than ad hoc fixes.

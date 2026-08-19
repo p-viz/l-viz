@@ -30,6 +30,7 @@
 //! fragment `@builtin(position).xy` is also top-left framebuffer space, so
 //! `gl_FragCoord` maps directly to it and `RENDERSIZE` to `audio.resolution`.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -559,6 +560,10 @@ struct Env {
     arrays: BTreeMap<String, (u32, Shape)>,
     /// Value of `const`-scalar globals (used to resolve `[nColors]` sizes).
     consts: BTreeMap<String, f64>,
+    /// Hoisted side-effect statements (from assignment-expressions like
+    /// `a = b = c`) that must be emitted immediately before the statement
+    /// consuming the value.
+    hoist: RefCell<Vec<String>>,
     /// Whether the entry uses the ShaderToy `mainImage(fragColor, fragCoord)`
     /// parameter names (so they must rebind to the fragment output / uv).
     shadertoy_params: bool,
@@ -741,6 +746,23 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
                 },
             };
             Ok((format!("{b}[i32({idx})]"), res_sh))
+        }
+        Expr::Assign { lhs, op, rhs } => {
+            // WGSL has no assignment *expression*, so a side-effecting
+            // assignment appearing in an expression context is hoisted into a
+            // statement emitted immediately before the consuming statement; the
+            // expression's value is the assigned target's current value.
+            let (target, tsh) = lvalue(lhs, env)?;
+            let (rv, rsh) = texpr(rhs, env)?;
+            let rv = coerce(rv, rsh, tsh);
+            let sym = assign_sym(op);
+            let line = if *op == AssignOp::Eq {
+                format!("{target} = {rv};")
+            } else {
+                format!("{target} {sym} {rv};")
+            };
+            env.hoist.borrow_mut().push(line);
+            Ok((target, tsh))
         }
         Expr::Unary { op, inner } => {
             let (v, vs) = texpr(inner, env)?;
@@ -1117,14 +1139,14 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
         // Component-wise comparisons (`equal`, `lessThan`, …) return a bool
         // vector in GLSL; emit a select so vector uses don't produce a
         // `vecN<bool>` that WGSL cannot cast to float.
-        "equal" | "notEqual" | "lessThan" | "lessThanEqual" | "greaterThan"
-        | "greaterThanEqual" => {
+        "equal" | "notequal" | "lessthan" | "lessthanequal" | "greaterthan"
+        | "greaterthanequal" => {
             let sym = match name {
-                "notEqual" => "!=",
-                "lessThan" => "<",
-                "lessThanEqual" => "<=",
-                "greaterThan" => ">",
-                "greaterThanEqual" => ">=",
+                "notequal" => "!=",
+                "lessthan" => "<",
+                "lessthanequal" => "<=",
+                "greaterthan" => ">",
+                "greaterthanequal" => ">=",
                 _ => "==",
             };
             Some((
@@ -1335,6 +1357,15 @@ fn bin_sym(op: &AssignOp) -> &'static str {
     }
 }
 
+/// Emit any hoisted assignment-expressions on to the buffer, right before the
+/// statement that consumes their values.
+fn flush_hoist(env: &mut Env, wgsl: &mut String, indent: &str) {
+    let lines = std::mem::take(&mut *env.hoist.borrow_mut());
+    for line in lines {
+        let _ = writeln!(wgsl, "{indent}{line}");
+    }
+}
+
 /// Emit a statement into the WGSL body.
 fn emit_stmt(
     s: &Stmt,
@@ -1367,6 +1398,7 @@ fn emit_stmt(
                     if let Some(init) = &d.init {
                         let (v, vsh) = texpr(init, env)?;
                         let v = coerce(v, vsh, env.get(&d.name));
+                        flush_hoist(env, wgsl, &indent);
                         let _ = writeln!(wgsl, "{indent}{emit_name} = {v};");
                     }
                     continue;
@@ -1388,6 +1420,7 @@ fn emit_stmt(
                     Some(init) => {
                         let (v, vsh) = texpr(init, env)?;
                         let v = coerce(v, vsh, tsh);
+                        flush_hoist(env, wgsl, &indent);
                         let _ = writeln!(wgsl, "{indent}var {emit_name}: {ty} = {v};");
                     }
                     None => {
@@ -1430,8 +1463,10 @@ fn emit_stmt(
                 false
             };
             if bare_void {
+                flush_hoist(env, wgsl, &indent);
                 let _ = writeln!(wgsl, "{indent}{v};");
             } else {
+                flush_hoist(env, wgsl, &indent);
                 let _ = writeln!(wgsl, "{indent}_ = {v};");
             }
         }
@@ -1468,6 +1503,7 @@ fn emit_stmt(
                         tmp = format!("_sw{n}");
                     }
                     declared.insert(tmp.clone());
+                    flush_hoist(env, wgsl, &indent);
                     let _ = writeln!(
                         wgsl,
                         "{indent}let {tmp}: {} = {value};",
@@ -1483,11 +1519,13 @@ fn emit_stmt(
             let (rv, rsh) = texpr(rhs, env)?;
             let rv = coerce(rv, rsh, tsh);
             let sym = assign_sym(op);
+            flush_hoist(env, wgsl, &indent);
             let _ = writeln!(wgsl, "{indent}{target} {sym} {rv};");
         }
         Stmt::If { cond, then, else_ } => {
             let (cv, csh) = texpr(cond, env)?;
             let cn = format!("({} != 0.0)", scalarize(cv, csh));
+            flush_hoist(env, wgsl, &indent);
             let _ = writeln!(wgsl, "{indent}if ({cn}) {{");
             scoped(env, declared, |env, d| {
                 emit_stmt(then, depth + 1, wgsl, env, d)
@@ -1508,6 +1546,7 @@ fn emit_stmt(
         Stmt::While { cond, body } => {
             let (cv, csh) = texpr(cond, env)?;
             let cn = format!("({} != 0.0)", scalarize(cv, csh));
+            flush_hoist(env, wgsl, &indent);
             let _ = writeln!(wgsl, "{indent}while ({cn}) {{");
             scoped(env, declared, |env, d| {
                 emit_stmt(body, depth + 1, wgsl, env, d)
@@ -1537,6 +1576,7 @@ fn emit_stmt(
                     cond_txt = format!("({} != 0.0)", scalarize(cv, csh));
                 }
                 let inner = "    ".repeat(depth + 1);
+                flush_hoist(env, wgsl, &inner);
                 let _ = writeln!(wgsl, "{inner}while ({cond_txt}) {{");
                 scoped(env, d, |env2, d2| {
                     emit_stmt(body, depth + 2, wgsl, env2, d2)
@@ -1556,6 +1596,7 @@ fn emit_stmt(
             })?;
             let (cv, csh) = texpr(cond, env)?;
             let cn = format!("({} != 0.0)", scalarize(cv, csh));
+            flush_hoist(env, wgsl, &indent);
             let _ = writeln!(wgsl, "{indent}if (!({cn})) {{ break; }}");
             let _ = writeln!(wgsl, "{indent}}}");
         }
@@ -1570,6 +1611,7 @@ fn emit_stmt(
         }
         Stmt::Return(Some(e)) => {
             let (v, _) = texpr(e, env)?;
+            flush_hoist(env, wgsl, &indent);
             let _ = writeln!(wgsl, "{indent}return {v};");
         }
         Stmt::Return(None) => {
@@ -1746,6 +1788,7 @@ fn emit_function(f: &Function, wgsl: &mut String, env: &Env) -> Result<(), GenEr
         inputs: env.inputs.clone(),
         arrays: env.arrays.clone(),
         consts: env.consts.clone(),
+        hoist: RefCell::new(Vec::new()),
         shadertoy_params: false,
         entry_color: None,
         entry_coord: None,
@@ -1805,6 +1848,7 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         inputs: BTreeMap::new(),
         arrays: BTreeMap::new(),
         consts: BTreeMap::new(),
+        hoist: RefCell::new(Vec::new()),
         shadertoy_params: false,
         entry_color: None,
         entry_coord: None,

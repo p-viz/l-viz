@@ -225,10 +225,17 @@ pub enum Expr {
         t: Box<Expr>,
         f: Box<Expr>,
     },
-    /// Subscripting, e.g. `uv[0]`, `m[1].y`.
     Index {
         base: Box<Expr>,
         index: Box<Expr>,
+    },
+    /// An assignment used as a sub-expression / chained assignment
+    /// (`a = b = 0;`, `mat2(c = cos(t), ...)`, `if ((d = f()) < x)`). The
+    /// value of `lhs op= rhs` is `lhs` afterwards.
+    Assign {
+        lhs: Box<Expr>,
+        op: AssignOp,
+        rhs: Box<Expr>,
     },
 }
 
@@ -305,5 +312,18 @@ pub fn expr(e: &Expr) -> String {
             format!("({} ? {} : {})", expr(cond), expr(t), expr(f))
         }
         Expr::Index { base, index } => format!("{}[{}]", expr(base), expr(index)),
+        Expr::Assign { lhs, op, rhs } => format!(
+            "{} {} {}",
+            expr(lhs),
+            match op {
+                AssignOp::Eq => "=",
+                AssignOp::AddEq => "+=",
+                AssignOp::SubEq => "-=",
+                AssignOp::MulEq => "*=",
+                AssignOp::DivEq => "/=",
+                AssignOp::ModEq => "%=",
+            },
+            expr(rhs)
+        ),
     }
 }
