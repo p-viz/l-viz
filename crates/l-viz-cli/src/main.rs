@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
-use l_viz::{transpile, Report};
+use l_viz::{transpile, transpile_isf, Report};
 
 #[derive(Parser)]
 #[command(
@@ -30,6 +30,14 @@ enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Transpile an ISF (Interactive Shader Format 2.x) `.fs` shader to WGSL.
+    IsfTranspile {
+        /// Path to the .fs shader.
+        shader: PathBuf,
+        /// Write the emitted WGSL module to this path.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Batch report across every .milk file in a directory (default: full corpus).
     Report {
         /// Directory of .milk presets.
@@ -44,6 +52,14 @@ enum Command {
         /// Render a plain (non-JSON) per-file pass/fail list.
         #[arg(short, long)]
         verbose: bool,
+    },
+    /// Batch report over every ISF `.fs` shader in a directory.
+    IsfReport {
+        /// Directory tree of `.fs` ISF shaders.
+        dir: PathBuf,
+        /// Write a detailed JSON report to this path.
+        #[arg(long)]
+        json: Option<PathBuf>,
     },
 }
 
@@ -61,12 +77,14 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Transpile { preset, out } => transpile_single(&preset, out.as_deref()),
+        Command::IsfTranspile { shader, out } => isf_transpile_single(&shader, out.as_deref()),
         Command::Report {
             dir,
             json,
             limit,
             verbose,
         } => run_report(&dir, json.as_deref(), limit, verbose),
+        Command::IsfReport { dir, json } => isf_run_report(&dir, json.as_deref()),
     }
 }
 
@@ -120,6 +138,150 @@ fn print_single_report(path: &Path, report: &Report) {
             println!("  [fail]  {}: {}", b.id, b.error.as_deref().unwrap_or("?"));
         }
     }
+}
+
+/// Transpile and validate a single `.fs` ISF shader, optionally writing the
+/// emitted WGSL module to disk.
+fn isf_transpile_single(shader: &Path, out: Option<&Path>) -> Result<()> {
+    let text =
+        fs::read_to_string(shader).with_context(|| format!("reading {}", shader.display()))?;
+    let outcome = match transpile_isf(&text) {
+        Ok(o) => o,
+        Err(e) => return Err(anyhow::anyhow!("ISF transpile failed: {e}")),
+    };
+    println!(
+        "{}: {} ({})",
+        shader.display(),
+        if outcome.validated {
+            "naga-valid"
+        } else {
+            "naga-invalid"
+        },
+        outcome.error.as_deref().unwrap_or("ok")
+    );
+    if let Some(path) = out {
+        fs::write(path, &outcome.wgsl).with_context(|| format!("writing {}", path.display()))?;
+        println!("wrote WGSL to {}", path.display());
+    }
+    if outcome.validated {
+        Ok(())
+    } else {
+        Err(anyhow::anyhow!("shader did not naga-validate"))
+    }
+}
+
+/// Recursively collect ISF `.fs` shaders under `dir`.
+fn collect_fs(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_fs(&path, out)?;
+        } else if path.extension().is_some_and(|x| x == "fs") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// Aggregate parse/codegen/naga metrics over a tree of ISF shaders.
+fn isf_run_report(dir: &Path, json: Option<&Path>) -> Result<()> {
+    let mut files = Vec::new();
+    collect_fs(dir, &mut files)?;
+    files.sort();
+    let total = files.len();
+    println!("scanning {total} ISF shader(s) in {}", dir.display());
+
+    // Transpile in parallel over the corpus, then re-sort by path.
+    let results: Vec<(PathBuf, bool, bool, Option<String>)> = {
+        use rayon::prelude::*;
+        use std::sync::Mutex;
+        let out = Mutex::new(Vec::new());
+        files.into_par_iter().for_each(|f| {
+            let text = fs::read_to_string(&f).unwrap_or_default();
+            let program = match isf_frontend::parse_shader(&text) {
+                Ok(p) => p,
+                Err(e) => {
+                    out.lock()
+                        .unwrap()
+                        .push((f, false, false, Some(format!("parse: {e}"))));
+                    return;
+                }
+            };
+            let wgsl = match isf_to_wgsl::render_wgsl(&program) {
+                Ok(w) => w,
+                Err(e) => {
+                    out.lock()
+                        .unwrap()
+                        .push((f, true, false, Some(format!("codegen: {e}"))));
+                    return;
+                }
+            };
+            if let Err(e) = naga_check(&wgsl) {
+                out.lock().unwrap().push((f, true, true, Some(e)));
+            } else {
+                out.lock().unwrap().push((f, true, true, None));
+            }
+        });
+        out.into_inner().unwrap()
+    };
+    let mut results = results;
+    results.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let parsed = results.iter().filter(|(_, p, _, _)| *p).count();
+    let generated = results.iter().filter(|(_, _, g, _)| *g).count();
+    let validated = results
+        .iter()
+        .filter(|(_, _, _, err)| err.is_none())
+        .count();
+    let failed: Vec<(PathBuf, String)> = results
+        .into_iter()
+        .filter_map(|(path, _, _, err)| err.map(|e| (path, e)))
+        .collect();
+
+    let pct = |n: usize| {
+        if total == 0 {
+            0.0
+        } else {
+            100.0 * n as f64 / total as f64
+        }
+    };
+    println!("parse:    {parsed}/{total} ({:.2}%)", pct(parsed));
+    println!("codegen:  {generated}/{total} ({:.2}%)", pct(generated));
+    println!("naga-ok:  {validated}/{total} ({:.2}%)", pct(validated));
+    for (name, why) in &failed {
+        println!(
+            "  fail {}: {why}",
+            name.file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        );
+    }
+
+    if let Some(path) = json {
+        let report = serde_json::json!({
+            "total": total,
+            "parsed": parsed,
+            "generated": generated,
+            "validated": validated,
+            "failed": failed.iter().map(|(p, w)| (p.display().to_string(), w.clone())).collect::<Vec<_>>(),
+        });
+        let text = serde_json::to_string_pretty(&report)?;
+        fs::write(path, text).with_context(|| format!("writing {}", path.display()))?;
+        println!("wrote JSON report to {}", path.display());
+    }
+    Ok(())
+}
+
+fn naga_check(wgsl: &str) -> Result<(), String> {
+    let module = naga::front::wgsl::parse_str(wgsl).map_err(|e| format!("wgsl parse: {e:?}"))?;
+    let mut v = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    );
+    v.validate(&module)
+        .map(|_| ())
+        .map_err(|e| format!("naga validate: {e:?}"))
 }
 
 fn run_report(dir: &Path, json: Option<&Path>, limit: Option<usize>, verbose: bool) -> Result<()> {

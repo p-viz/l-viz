@@ -11,9 +11,9 @@ use nseel2::{parse, Interpreter, Scope};
 
 fn corpus_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../shaders/test-shaders")
+        .join("../../shaders/milkdrop/test-shaders")
         .canonicalize()
-        .expect("test-shaders/ should exist")
+        .expect("shaders/milkdrop/test-shaders/ should exist")
 }
 
 fn preset(name: &str) -> Preset {

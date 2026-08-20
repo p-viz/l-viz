@@ -9,9 +9,9 @@ use nseel2_to_wgsl::{render_module, Pass};
 
 fn corpus_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../shaders/test-shaders")
+        .join("../../shaders/milkdrop/test-shaders")
         .canonicalize()
-        .expect("test-shaders/ should exist")
+        .expect("shaders/milkdrop/test-shaders/ should exist")
 }
 
 fn ir_of(name: &str) -> PresetIR {

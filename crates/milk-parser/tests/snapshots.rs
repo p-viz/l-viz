@@ -4,9 +4,9 @@ use milk_parser::{parse, Preset};
 
 fn corpus_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../shaders/test-shaders")
+        .join("../../shaders/milkdrop/test-shaders")
         .canonicalize()
-        .expect("test-shaders/ directory should exist at repo root")
+        .expect("shaders/milkdrop/test-shaders/ directory should exist at repo root")
 }
 
 fn parse_fixture(name: &str) -> Preset {

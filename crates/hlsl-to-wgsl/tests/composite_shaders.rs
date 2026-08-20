@@ -9,9 +9,9 @@ use milk_parser::Preset;
 
 fn corpus_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../shaders/test-shaders")
+        .join("../../shaders/milkdrop/test-shaders")
         .canonicalize()
-        .expect("test-shaders/ should exist")
+        .expect("milkdrop/test-shaders/ should exist")
 }
 
 fn composite_of(name: &str) -> String {

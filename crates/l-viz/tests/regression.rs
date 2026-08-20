@@ -10,9 +10,9 @@ use l_viz::transpile;
 
 fn test_shaders_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../shaders/test-shaders")
+        .join("../../shaders/milkdrop/test-shaders")
         .canonicalize()
-        .expect("shaders/test-shaders/ should exist")
+        .expect("shaders/milkdrop/test-shaders/ should exist")
 }
 
 fn fixture_names() -> Vec<String> {
