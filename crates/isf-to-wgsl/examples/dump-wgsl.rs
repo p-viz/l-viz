@@ -2,7 +2,7 @@
 //! Useful while debugging the AST -> WGSL lowering.
 //!
 //! ```
-//! cargo run -p isf-to-wgsl --example dump -- shaders/isf/test-shaders/090-noise-fbm.fs
+//! cargo run -p isf-to-wgsl --example dump-wgsl -- shaders/isf/test-shaders/090-noise-fbm.fs
 //! ```
 
 use std::path::Path;
@@ -10,7 +10,7 @@ use std::path::Path;
 fn main() {
     let mut args = std::env::args().skip(1);
     let Some(input) = args.next() else {
-        eprintln!("usage: dump <file> [file ...]");
+        eprintln!("usage: dump-wgsl <file> [file ...]");
         std::process::exit(2);
     };
     let text = if Path::new(&input).exists() {
