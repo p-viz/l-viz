@@ -104,18 +104,24 @@ cargo run -p l-viz-cli -- isf-report /path/to/full-corpus --json report.json
 
 ## Status against the full 157-preset corpus
 
-Run with `l-viz-cli isf-report` over the t-viz `presets/debugging/isf/` corpus.
-Current first-pass baseline (regenerated each phase):
+Run with `l-viz-cli isf-report` over the full-shader-suite corpus.
+Current status:
 
 | Stage | Coverage |
 |-------|----------|
 | Parse GLSL body + header | 100% (157/157) |
-| AST → WGSL codegen | 157/157 |
-| naga-valid WGSL | 154/157 (98.1%) |
+| AST → WGSL codegen | 100% (157/157) |
+| naga-valid WGSL | 100% (157/157) |
 
-Every shader in the corpus now parses, codegens and almost naga-validates. The
-three remaining failures are niche type/flow edges in `isf-to-wgsl`:
-`Jazz Universe` (a literal keeps an abstract width in a `smoothstep` fold),
-`70tiesMaelstrom` (mismatched `vec2*mat3` dimension), `Fractal Cartoon`
-(writes to an `isf.` input uniform, which naga keeps read-only). Each triage
-adds a new minimal fixture above rather than ad hoc fixes.
+Each triage adds a new minimal fixture above rather than ad hoc fixes.
+
+## Status against the 323 full-shader-suite-plus corpus:
+
+Run with `l-viz-cli isf-report` over the full-shader-suite-plus corpus.
+Current status:
+
+parse:    320/323 (99.07%)
+codegen:  317/323 (98.14%)
+naga-ok:  310/323 (95.98%)
+
+Each triage adds a new minimal fixture above rather than ad hoc fixes.
