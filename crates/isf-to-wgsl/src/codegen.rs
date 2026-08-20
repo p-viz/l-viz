@@ -542,7 +542,7 @@ struct FuncSig {
     /// Whether the GLSL function returns `void` (used so statement-level
     /// calls emit a bare `f();` rather than an invalid `_ = f();`).
     is_void: bool,
-    params: Vec<(Ty, String)>,
+    params: Vec<(String, Ty, String)>,
     /// The unique WGSL function name this overload is emitted under.
     emit: String,
 }
@@ -572,6 +572,10 @@ struct Env {
     consts: BTreeMap<String, f64>,
     /// Local variables and function parameters currently in scope.
     locals: BTreeSet<String>,
+    /// Pointer parameters (`ptr<function, T>`) for `out`/`inout` function arguments.
+    ptrs: BTreeSet<String>,
+    /// Active render pass index (for ISF multi-pass `PASSINDEX` evaluation).
+    pass_index: f64,
     /// Hoisted side-effect statements (from assignment-expressions like
     /// `a = b = c`) that must be emitted immediately before the statement
     /// consuming the value.
@@ -691,34 +695,34 @@ fn math_const(name: &str) -> Option<&'static str> {
 
 /// ISF builtins that read straight off the audio block (or are pure
 /// functions of it). Returns the literal WGSL expression text.
-fn audio_builtin(name: &str) -> Option<(&'static str, Shape)> {
+fn audio_builtin(name: &str, env: &Env) -> Option<(String, Shape)> {
     match name {
-        "RENDERSIZE" => Some(("audio.resolution", Shape::V2)),
+        "RENDERSIZE" => Some(("audio.resolution".to_string(), Shape::V2)),
         "isf_FragNormCoord" | "vv_FragNormCoord" => {
-            Some(("(frag_coord.xy / audio.resolution)", Shape::V2))
+            Some(("(frag_coord.xy / audio.resolution)".to_string(), Shape::V2))
         }
-        "TIME" | "iTime" => Some(("audio.time", Shape::S)),
-        "TIMEDELTA" | "iTimeDelta" => Some(("audio.delta_time", Shape::S)),
-        "u_bass" | "iBass" => Some(("audio.bass", Shape::S)),
-        "u_mid" | "iMid" => Some(("audio.mid", Shape::S)),
-        "u_treble" | "iTreble" => Some(("audio.treble", Shape::S)),
-        "u_energy" => Some(("audio.total_energy", Shape::S)),
-        "u_spectral_flux" => Some(("audio.spectral_flux", Shape::S)),
-        "i_audio_level_l" | "iAudioLevelL" => Some(("audio.i_audio_level_l", Shape::S)),
-        "i_audio_level_r" | "iAudioLevelR" => Some(("audio.i_audio_level_r", Shape::S)),
-        "i_audio" | "iAudio" => Some(("audio.i_audio", Shape::S)),
-        "FRAMEINDEX" => Some(("i32(audio.time * 60.0)", Shape::S)),
-        "PASSINDEX" => Some(("0.0", Shape::S)),
-        "iSampleRate" => Some(("f32(audio.i_sample_rate)", Shape::S)),
-        "iMouse" => Some(("audio.i_mouse", Shape::V4)),
-        "iMouse_button" | "iMouseButton" => Some(("f32(audio.i_mouse_button)", Shape::S)),
+        "TIME" | "iTime" => Some(("audio.time".to_string(), Shape::S)),
+        "TIMEDELTA" | "iTimeDelta" => Some(("audio.delta_time".to_string(), Shape::S)),
+        "u_bass" | "iBass" => Some(("audio.bass".to_string(), Shape::S)),
+        "u_mid" | "iMid" => Some(("audio.mid".to_string(), Shape::S)),
+        "u_treble" | "iTreble" => Some(("audio.treble".to_string(), Shape::S)),
+        "u_energy" => Some(("audio.total_energy".to_string(), Shape::S)),
+        "u_spectral_flux" => Some(("audio.spectral_flux".to_string(), Shape::S)),
+        "i_audio_level_l" | "iAudioLevelL" => Some(("audio.i_audio_level_l".to_string(), Shape::S)),
+        "i_audio_level_r" | "iAudioLevelR" => Some(("audio.i_audio_level_r".to_string(), Shape::S)),
+        "i_audio" | "iAudio" => Some(("audio.i_audio".to_string(), Shape::S)),
+        "FRAMEINDEX" => Some(("i32(audio.time * 60.0)".to_string(), Shape::S)),
+        "PASSINDEX" => Some((format!("{:.1}", env.pass_index), Shape::S)),
+        "iSampleRate" => Some(("f32(audio.i_sample_rate)".to_string(), Shape::S)),
+        "iMouse" => Some(("audio.i_mouse".to_string(), Shape::V4)),
+        "iMouse_button" | "iMouseButton" => Some(("f32(audio.i_mouse_button)".to_string(), Shape::S)),
         "DATE" | "iDate" => Some((
-            "vec4f(audio.i_date_year, audio.i_date_month, audio.i_date_day, audio.i_date_seconds)",
+            "vec4f(audio.i_date_year, audio.i_date_month, audio.i_date_day, audio.i_date_seconds)".to_string(),
             Shape::V4,
         )),
-        "iChannelResolution" => Some(("audio.i_channel_resolution", Shape::Mat(4))),
+        "iChannelResolution" => Some(("audio.i_channel_resolution".to_string(), Shape::Mat(4))),
         "iResolution" => Some((
-            "vec3f(audio.resolution.x, audio.resolution.y, 1.0)",
+            "vec3f(audio.resolution.x, audio.resolution.y, 1.0)".to_string(),
             Shape::V3,
         )),
         _ => None,
@@ -726,7 +730,39 @@ fn audio_builtin(name: &str) -> Option<(&'static str, Shape)> {
 }
 
 fn global_to_skip(name: &str) -> bool {
-    audio_builtin(name).is_some() && name != "RENDERSIZE" && name != "DATE"
+    name != "RENDERSIZE"
+        && name != "DATE"
+        && matches!(
+            name,
+            "PASSINDEX"
+                | "FRAMEINDEX"
+                | "TIME"
+                | "iTime"
+                | "TIMEDELTA"
+                | "iTimeDelta"
+                | "u_bass"
+                | "iBass"
+                | "u_mid"
+                | "iMid"
+                | "u_treble"
+                | "iTreble"
+                | "u_energy"
+                | "u_spectral_flux"
+                | "i_audio_level_l"
+                | "iAudioLevelL"
+                | "i_audio_level_r"
+                | "iAudioLevelR"
+                | "i_audio"
+                | "iAudio"
+                | "iSampleRate"
+                | "iMouse"
+                | "iMouse_button"
+                | "iMouseButton"
+                | "iChannelResolution"
+                | "iResolution"
+                | "isf_FragNormCoord"
+                | "vv_FragNormCoord"
+        )
 }
 
 /// Whether a program-level global is omitted from the emitted module: audio
@@ -849,14 +885,17 @@ fn var_ref(name: &str, env: &Env) -> Result<(String, Shape), GenError> {
     if env.entry_coord.as_deref() == Some(name) {
         return Ok(("frag_coord.xy".to_string(), Shape::V2));
     }
+    if env.ptrs.contains(name) {
+        return Ok((format!("(*p_{})", sanitize(name)), env.get(name)));
+    }
     if env.locals.contains(name) {
         if let Some((_, elem)) = env.arrays.get(name) {
             return Ok((sanitize(name), elem.clone()));
         }
         return Ok((sanitize(name), env.get(name)));
     }
-    if let Some((src, sh)) = audio_builtin(name) {
-        return Ok((src.to_string(), sh));
+    if let Some((src, sh)) = audio_builtin(name, env) {
+        return Ok((src, sh));
     }
     if let Some(Input::Uniform(shape, field_ty)) = env.input(name) {
         // Non-`f32` scalar uniform members (`i32`/`u32`) are coerced to `f32`
@@ -992,10 +1031,19 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
 
     // Vector / matrix constructors.
     if let Some(ty) = ctor_ty(name) {
+        let is_int_ctor = matches!(
+            name,
+            "int" | "uint" | "ivec2" | "uvec2" | "ivec3" | "uvec3" | "ivec4" | "uvec4"
+        );
         let mut parts = Vec::new();
         let mut shapes = Vec::new();
         for a in args {
             let (s, sh) = texpr(a, env)?;
+            let s = if is_int_ctor {
+                format!("floor({s})")
+            } else {
+                s
+            };
             parts.push(s);
             shapes.push(sh);
         }
@@ -1145,24 +1193,6 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
         parts.push(s);
     }
 
-    // User-defined function with exact parameter shape match (e.g. user-defined `cross(vec2, vec2)`).
-    if let Some(overloads) = env.funcs.get(name) {
-        if let Some(sig) = overloads.iter().find(|s| {
-            s.params.len() == arg_shapes.len()
-                && s.params
-                    .iter()
-                    .zip(&arg_shapes)
-                    .all(|((ty, _), sh)| shape_of_ty(ty) == *sh)
-        }) {
-            let mut coerced = Vec::new();
-            for (i, p) in parts.iter().enumerate() {
-                let target = shape_of_ty(&sig.params[i].0);
-                coerced.push(coerce(p.clone(), arg_shapes[i].clone(), target));
-            }
-            return Ok((format!("{}({})", sig.emit, coerced.join(", ")), sig.ret.clone()));
-        }
-    }
-
     // Intrinsics.
     if let Some(r) = intrinsic(lower.as_str(), args, env)? {
         return Ok(r);
@@ -1192,12 +1222,39 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
         // (GLSL implicit scalar/vector conversions).
         let mut coerced = Vec::new();
         for (i, p) in parts.iter().enumerate() {
-            let target = sig
+            let is_ptr = sig
                 .params
                 .get(i)
-                .map(|(ty, _)| shape_of_ty(ty))
-                .unwrap_or(arg_shapes[i].clone());
-            coerced.push(coerce(p.clone(), arg_shapes[i].clone(), target));
+                .map(|(qual, _, _)| qual == "out" || qual == "inout")
+                .unwrap_or(false);
+            if is_ptr {
+                if let Some(Expr::Var(var_name)) = args.get(i) {
+                    if env.ptrs.contains(var_name) {
+                        coerced.push(format!("p_{}", sanitize(var_name)));
+                    } else {
+                        coerced.push(format!("&{}", sanitize(var_name)));
+                    }
+                } else {
+                    let tmp = env.next_swizzle_tmp();
+                    let target_sh = sig
+                        .params
+                        .get(i)
+                        .map(|(_, ty, _)| shape_of_ty(ty))
+                        .unwrap_or(arg_shapes[i].clone());
+                    let p_coerced = coerce(p.clone(), arg_shapes[i].clone(), target_sh.clone());
+                    env.hoist
+                        .borrow_mut()
+                        .push(format!("var {tmp}: {} = {p_coerced};", shape_wgsl(&target_sh)));
+                    coerced.push(format!("&{tmp}"));
+                }
+            } else {
+                let target = sig
+                    .params
+                    .get(i)
+                    .map(|(_, ty, _)| shape_of_ty(ty))
+                    .unwrap_or(arg_shapes[i].clone());
+                coerced.push(coerce(p.clone(), arg_shapes[i].clone(), target));
+            }
         }
         return Ok((format!("{}({})", sig.emit, coerced.join(", ")), sig.ret.clone()));
     }
@@ -1217,7 +1274,7 @@ fn resolve_overload<'a>(name: &str, arg_shapes: &[Shape], env: &'a Env) -> Optio
                     && s.params
                         .iter()
                         .zip(arg_shapes)
-                        .all(|((ty, _), sh)| shape_of_ty(ty) == *sh)
+                        .all(|((_, ty, _), sh)| shape_of_ty(ty) == *sh)
             })
             .or_else(|| {
                 overloads
@@ -1259,7 +1316,7 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
         "asin" => Some(one(format!("asin({})", a[0]))),
         "acos" => Some(one(format!("acos({})", a[0]))),
         "atan" if a.len() == 1 => Some(one(format!("atan({})", a[0]))),
-        "atan" | "atan2" => Some(one(format!("atan2({}, {})", a[1], a[0]))),
+        "atan" | "atan2" => Some(one(format!("atan2({}, {})", a[0], a[1]))),
         "sinh" => Some(one(format!("sinh({})", a[0]))),
         "cosh" => Some(one(format!("cosh({})", a[0]))),
         "tanh" => Some(one(format!("tanh({})", a[0]))),
@@ -1268,15 +1325,25 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
         "log" => Some(one(format!("log({})", a[0]))),
         "log2" => Some(one(format!("log2({})", a[0]))),
         "sqrt" => Some(one(format!("sqrt({})", a[0]))),
-        "inversesqrt" => Some(one(format!("inverseSqrt({})", a[0]))),
-        "pow" => Some(one(format!("pow({}, {})", a[0], a[1]))),
-        "mod" => Some(one(format!(
-            "(({} - {} * floor({} / {})))",
-            a[0], a[1], a[0], a[1]
-        ))),
+        "inversesqrt" => {
+            let eps = coerce("1e-8".to_string(), Shape::S, common.clone());
+            Some(one(format!("inverseSqrt(max(abs({}), {eps}))", a[0])))
+        }
+        "pow" => {
+            let eps = coerce("1e-8".to_string(), Shape::S, common.clone());
+            Some(one(format!("pow(max(abs({}), {eps}), {})", a[0], a[1])))
+        }
+        "mod" => {
+            let zero = coerce("0.0".to_string(), Shape::S, common.clone());
+            let one_val = coerce("1.0".to_string(), Shape::S, common.clone());
+            Some(one(format!(
+                "(({} - {} * floor({} / select({}, {one_val}, {} == {zero}))))",
+                a[0], a[1], a[0], a[1], a[1]
+            )))
+        }
         "min" => Some(one(format!("min({}, {})", a[0], a[1]))),
         "max" => Some(one(format!("max({}, {})", a[0], a[1]))),
-        "clamp" => Some(one(format!("clamp({}, {}, {})", a[0], a[1], a[2]))),
+        "clamp" => Some(one(format!("clamp({}, min({}, {}), max({}, {}))", a[0], a[1], a[2], a[1], a[2]))),
         "mix" | "lerp" => {
             if common == Shape::S {
                 Some(one(format!("mix(f32({}), {}, {})", a[0], a[1], a[2])))
@@ -1635,18 +1702,20 @@ fn emit_stmt(
                 return Ok(());
             }
             if let Expr::Call { name, args } = e {
-                if let Some(s) = env.funcs.get(name) {
-                    if s.first().is_some_and(|sig| sig.is_void) {
-                        let mut parts = Vec::new();
-                        for a in args {
-                            let (v, _) = texpr(a, env)?;
-                            parts.push(v);
-                        }
-                        flush_hoist(env, wgsl, &indent);
-                        let _ = writeln!(wgsl, "{indent}{name}({});", parts.join(", "));
-                        return Ok(());
-                    }
+                let (call_str, _) = tcall(name, args, env)?;
+                flush_hoist(env, wgsl, &indent);
+                let is_void = env
+                    .funcs
+                    .get(name)
+                    .and_then(|s| s.first())
+                    .map(|sig| sig.is_void)
+                    .unwrap_or(false);
+                if is_void {
+                    let _ = writeln!(wgsl, "{indent}{call_str};");
+                } else {
+                    let _ = writeln!(wgsl, "{indent}_ = {call_str};");
                 }
+                return Ok(());
             }
             let (v, _) = texpr(e, env)?;
             flush_hoist(env, wgsl, &indent);
@@ -1829,10 +1898,12 @@ fn scoped<T>(
 ) -> Result<T, GenError> {
     let saved_shapes = env.shapes.clone();
     let saved_locals = env.locals.clone();
+    let saved_ptrs = env.ptrs.clone();
     let saved_arrays = env.arrays.clone();
     let r = f(env);
     env.shapes = saved_shapes;
     env.locals = saved_locals;
+    env.ptrs = saved_ptrs;
     env.arrays = saved_arrays;
     r
 }
@@ -1977,11 +2048,17 @@ fn emit_function(f: &Function, wgsl: &mut String, env: &Env) -> Result<(), GenEr
     };
     // WGSL function parameters are immutable bindings, but GLSL allows
     // reassigning parameters. Copy each parameter into a mutable `var` of the
-    // same name at the top of the body.
+    // same name at the top of the body. Out/inout parameters use pointer types.
     let sig: Vec<String> = f
         .params
         .iter()
-        .map(|(_, ty, name)| format!("arg_{}: {}", sanitize(name), ty_wgsl(ty)))
+        .map(|(qual, ty, name)| {
+            if qual == "out" || qual == "inout" {
+                format!("p_{}: ptr<function, {}>", sanitize(name), ty_wgsl(ty))
+            } else {
+                format!("arg_{}: {}", sanitize(name), ty_wgsl(ty))
+            }
+        })
         .collect();
     let sig = sig.join(", ");
     // Emit under the overload's unique name (first definition keeps the plain
@@ -1996,6 +2073,8 @@ fn emit_function(f: &Function, wgsl: &mut String, env: &Env) -> Result<(), GenEr
         arrays: env.arrays.clone(),
         consts: env.consts.clone(),
         locals: BTreeSet::new(),
+        ptrs: BTreeSet::new(),
+        pass_index: env.pass_index,
         hoist: RefCell::new(Vec::new()),
         swizzle_counter: RefCell::new(0),
         shadertoy_params: false,
@@ -2005,17 +2084,21 @@ fn emit_function(f: &Function, wgsl: &mut String, env: &Env) -> Result<(), GenEr
     };
     let mut declared = BTreeSet::new();
     let mut param_copy = String::new();
-    for (_, ty, name) in &f.params {
+    for (qual, ty, name) in &f.params {
         env_mut.locals.insert(name.clone());
         env_mut.shapes.insert(name.clone(), shape_of_ty(ty));
         declared.insert(name.clone());
-        let _ = writeln!(
-            param_copy,
-            "    var {}: {} = arg_{};",
-            sanitize(name),
-            ty_wgsl(ty),
-            sanitize(name)
-        );
+        if qual == "out" || qual == "inout" {
+            env_mut.ptrs.insert(name.clone());
+        } else {
+            let _ = writeln!(
+                param_copy,
+                "    var {}: {} = arg_{};",
+                sanitize(name),
+                ty_wgsl(ty),
+                sanitize(name)
+            );
+        }
     }
     let _ = write!(wgsl, "{param_copy}");
     for s in &f.body {
@@ -2034,7 +2117,7 @@ fn overload_emit(f: &Function, env: &Env) -> String {
     if let Some(overloads) = env.funcs.get(&f.name) {
         let mine: Vec<Ty> = f.params.iter().map(|(_, ty, _)| ty.clone()).collect();
         for o in overloads {
-            let theirs: Vec<Ty> = o.params.iter().map(|(ty, _)| ty.clone()).collect();
+            let theirs: Vec<Ty> = o.params.iter().map(|(_, ty, _)| ty.clone()).collect();
             if theirs == mine {
                 return o.emit.clone();
             }
@@ -2053,6 +2136,17 @@ fn ty_zero_val(ret: &RetTy) -> String {
 /// Lower a whole ISF program to a naga-valid WGSL fragment module.
 #[allow(clippy::too_many_lines)]
 pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
+    let header = program.metadata.first();
+    let last_pass_index = if let Some(m) = header {
+        if !m.passes.is_empty() {
+            (m.passes.len() - 1) as f64
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+
     let mut env = Env {
         shapes: BTreeMap::new(),
         funcs: BTreeMap::new(),
@@ -2061,6 +2155,8 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         arrays: BTreeMap::new(),
         consts: BTreeMap::new(),
         locals: BTreeSet::new(),
+        ptrs: BTreeSet::new(),
+        pass_index: last_pass_index,
         hoist: RefCell::new(Vec::new()),
         swizzle_counter: RefCell::new(0),
         shadertoy_params: false,
@@ -2074,7 +2170,6 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
 
     // Header metadata (only the first block is honoured; later blocks are
     // typically absent).
-    let header = program.metadata.first();
     let has_audio = header
         .map(|m| {
             m.inputs
@@ -2153,7 +2248,7 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
                 RetTy::Value(ty) => shape_of_ty(ty),
             },
             is_void: matches!(f.ret, RetTy::Void),
-            params: f.params.iter().map(|(_, ty, n)| (ty.clone(), n.clone())).collect(),
+            params: f.params.clone(),
             emit,
         });
     }
