@@ -361,6 +361,29 @@ fn combine_two_char_ops(toks: Vec<Token>) -> Vec<Token> {
 fn lex_number(src: &str, pos: usize) -> Result<(TokKind, usize), LexError> {
     let rest = &src[pos..];
     let bytes = rest.as_bytes();
+
+    // Hexadecimal literal (`0x1F`, `0X8000u`).
+    if bytes.len() >= 2
+        && bytes[0] == b'0'
+        && (bytes[1] == b'x' || bytes[1] == b'X')
+        && bytes.get(2).is_some_and(|b| b.is_ascii_hexdigit())
+    {
+        let mut i = 2;
+        while i < bytes.len() && bytes[i].is_ascii_hexdigit() {
+            i += 1;
+        }
+        let hex_digits = &rest[2..i];
+        // Consume optional integer suffix (`u`, `U`, `l`, `L`).
+        while i < bytes.len() && matches!(bytes[i], b'u' | b'U' | b'l' | b'L') {
+            i += 1;
+        }
+        let v = i64::from_str_radix(hex_digits, 16).map_err(|_| LexError::Unexpected {
+            pos,
+            c: rest.chars().next().unwrap_or('?'),
+        })?;
+        return Ok((TokKind::Int(v), i));
+    }
+
     let mut i = 0;
 
     // Integer part.
@@ -403,19 +426,45 @@ fn lex_number(src: &str, pos: usize) -> Result<(TokKind, usize), LexError> {
         }
     }
 
-    let text = &rest[..i];
-    let consumed = i;
+    let num_text = &rest[..i];
+    let mut consumed = i;
+
+    // Check for float suffix `f` / `F` (e.g. `1.0f`, `2.f`, `3f`).
+    if consumed < bytes.len() && (bytes[consumed] == b'f' || bytes[consumed] == b'F') {
+        consumed += 1;
+        is_float = true;
+    } else if !is_float {
+        // Integer suffixes: `u`, `U`, `l`, `L`, `ul`, `UL`, etc.
+        while consumed < bytes.len() && matches!(bytes[consumed], b'u' | b'U' | b'l' | b'L') {
+            consumed += 1;
+        }
+    }
+
     if is_float {
-        let v: f64 = text.parse().map_err(|_| LexError::Unexpected {
+        let v: f64 = num_text.parse().map_err(|_| LexError::Unexpected {
             pos,
-            c: text.chars().next().unwrap_or('?'),
+            c: rest.chars().next().unwrap_or('?'),
         })?;
         Ok((TokKind::Float(v), consumed))
     } else {
-        let v: i64 = text.parse().map_err(|_| LexError::Unexpected {
+        let v: i64 = num_text.parse().map_err(|_| LexError::Unexpected {
             pos,
-            c: text.chars().next().unwrap_or('?'),
+            c: rest.chars().next().unwrap_or('?'),
         })?;
         Ok((TokKind::Int(v), consumed))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lexes_numeric_suffixes_and_hex() {
+        let toks = lex("float a = 1.0f; uint b = 100u; int c = 0x1F; float d = 2.F;").unwrap();
+        assert_eq!(toks[3].kind, TokKind::Float(1.0));
+        assert_eq!(toks[8].kind, TokKind::Int(100));
+        assert_eq!(toks[13].kind, TokKind::Int(31));
+        assert_eq!(toks[18].kind, TokKind::Float(2.0));
     }
 }

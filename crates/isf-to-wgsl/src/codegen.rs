@@ -680,15 +680,19 @@ fn audio_builtin(name: &str) -> Option<(&'static str, Shape)> {
         }
         "TIME" | "iTime" => Some(("audio.time", Shape::S)),
         "TIMEDELTA" | "iTimeDelta" => Some(("audio.delta_time", Shape::S)),
-        "u_bass" => Some(("audio.bass", Shape::S)),
-        "u_mid" => Some(("audio.mid", Shape::S)),
-        "u_treble" => Some(("audio.treble", Shape::S)),
+        "u_bass" | "iBass" => Some(("audio.bass", Shape::S)),
+        "u_mid" | "iMid" => Some(("audio.mid", Shape::S)),
+        "u_treble" | "iTreble" => Some(("audio.treble", Shape::S)),
         "u_energy" => Some(("audio.total_energy", Shape::S)),
         "u_spectral_flux" => Some(("audio.spectral_flux", Shape::S)),
+        "i_audio_level_l" | "iAudioLevelL" => Some(("audio.i_audio_level_l", Shape::S)),
+        "i_audio_level_r" | "iAudioLevelR" => Some(("audio.i_audio_level_r", Shape::S)),
+        "i_audio" | "iAudio" => Some(("audio.i_audio", Shape::S)),
         "FRAMEINDEX" => Some(("i32(audio.time * 60.0)", Shape::S)),
         "PASSINDEX" => Some(("0.0", Shape::S)),
         "iSampleRate" => Some(("f32(audio.i_sample_rate)", Shape::S)),
         "iMouse" => Some(("audio.i_mouse", Shape::V4)),
+        "iMouse_button" | "iMouseButton" => Some(("f32(audio.i_mouse_button)", Shape::S)),
         "DATE" | "iDate" => Some((
             "vec4f(audio.i_date_year, audio.i_date_month, audio.i_date_day, audio.i_date_seconds)",
             Shape::V4,
@@ -811,9 +815,6 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
 }
 
 fn var_ref(name: &str, env: &Env) -> Result<(String, Shape), GenError> {
-    if let Some(c) = math_const(name) {
-        return Ok((c.to_string(), Shape::S));
-    }
     match name {
         "gl_FragColor" | "fragColor" => return Ok(("frag_color".to_string(), Shape::V4)),
         "gl_FragCoord" => return Ok(("frag_coord".to_string(), Shape::V4)),
@@ -845,8 +846,11 @@ fn var_ref(name: &str, env: &Env) -> Result<(String, Shape), GenError> {
     if let Some((_, elem)) = env.arrays.get(name) {
         return Ok((sanitize(name), *elem));
     }
-    if env.funcs.contains_key(name) || env.shapes.contains_key(name) {
+    if env.shapes.contains_key(name) || env.funcs.contains_key(name) {
         return Ok((sanitize(name), env.get(name)));
+    }
+    if let Some(c) = math_const(name) {
+        return Ok((c.to_string(), Shape::S));
     }
     Err(GenError::UnknownVariable(name.to_string()))
 }
@@ -968,10 +972,34 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             shapes.push(sh);
         }
         if let Ty::Mat(n) = ty {
-            // GLSL matrix constructors take column-major scalars or column
-            // vectors. WGSL matrices are built from column vectors, so flatten
-            // scalar arguments into columns (GLSL zero-fills the tail).
+            // GLSL matrix constructors:
+            // - single scalar: diagonal matrix (identity scaled by s)
+            // - column vectors or scalars: filled column-major
             let n = n as usize;
+            if args.len() == 1 && shapes[0] == Shape::S {
+                let s = &parts[0];
+                let mut cols = Vec::new();
+                for c in 0..n {
+                    let mut comps = Vec::new();
+                    for r in 0..n {
+                        if c == r {
+                            comps.push(s.clone());
+                        } else {
+                            comps.push("0.0".to_string());
+                        }
+                    }
+                    let wgsl_vec = match n {
+                        2 => "vec2f",
+                        3 => "vec3f",
+                        _ => "vec4f",
+                    };
+                    cols.push(format!("{wgsl_vec}({})", comps.join(", ")));
+                }
+                return Ok((
+                    format!("{}({})", ty_wgsl(ty), cols.join(", ")),
+                    shape_of_ty(ty),
+                ));
+            }
             let all_scalar = shapes.iter().all(|s| *s == Shape::S);
             if all_scalar {
                 let mut cols = Vec::new();
@@ -1005,11 +1033,13 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             };
             return Ok((format!("{}({joined})", ty_wgsl(ty)), shape_of_ty(ty)));
         }
-        // Vector constructors with a single vector argument: GLSL truncates
-        // (`vec3(v4)` → first three components) or one-fills (`vec4(v3)` → w=1).
+        // Vector constructors with a single argument:
+        // - Single scalar: GLSL broadcasts to all components (`vec3(s)` -> `vec3f(s)`).
+        // - Single vector: GLSL truncates (`vec3(v4)` -> rgb) or one-fills (`vec4(v3)` -> w=1).
         if args.len() == 1 {
             let (v, sh) = (parts[0].clone(), shapes[0]);
             let out = match (ty, sh) {
+                (Ty::Vec2 | Ty::Vec3 | Ty::Vec4, Shape::S) => Some(format!("{}({v})", ty_wgsl(ty))),
                 (Ty::Vec3, Shape::V4) => Some(format!("vec3f(({v}).rgb)")),
                 (Ty::Vec2, Shape::V4) => Some(format!("vec2f(({v}).rg)")),
                 (Ty::Vec2, Shape::V3) => Some(format!("vec2f(({v}).rg)")),
@@ -1972,9 +2002,8 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         })
         .unwrap_or(false);
 
-    // Allocate iChannel indices: 0 = audio, 1 = audioFFT, images follow.
-    let mut next_channel = 8u32; // ISF allows up to 8 image inputs.
-    let mut first_image = true;
+    // Allocate iChannel indices: 0 = audio, 1 = audioFFT (if present), images follow.
+    let mut next_channel = if has_audio { 2u32 } else { 0u32 };
     if let Some(m) = header {
         for p in &m.inputs {
             match p.type_.as_str() {
@@ -1985,14 +2014,8 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
                     env.inputs.insert(p.name.clone(), Input::Channel(1));
                 }
                 "image" | "texture" => {
-                    let ch = if !has_audio && first_image {
-                        first_image = false;
-                        0
-                    } else {
-                        let c = next_channel.min(9);
-                        next_channel += 1;
-                        c
-                    };
+                    let ch = next_channel.min(9);
+                    next_channel += 1;
                     env.inputs.insert(p.name.clone(), Input::Channel(ch));
                 }
                 _ => {}
@@ -2018,7 +2041,8 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
                 } else {
                     uniform_field_type_of(ty)
                 };
-                env.inputs.insert(p.name.clone(), Input::Uniform(shape, field_ty));
+                env.inputs
+                    .insert(p.name.clone(), Input::Uniform(shape, field_ty));
                 env.shapes.insert(p.name.clone(), shape);
                 uniform_inputs.push(p.clone());
             }
@@ -2210,13 +2234,6 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         declared.insert("fragColor".into());
         declared.insert("fragCoord".into());
     }
-    // Register module globals as declared so local decls reuse them rather than
-    // redeclaring.
-    for g in &program.globals {
-        if !skip_global(g, &env) {
-            declared.insert(g.name.clone());
-        }
-    }
 
     for s in entry_fn.body.iter() {
         emit_stmt(s, 1, &mut wgsl, &mut env, &mut declared)?;
@@ -2289,9 +2306,88 @@ void main() {
         assert!(wgsl.contains("    warp: u32,"), "bool -> u32:\n{wgsl}");
         assert!(wgsl.contains("    strength: f32,"), "float -> f32:\n{wgsl}");
         // Reads are coerced back to scalar floats.
-        assert!(wgsl.contains("f32(isf.level)"), "integer read coerced:\n{wgsl}");
+        assert!(
+            wgsl.contains("f32(isf.level)"),
+            "integer read coerced:\n{wgsl}"
+        );
         assert!(wgsl.contains("f32(isf.warp)"), "bool read coerced:\n{wgsl}");
         assert!(wgsl.contains("isf.strength"), "float read direct:\n{wgsl}");
+        assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
+    }
+
+    #[test]
+    fn vector_scalar_broadcast_and_matrix_diagonal() {
+        let src = r#"
+void main() {
+    vec4 white = vec4(1.0);
+    vec3 gray = vec3(0.5);
+    vec2 origin = vec2(0.0);
+    mat2 scale = mat2(2.0);
+    gl_FragColor = white * scale[0].x + vec4(gray, origin.x);
+}
+"#;
+        let wgsl = render_wgsl(&parse_shader(src).unwrap()).unwrap();
+        assert!(
+            wgsl.contains("vec4f(1.0)"),
+            "scalar broadcast vec4:\n{wgsl}"
+        );
+        assert!(
+            wgsl.contains("vec3f(0.5)"),
+            "scalar broadcast vec3:\n{wgsl}"
+        );
+        assert!(
+            wgsl.contains("vec2f(0.0)"),
+            "scalar broadcast vec2:\n{wgsl}"
+        );
+        assert!(
+            wgsl.contains("mat2x2<f32>(vec2f(2.0, 0.0), vec2f(0.0, 2.0))"),
+            "diagonal matrix:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
+    }
+
+    #[test]
+    fn sequential_multi_image_channel_allocation() {
+        let src = r#"/*{
+  "INPUTS": [
+    { "NAME": "imgA", "TYPE": "image" },
+    { "NAME": "imgB", "TYPE": "image" },
+    { "NAME": "imgC", "TYPE": "image" }
+  ],
+  "ISFVSN": "2"
+}*/
+void main() {
+    vec4 a = IMG_THIS_PIXEL(imgA);
+    vec4 b = IMG_THIS_PIXEL(imgB);
+    vec4 c = IMG_THIS_PIXEL(imgC);
+    gl_FragColor = a + b + c;
+}
+"#;
+        let wgsl = render_wgsl(&parse_shader(src).unwrap()).unwrap();
+        assert!(wgsl.contains("tex_iChannel0"), "imgA -> channel 0:\n{wgsl}");
+        assert!(wgsl.contains("tex_iChannel1"), "imgB -> channel 1:\n{wgsl}");
+        assert!(wgsl.contains("tex_iChannel2"), "imgC -> channel 2:\n{wgsl}");
+        assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
+    }
+
+    #[test]
+    fn local_variable_shadows_module_global() {
+        let src = r#"
+float col = 1.0;
+void main() {
+    vec3 col = vec3(0.1, 0.2, 0.3);
+    gl_FragColor = vec4(col, 1.0);
+}
+"#;
+        let wgsl = render_wgsl(&parse_shader(src).unwrap()).unwrap();
+        assert!(
+            wgsl.contains("var<private> col: f32;"),
+            "global declared:\n{wgsl}"
+        );
+        assert!(
+            wgsl.contains("var col: vec3f = vec3f(0.1, 0.2, 0.3);"),
+            "local shadows global:\n{wgsl}"
+        );
         assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
     }
 }

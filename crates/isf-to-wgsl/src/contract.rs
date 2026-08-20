@@ -121,8 +121,15 @@ mod tests {
     fn audio_block_mirrors_host_shader_uniforms() {
         let names: Vec<&str> = AUDIO_FIELDS.iter().map(|(_, n)| *n).collect();
         let expect_first = [
-            "bass", "mid", "treble", "total_energy", "spectral_flux", "beat", "time",
-            "delta_time", "resolution",
+            "bass",
+            "mid",
+            "treble",
+            "total_energy",
+            "spectral_flux",
+            "beat",
+            "time",
+            "delta_time",
+            "resolution",
         ];
         assert!(
             names.starts_with(&expect_first),
@@ -150,7 +157,10 @@ mod tests {
         assert_eq!(AUDIO_FIELDS[29], ("vec4<f32>", "rand_frame"));
 
         let total: usize = AUDIO_FIELDS.iter().map(|(ty, _)| wgsl_type_size(ty)).sum();
-        assert_eq!(total, 304, "AudioBlock must total 304 bytes (ShaderUniforms)");
+        assert_eq!(
+            total, 304,
+            "AudioBlock must total 304 bytes (ShaderUniforms)"
+        );
         assert!(total % 16 == 0, "AudioBlock size must stay 16-byte aligned");
     }
 

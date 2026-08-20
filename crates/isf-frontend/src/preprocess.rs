@@ -60,6 +60,10 @@ mod cond {
             self.c.get(self.pos).copied()
         }
 
+        fn peek_raw(&self) -> Option<char> {
+            self.c.get(self.pos).copied()
+        }
+
         fn eat(&mut self, ch: char) -> bool {
             self.skip_ws();
             if self.c.get(self.pos) == Some(&ch) {
@@ -174,7 +178,7 @@ mod cond {
             let ch = self.peek()?;
             if ch.is_ascii_digit() {
                 let mut text = String::new();
-                while let Some(d) = self.peek() {
+                while let Some(d) = self.peek_raw() {
                     if d.is_ascii_digit() {
                         text.push(d);
                         self.pos += 1;
@@ -186,7 +190,7 @@ mod cond {
             }
             if ch.is_ascii_alphabetic() || ch == '_' {
                 let mut word = String::new();
-                while let Some(d) = self.peek() {
+                while let Some(d) = self.peek_raw() {
                     if d.is_ascii_alphanumeric() || d == '_' {
                         word.push(d);
                         self.pos += 1;
@@ -196,14 +200,19 @@ mod cond {
                 }
                 if word == "defined" {
                     self.skip_ws();
+                    let paren = self.eat('(');
+                    self.skip_ws();
                     let mut name = String::new();
-                    while let Some(d) = self.peek() {
+                    while let Some(d) = self.peek_raw() {
                         if d.is_ascii_alphanumeric() || d == '_' {
                             name.push(d);
                             self.pos += 1;
                         } else {
                             break;
                         }
+                    }
+                    if paren {
+                        self.eat(')');
                     }
                     return Some(self.macros.contains_key(&name) as i64);
                 }
@@ -287,12 +296,14 @@ pub fn preprocess(src: &str) -> (String, Option<i32>) {
             }
             "elif" => {
                 if let Some((parent_emit, taken)) = stack.last_mut() {
-                    if !emit && !*taken && *parent_emit {
+                    if *taken {
+                        emit = false;
+                    } else if *parent_emit {
                         let c = cond::eval(&arg, &macros);
-                        if c {
-                            emit = true;
-                            *taken = true;
-                        }
+                        emit = c;
+                        *taken = c;
+                    } else {
+                        emit = false;
                     }
                 }
             }
@@ -541,4 +552,63 @@ fn replace_word(text: &str, word: &str, repl: &str) -> String {
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preprocessor_defined_with_and_without_parentheses() {
+        let src = r#"
+#define HAS_FEATURE
+#if defined(HAS_FEATURE)
+int a = 1;
+#endif
+#if defined HAS_FEATURE
+int b = 2;
+#endif
+#if defined(MISSING_FEATURE)
+int c = 3;
+#endif
+"#;
+        let (out, _) = preprocess(src);
+        assert!(out.contains("int a = 1;"));
+        assert!(out.contains("int b = 2;"));
+        assert!(!out.contains("int c = 3;"));
+    }
+
+    #[test]
+    fn preprocessor_elif_branch_selection() {
+        let src1 = r#"
+#if 1
+int branch = 1;
+#elif 1
+int branch = 2;
+#else
+int branch = 3;
+#endif
+"#;
+        let (out1, _) = preprocess(src1);
+        assert!(out1.contains("int branch = 1;"));
+        assert!(!out1.contains("int branch = 2;"));
+        assert!(!out1.contains("int branch = 3;"));
+
+        let src2 = r#"
+#if 0
+int branch = 1;
+#elif 1
+int branch = 2;
+#elif 1
+int branch = 3;
+#else
+int branch = 4;
+#endif
+"#;
+        let (out2, _) = preprocess(src2);
+        assert!(!out2.contains("int branch = 1;"));
+        assert!(out2.contains("int branch = 2;"));
+        assert!(!out2.contains("int branch = 3;"));
+        assert!(!out2.contains("int branch = 4;"));
+    }
 }

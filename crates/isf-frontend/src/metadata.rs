@@ -37,26 +37,40 @@ pub fn extract_metadata(src: &str) -> Option<String> {
             if j < b.len() && b[j] == b'{' {
                 // Scan balanced braces to the matching `*/`.
                 let mut depth = 0;
+                let mut in_str = false;
+                let mut escape = false;
                 let mut k = j;
                 while k < b.len() {
-                    match b[k] as char {
-                        '{' => depth += 1,
-                        '}' => {
-                            depth -= 1;
-                            if depth == 0 {
-                                // Expect `*/` right after the closing brace.
-                                let mut l = k + 1;
-                                while l < b.len() && (b[l] as char).is_whitespace() {
-                                    l += 1;
-                                }
-                                if l + 1 < b.len() && b[l] == b'*' && b[l + 1] == b'/' {
-                                    let text = String::from_utf8_lossy(&b[j..k + 1]);
-                                    return Some(text.trim().to_string());
-                                }
-                                return None;
-                            }
+                    let ch = b[k] as char;
+                    if in_str {
+                        if escape {
+                            escape = false;
+                        } else if ch == '\\' {
+                            escape = true;
+                        } else if ch == '"' {
+                            in_str = false;
                         }
-                        _ => {}
+                    } else {
+                        match ch {
+                            '"' => in_str = true,
+                            '{' => depth += 1,
+                            '}' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    // Expect `*/` right after the closing brace.
+                                    let mut l = k + 1;
+                                    while l < b.len() && (b[l] as char).is_whitespace() {
+                                        l += 1;
+                                    }
+                                    if l + 1 < b.len() && b[l] == b'*' && b[l + 1] == b'/' {
+                                        let text = String::from_utf8_lossy(&b[j..k + 1]);
+                                        return Some(text.trim().to_string());
+                                    }
+                                    return None;
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                     k += 1;
                 }
@@ -85,4 +99,25 @@ pub fn parse_metadata(json: &str) -> Result<IsfMetadata, String> {
 /// version string (`"2"`); it is otherwise omitted.
 pub fn header_version(json: &str) -> Option<String> {
     parse_metadata(json).ok().and_then(|m| m.version)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_metadata_with_braces_in_strings() {
+        let src = r#"/*{
+  "DESCRIPTION": "Shader with {curly} braces and \"escaped quotes\"",
+  "ISFVSN": "2"
+}*/
+void main() {}"#;
+        let json = extract_metadata(src).expect("extracted metadata");
+        let meta = parse_metadata(&json).expect("parsed metadata");
+        assert_eq!(
+            meta.description.as_deref(),
+            Some("Shader with {curly} braces and \"escaped quotes\"")
+        );
+        assert_eq!(meta.version.as_deref(), Some("2"));
+    }
 }
