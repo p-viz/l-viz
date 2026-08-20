@@ -42,6 +42,7 @@ thiserror = "2"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 insta = "1"
+regex = "1"
 
 [workspace.lints.clippy]
 all = "warn"

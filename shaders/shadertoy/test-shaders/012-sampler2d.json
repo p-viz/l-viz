@@ -1,0 +1,17 @@
+{
+  "ver": "0.1",
+  "info": { "id": "012-sampler2d", "name": "012-sampler2d", "username": "l-viz" },
+  "renderpass": [
+    {
+      "name": "Image",
+      "type": "image",
+      "code": "vec4 sampleTex(sampler2D tex, vec2 uv) { return texture(tex, uv); }\nvec4 sampleTex2(sampler2D a, sampler2D b, vec2 uv) { return mix(texture(a, uv), texture(b, uv), 0.5); }\nvoid mainImage(out vec4 fragColor, in vec2 fragCoord) { vec2 uv = fragCoord / iResolution.xy; vec4 c0 = sampleTex(iChannel0, uv); vec4 c1 = sampleTex2(iChannel0, iChannel1, uv * 0.5); fragColor = mix(c0, c1, 0.5); }",
+      "inputs": [
+        { "channel": 0, "type": "texture", "id": "tex0", "filepath": "/presets/tex0.png" },
+        { "channel": 1, "type": "texture", "id": "tex1", "filepath": "/presets/tex1.png" }
+      ],
+      "outputs": [{ "channel": 0, "id": "4dfGRr" }],
+      "description": "012: sampler2D helper params resolved to iChannel bindings"
+    }
+  ]
+}

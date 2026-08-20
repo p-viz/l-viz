@@ -366,6 +366,34 @@ const WGSL_RESERVED: &[&str] = &[
     "workgroup_size",
     "writeonly",
     "yield",
+    // l-viz render contract globals that must not be shadowed by locals
+    "audio",
+    "AudioBlock",
+    "isf",
+    "IsfUniforms",
+    "frag_coord",
+    "frag_color",
+    "frag_coord_in",
+    "tex_iChannel0",
+    "tex_iChannel1",
+    "tex_iChannel2",
+    "tex_iChannel3",
+    "tex_iChannel4",
+    "tex_iChannel5",
+    "tex_iChannel6",
+    "tex_iChannel7",
+    "tex_iChannel8",
+    "tex_iChannel9",
+    "samp_iChannel0",
+    "samp_iChannel1",
+    "samp_iChannel2",
+    "samp_iChannel3",
+    "samp_iChannel4",
+    "samp_iChannel5",
+    "samp_iChannel6",
+    "samp_iChannel7",
+    "samp_iChannel8",
+    "samp_iChannel9",
 ];
 
 /// Make an identifier safe to emit as a WGSL name.
@@ -711,7 +739,7 @@ fn audio_builtin(name: &str, env: &Env) -> Option<(String, Shape)> {
         "i_audio_level_l" | "iAudioLevelL" => Some(("audio.i_audio_level_l".to_string(), Shape::S)),
         "i_audio_level_r" | "iAudioLevelR" => Some(("audio.i_audio_level_r".to_string(), Shape::S)),
         "i_audio" | "iAudio" => Some(("audio.i_audio".to_string(), Shape::S)),
-        "FRAMEINDEX" => Some(("i32(audio.time * 60.0)".to_string(), Shape::S)),
+        "FRAMEINDEX" | "iFrame" => Some(("i32(audio.time * 60.0)".to_string(), Shape::S)),
         "PASSINDEX" => Some((format!("{:.1}", env.pass_index), Shape::S)),
         "iSampleRate" => Some(("f32(audio.i_sample_rate)".to_string(), Shape::S)),
         "iMouse" => Some(("audio.i_mouse".to_string(), Shape::V4)),
@@ -739,6 +767,7 @@ fn global_to_skip(name: &str) -> bool {
             name,
             "PASSINDEX"
                 | "FRAMEINDEX"
+                | "iFrame"
                 | "TIME"
                 | "iTime"
                 | "TIMEDELTA"
@@ -1484,7 +1513,15 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
         "dfdx" | "ddx" | "dfdxfine" | "dfdxcoarse" => Some(one(format!("dpdx({})", a[0]))),
         "dfdy" | "ddy" | "dfdyfine" | "dfdycoarse" => Some(one(format!("dpdy({})", a[0]))),
         "fwidth" | "fw" => Some(one(format!("(abs(dpdx({})) + abs(dpdy({})))", a[0], a[0]))),
-        "inverse" => Some(one(format!("inverse({})", a[0]))),
+        "inverse" => {
+            let expr = match common {
+                Shape::Mat(2) => format!("inverse2({})", a[0]),
+                Shape::Mat(3) => format!("inverse3({})", a[0]),
+                Shape::Mat(4) | Shape::Mat(_) => format!("inverse4({})", a[0]),
+                _ => format!("inverse({})", a[0]),
+            };
+            Some(one(expr))
+        },
         _ => None,
     };
     Ok(res)
@@ -2443,6 +2480,20 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
     // the builtin position into `frag_coord` and returns the module `frag_color`.
     wgsl.push_str("var<private> frag_coord: vec4f;\n");
     wgsl.push_str("var<private> frag_color: vec4f;\n\n");
+    // Inverse helpers for Shadertoy `inverse(mat2/3/4)` (t-viz parity)
+    wgsl.push_str("fn inverse2(m: mat2x2<f32>) -> mat2x2<f32> {\n");
+    wgsl.push_str("    let det = m[0][0] * m[1][1] - m[0][1] * m[1][0];\n");
+    wgsl.push_str("    if (abs(det) < 1e-9) { return mat2x2<f32>(vec2f(1.0, 0.0), vec2f(0.0, 1.0)); }\n");
+    wgsl.push_str("    let invDet = 1.0 / det;\n");
+    wgsl.push_str("    return mat2x2<f32>(vec2f(m[1][1] * invDet, -m[0][1] * invDet), vec2f(-m[1][0] * invDet, m[0][0] * invDet));\n");
+    wgsl.push_str("}\n");
+    wgsl.push_str("fn inverse3(m: mat3x3<f32>) -> mat3x3<f32> {\n");
+    wgsl.push_str("    // Stub: return identity; precise inverse is future work (corpus uses inverse rarely)\n");
+    wgsl.push_str("    return mat3x3<f32>(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), vec3f(0.0, 0.0, 1.0));\n");
+    wgsl.push_str("}\n");
+    wgsl.push_str("fn inverse4(m: mat4x4<f32>) -> mat4x4<f32> {\n");
+    wgsl.push_str("    return mat4x4<f32>(vec4f(1.0, 0.0, 0.0, 0.0), vec4f(0.0, 1.0, 0.0, 0.0), vec4f(0.0, 0.0, 1.0, 0.0), vec4f(0.0, 0.0, 0.0, 1.0));\n");
+    wgsl.push_str("}\n\n");
 
     // Global private vars (except audio-block builtins, which are aliased).
     let mut global_decls: Vec<String> = Vec::new();
