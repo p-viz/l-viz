@@ -1,0 +1,14 @@
+{
+  "ver": "0.1",
+  "info": { "id": "014-swizzle-mat", "name": "014-swizzle-mat", "username": "l-viz" },
+  "renderpass": [
+    {
+      "name": "Image",
+      "type": "image",
+      "code": "void mainImage(out vec4 fragColor, in vec2 fragCoord) {\n    vec2 u = fragCoord / iResolution.xy;\n    float d = length(u) * 2.0;\n    float a = sin(iTime * 0.1);\n    u *= mat2(d, a, -a, d);\n    vec3 p = vec3(u, 0.5);\n    p.zy *= mat2(cos(iTime), -sin(iTime), sin(iTime), cos(iTime));\n    p.xz *= mat2(0.5, 0.5, -0.5, 0.5);\n    fragColor = vec4(p, 1.0);\n}",
+      "inputs": [],
+      "outputs": [{ "channel": 0, "id": "4dfGRr" }],
+      "description": "014: swizzle-assign with matrix (u*=mat2, p.zy*=mat2, p.xz*=mat2) — WGSL decomposition"
+    }
+  ]
+}

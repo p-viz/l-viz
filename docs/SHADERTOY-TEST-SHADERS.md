@@ -44,6 +44,8 @@ cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/full-shader-suite -
 | File | What It Tests | Status |
 |------|---------------|--------|
 | `050-matrix.json` | `mat2` rotation via `cos/sin`, `mat2 * vec2` | `WGSL emit + naga PASS` |
+| `014-swizzle-mat.json` | `u *= mat2(d,a,-a,d)` (`frag_coord.xy` swizzle `*=`), `p.zy *= mat2`, `p.xz *= mat2` decomposition | `WGSL emit + naga PASS` |
+| `015-mat-ctor.json` | `mat2` ctors `mat2(vec4)`, `mat2(vec2,vec2)`, `mat2(4 scalars)`, `mat2(vec2,float,float)` column-major mixed | `WGSL emit + naga PASS` |
 
 ### Category 6: Audio Reactivity & Channels
 | File | What It Tests | Status |
@@ -91,14 +93,16 @@ Shadertoy JSON  ──►  shadertoy-frontend (parse per-pass GLSL)  ──►  
 ## Status against the full shadertoy corpus
 
 Run with `l-viz-cli shadertoy-report` over the `full-shader-suite` corpus (157 JSON).
-Current status (after sampler2D + audio-shadowing + dFdx/fwidth/inverse slice, `cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/full-shader-suite`):
+Current status (after swizzle-assign + mat-ctor slice, `cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/full-shader-suite`):
 
 | Stage | Coverage |
 |-------|----------|
 | Parse JSON + GLSL body | 152/157 (96.8%) |
 | AST → WGSL codegen | 151/157 (96.2%) |
-| naga-valid WGSL (Image pass) | 136/157 (86.6%) |
+| naga-valid WGSL (Image pass) | 140/157 (89.2%) |
 
-Previously: 96.2% / 93.6% / 77.0% → now 96.8% / 96.2% / 86.6%. `sampler2D` call-site-aware rewrite fixed `X32fRV` et al., `audio` shadowing fix fixed `4XyBzW`/`4fVyzy` families, `dFdx/fwidth/inverse` + `iFrame` intrinsics fixed `M3KSWy`/`NfjSRV` family. Remaining `parse` fails are `samplerCube`/`#extension` lex, remaining `naga` fails are swizzle-assign and `mat2(vec4)` ctor edge cases tracked for next slices.
+Previously: 86.6% → now 89.2% (+4). `sampler2D` call-site-aware rewrite fixed `X32fRV` et al., `audio` shadowing fix fixed `4XyBzW`/`4fVyzy`, `dFdx/fwidth/inverse` + `iFrame` fixed `M3KSWy`, `u*=mat2` swizzle-assign decomposition fixed `4tlXzH`/`4sjfzm` family, `mat2(vec2,float,float)`/`mat2(vec4)` column-major mixed flatten fixed `73s3Wl`/`s3l3Wl`. Remaining `parse` fails (5) are `samplerCube`/`#extension` lex, remaining `naga` fails (17) are remaining swizzle-assign (`XcBcR3`), `invalid field accessor` and `mat2(vec4)` edge cases tracked for next slices.
+
+The regression gate now covers 17 fixtures (`000`–`100` + `012`–`015`) at `100%` (`cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/test-shaders` → `17/17 100%`).
 
 Each triage adds a new minimal fixture above rather than ad hoc fixes. The t-viz naive rewriter path remains the reference until the l-viz AST path reaches parity (narrow scope → AST migration).

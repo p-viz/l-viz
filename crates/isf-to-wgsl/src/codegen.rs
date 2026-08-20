@@ -1133,13 +1133,60 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
                     shape_of_ty(&ty),
                 ));
             }
-            // Vector-column form: columns already provided.
-            let joined = if parts.is_empty() {
-                ty_zero(&ty)
-            } else {
-                parts.join(", ")
-            };
-            return Ok((format!("{}({joined})", ty_wgsl(&ty)), shape_of_ty(&ty)));
+            // Mixed vector/scalar or single vector arg (e.g. mat2(vec2, float, float) or mat2(vec4))
+            // Flatten to scalar components and construct column vectors (column-major).
+            let mut comps: Vec<String> = Vec::new();
+            for (p, sh) in parts.iter().zip(&shapes) {
+                match sh {
+                    Shape::S => comps.push(p.clone()),
+                    Shape::V2 => {
+                        comps.push(format!("({p}).x"));
+                        comps.push(format!("({p}).y"));
+                    }
+                    Shape::V3 => {
+                        comps.push(format!("({p}).x"));
+                        comps.push(format!("({p}).y"));
+                        comps.push(format!("({p}).z"));
+                    }
+                    Shape::V4 => {
+                        comps.push(format!("({p}).x"));
+                        comps.push(format!("({p}).y"));
+                        comps.push(format!("({p}).z"));
+                        comps.push(format!("({p}).w"));
+                    }
+                    Shape::Mat(m) => {
+                        for c in 0..*m {
+                            for r in 0..*m {
+                                comps.push(format!("({p})[{c}][{r}]"));
+                            }
+                        }
+                    }
+                    Shape::Struct(_) => comps.push(p.clone()),
+                }
+            }
+            let needed = n * n;
+            while comps.len() < needed {
+                comps.push("0.0".to_string());
+            }
+            comps.truncate(needed);
+            let mut cols = Vec::new();
+            for c in 0..n {
+                let mut col_comps = Vec::new();
+                for r in 0..n {
+                    let idx = c * n + r;
+                    col_comps.push(comps[idx].clone());
+                }
+                let wgsl_vec = match n {
+                    2 => "vec2f",
+                    3 => "vec3f",
+                    _ => "vec4f",
+                };
+                cols.push(format!("{wgsl_vec}({})", col_comps.join(", ")));
+            }
+            return Ok((
+                format!("{}({})", ty_wgsl(&ty), cols.join(", ")),
+                shape_of_ty(&ty),
+            ));
         }
         // Vector constructors with a single argument:
         // - Single scalar: GLSL broadcasts to all components (`vec3(s)` -> `vec3f(s)`).
@@ -1855,8 +1902,58 @@ fn emit_stmt(
                 }
             }
             let (target, tsh) = lvalue(lhs, env)?;
+            // Swizzle assignment via Var that maps to a swizzle (e.g. `u` -> `frag_coord.xy`).
+            // WGSL forbids `frag_coord.xy *= mat` directly, so decompose like the Member case.
+            // Need to find the *last* dot that separates base from swizzle, and ensure the
+            // suffix is a valid GLSL swizzle (xyzw/rgba/stpq), not a float dot like `1.0`.
+            if target.contains('.') {
+                if let Some(dot) = target.rfind('.') {
+                    let base = &target[..dot];
+                    let field = &target[dot + 1..];
+                    // Valid swizzle must be 1-4 chars from the swizzle sets, and base must not be empty
+                    let is_valid_swizzle = !field.is_empty()
+                        && field.len() <= 4
+                        && field
+                            .chars()
+                            .all(|c| matches!(c, 'x' | 'y' | 'z' | 'w' | 'r' | 'g' | 'b' | 'a' | 's' | 't' | 'p' | 'q'));
+                    if is_valid_swizzle && field.chars().count() >= 2 {
+                        let wgsl_field = swizzle_field(field);
+                        let (rv, rsh) = texpr(rhs, env)?;
+                        let value = if matches!(op, AssignOp::Eq) {
+                            coerce(rv, rsh, tsh.clone())
+                        } else {
+                            let cur = target.clone();
+                            let rv2 = if is_matrix(&rsh) {
+                                rv
+                            } else {
+                                coerce(rv, rsh, tsh.clone())
+                            };
+                            format!("({cur} {} {rv2})", bin_sym(op))
+                        };
+                        let tmp = env.next_swizzle_tmp();
+                        flush_hoist(env, wgsl, &indent);
+                        let _ = writeln!(
+                            wgsl,
+                            "{indent}let {tmp}: {} = {value};",
+                            shape_wgsl(&tsh)
+                        );
+                        for (i, ch) in wgsl_field.chars().enumerate() {
+                            let _ = writeln!(wgsl, "{indent}{base}.{ch} = {tmp}[{i}];");
+                        }
+                        return Ok(());
+                    }
+                }
+            }
             let (rv, rsh) = texpr(rhs, env)?;
-            let rv = coerce(rv, rsh, tsh);
+            // WGSL has no `*=` for vec*mat, so lower `u *= mat` → `u = u * mat`
+            if matches!(op, AssignOp::MulEq) && is_matrix(&rsh) && !is_matrix(&tsh) {
+                let value = format!("({target} * {rv})");
+                // Coerce already handled? For vec*mat we don't coerce mat to vec
+                flush_hoist(env, wgsl, &indent);
+                let _ = writeln!(wgsl, "{indent}{target} = {value};");
+                return Ok(());
+            }
+            let rv = coerce(rv, rsh, tsh.clone());
             flush_hoist(env, wgsl, &indent);
             let sym = assign_sym(op);
             if *op == AssignOp::Eq {
