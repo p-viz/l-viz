@@ -563,6 +563,8 @@ struct Env {
     arrays: BTreeMap<String, (u32, Shape)>,
     /// Value of `const`-scalar globals (used to resolve `[nColors]` sizes).
     consts: BTreeMap<String, f64>,
+    /// Local variables and function parameters currently in scope.
+    locals: BTreeSet<String>,
     /// Hoisted side-effect statements (from assignment-expressions like
     /// `a = b = c`) that must be emitted immediately before the statement
     /// consuming the value.
@@ -826,6 +828,12 @@ fn var_ref(name: &str, env: &Env) -> Result<(String, Shape), GenError> {
     }
     if env.entry_coord.as_deref() == Some(name) {
         return Ok(("frag_coord.xy".to_string(), Shape::V2));
+    }
+    if env.locals.contains(name) {
+        if let Some((_, elem)) = env.arrays.get(name) {
+            return Ok((sanitize(name), *elem));
+        }
+        return Ok((sanitize(name), env.get(name)));
     }
     if let Some((src, sh)) = audio_builtin(name) {
         return Ok((src.to_string(), sh));
@@ -1209,8 +1217,23 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
         "min" => Some(one(format!("min({}, {})", a[0], a[1]))),
         "max" => Some(one(format!("max({}, {})", a[0], a[1]))),
         "clamp" => Some(one(format!("clamp({}, {}, {})", a[0], a[1], a[2]))),
-        "mix" | "lerp" => Some(one(format!("mix({}, {}, {})", a[0], a[1], a[2]))),
-        "smoothstep" => Some(one(format!("smoothstep({}, {}, {})", a[0], a[1], a[2]))),
+        "mix" | "lerp" => {
+            if common == Shape::S {
+                Some(one(format!("mix(f32({}), {}, {})", a[0], a[1], a[2])))
+            } else {
+                Some(one(format!("mix({}, {}, {})", a[0], a[1], a[2])))
+            }
+        }
+        "smoothstep" => {
+            if common == Shape::S {
+                Some(one(format!(
+                    "smoothstep(f32({}), {}, {})",
+                    a[0], a[1], a[2]
+                )))
+            } else {
+                Some(one(format!("smoothstep({}, {}, {})", a[0], a[1], a[2])))
+            }
+        }
         "step" => Some(one(format!("step({}, {})", a[0], a[1]))),
         // Scalar-result intrinsics regardless of argument shape.
         "length" => Some(scalar(format!("length({})", a[0]))),
@@ -1508,6 +1531,7 @@ fn emit_stmt(
                     other => sanitize(other),
                 };
                 if declared.contains(&emit_name) {
+                    env.locals.insert(d.name.clone());
                     if let Some(init) = &d.init {
                         let (v, vsh) = texpr(init, env)?;
                         let v = coerce(v, vsh, env.get(&d.name));
@@ -1518,6 +1542,7 @@ fn emit_stmt(
                 }
                 // Fixed-size array local: `var m: array<vec3f, 16>();`
                 if let Some(len) = arr_len(&d.arr_len, env) {
+                    env.locals.insert(d.name.clone());
                     env.arrays.insert(d.name.clone(), (len, tsh));
                     declared.insert(emit_name.clone());
                     let elem = ty_wgsl(d.ty);
@@ -1527,16 +1552,20 @@ fn emit_stmt(
                     );
                     continue;
                 }
-                env.shapes.insert(d.name.clone(), tsh);
-                declared.insert(emit_name.clone());
                 match &d.init {
                     Some(init) => {
                         let (v, vsh) = texpr(init, env)?;
                         let v = coerce(v, vsh, tsh);
+                        env.locals.insert(d.name.clone());
+                        env.shapes.insert(d.name.clone(), tsh);
+                        declared.insert(emit_name.clone());
                         flush_hoist(env, wgsl, &indent);
                         let _ = writeln!(wgsl, "{indent}var {emit_name}: {ty} = {v};");
                     }
                     None => {
+                        env.locals.insert(d.name.clone());
+                        env.shapes.insert(d.name.clone(), tsh);
+                        declared.insert(emit_name.clone());
                         let _ =
                             writeln!(wgsl, "{indent}var {emit_name}: {ty} = {};", ty_zero(d.ty));
                     }
@@ -1761,8 +1790,12 @@ fn scoped<T>(
     f: impl FnOnce(&mut Env) -> Result<T, GenError>,
 ) -> Result<T, GenError> {
     let saved_shapes = env.shapes.clone();
+    let saved_locals = env.locals.clone();
+    let saved_arrays = env.arrays.clone();
     let r = f(env);
     env.shapes = saved_shapes;
+    env.locals = saved_locals;
+    env.arrays = saved_arrays;
     r
 }
 
@@ -1923,6 +1956,7 @@ fn emit_function(f: &Function, wgsl: &mut String, env: &Env) -> Result<(), GenEr
         inputs: env.inputs.clone(),
         arrays: env.arrays.clone(),
         consts: env.consts.clone(),
+        locals: BTreeSet::new(),
         hoist: RefCell::new(Vec::new()),
         swizzle_counter: RefCell::new(0),
         shadertoy_params: false,
@@ -1932,6 +1966,7 @@ fn emit_function(f: &Function, wgsl: &mut String, env: &Env) -> Result<(), GenEr
     let mut declared = BTreeSet::new();
     let mut param_copy = String::new();
     for (_, ty, name) in &f.params {
+        env_mut.locals.insert(name.clone());
         env_mut.shapes.insert(name.clone(), shape_of_ty(*ty));
         declared.insert(name.clone());
         let _ = writeln!(
@@ -1984,6 +2019,7 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         inputs: BTreeMap::new(),
         arrays: BTreeMap::new(),
         consts: BTreeMap::new(),
+        locals: BTreeSet::new(),
         hoist: RefCell::new(Vec::new()),
         swizzle_counter: RefCell::new(0),
         shadertoy_params: false,
@@ -2388,6 +2424,52 @@ void main() {
             wgsl.contains("var col: vec3f = vec3f(0.1, 0.2, 0.3);"),
             "local shadows global:\n{wgsl}"
         );
+        assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
+    }
+
+    #[test]
+    fn local_variable_shadows_isf_uniform() {
+        let src = r#"/*{
+  "INPUTS": [
+    { "NAME": "mouse", "TYPE": "point2D" }
+  ],
+  "ISFVSN": "2"
+}*/
+vec4 customMouse = vec4(mouse, 0.0, 1.0);
+void main() {
+    vec2 mouse = vec2(0.5, 0.5);
+    if (customMouse.z < 1.0) {
+        mouse = vec2(0.0, -0.05);
+    }
+    gl_FragColor = vec4(mouse, 0.0, 1.0);
+}
+"#;
+        let wgsl = render_wgsl(&parse_shader(src).unwrap()).unwrap();
+        assert!(
+            wgsl.contains("isf.mouse"),
+            "top-level uses isf.mouse:\n{wgsl}"
+        );
+        assert!(
+            wgsl.contains("var mouse: vec2f = vec2f(0.5, 0.5);"),
+            "local declared:\n{wgsl}"
+        );
+        assert!(
+            wgsl.contains("mouse = vec2f(0.0, (-0.05));"),
+            "local assigned:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
+    }
+
+    #[test]
+    fn test_smoothstep_and_mix_literals_validate() {
+        let src = r#"
+void main() {
+    float a = smoothstep(0.0, 10.0, 8.0);
+    float b = mix(1.0, 2.0, 0.5);
+    gl_FragColor = vec4(a, b, 0.0, 1.0);
+}
+"#;
+        let wgsl = render_wgsl(&parse_shader(src).unwrap()).unwrap();
         assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
     }
 }
