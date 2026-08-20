@@ -120,6 +120,16 @@ pub fn parse(src: &str) -> Result<IsfProgram> {
             }
         };
 
+        // Optional array suffix `[]` or `[N]` immediately after the type
+        // (e.g. `vec3[] cols` or `float[4] data`). This is distinct from the
+        // suffix after the declarator name and applies to all declarators in
+        // the list when present.
+        let type_arr = if ty.is_some() {
+            p.parse_arr_len()
+        } else {
+            None
+        };
+
         let name = match p.peek_ident() {
             Some(n) => {
                 let n = n.to_string();
@@ -158,7 +168,8 @@ pub fn parse(src: &str) -> Result<IsfProgram> {
         }
 
         // Optional array suffix `[N]` on a global (rare, e.g. `vec2 offs[4]`).
-        let first_arr = p.parse_arr_len();
+        // Merge with any type-level suffix: `vec3[] cols` -> cols is array.
+        let first_arr = p.parse_arr_len().or(type_arr.clone());
 
         // Collect `a = e1, b = e2, ...` declarators (multiple per line).
         let mut decls = Vec::new();
@@ -182,7 +193,7 @@ pub fn parse(src: &str) -> Result<IsfProgram> {
                 }
                 None => break,
             };
-            current_arr = p.parse_arr_len();
+            current_arr = p.parse_arr_len().or(type_arr.clone());
         }
         let _ = p.eat(Sym::Semi);
 
@@ -306,17 +317,24 @@ impl Parser {
             let _ = self.eat_ident("void");
         } else if !self.at(Sym::RParen) {
             loop {
-                let qual = if self.eat_ident("inout") {
-                    "inout".to_string()
-                } else if self.eat_ident("out") {
-                    "out".to_string()
-                } else if self.eat_ident("in") {
-                    "in".to_string()
-                } else if self.eat_ident("const") {
-                    "".to_string()
-                } else {
-                    String::new()
-                };
+                // GLSL allows `const in`, `in highp vec3`, etc. Consume any
+                // number of qualifiers before the type, keeping the last
+                // directional qualifier (`in`/`out`/`inout`) for codegen.
+                let mut qual = String::new();
+                loop {
+                    if self.eat_ident("inout") {
+                        qual = "inout".to_string();
+                    } else if self.eat_ident("out") {
+                        qual = "out".to_string();
+                    } else if self.eat_ident("in") {
+                        qual = "in".to_string();
+                    } else if self.eat_ident("const") {
+                        // const doesn't affect qualifier string but is consumed
+                    } else if self.eat_ident_any(&["highp", "mediump", "lowp"]) {
+                    } else {
+                        break;
+                    }
+                }
                 let pty = match self.peek_ident().and_then(|id| self.ty_of(id)) {
                     Some(t) => {
                         self.idx += 1;
@@ -329,6 +347,8 @@ impl Parser {
                         })
                     }
                 };
+                // Optional array suffix after type (e.g. `vec3[] arr`) before name
+                let _type_arr = self.parse_arr_len();
                 let pname = match self.peek_ident() {
                     Some(n) => {
                         let n = n.to_string();
@@ -342,13 +362,8 @@ impl Parser {
                         })
                     }
                 };
-                // Skip an optional array suffix `[N]`.
-                if self.eat(Sym::LBracket) {
-                    while !self.at(Sym::RBracket) && self.peek().kind != TokKind::End {
-                        self.idx += 1;
-                    }
-                    let _ = self.eat(Sym::RBracket);
-                }
+                // Skip an optional array suffix `[N]` / `[]` after name.
+                let _ = self.parse_arr_len();
                 params.push((qual, pty, pname));
                 if !self.eat(Sym::Comma) {
                     break;
@@ -361,13 +376,18 @@ impl Parser {
 
     /// Parse an optional array suffix `[N]` after a declarator name, returning
     /// the length expression (`N` is a numeric literal or a `const`-named size).
+    /// An empty `[]` denotes an unsized array and is returned as `Some(NAN)` sentinel
+    /// (codegen treats it as unsized/inferred).
     fn parse_arr_len(&mut self) -> Option<Expr> {
         if !self.eat(Sym::LBracket) {
             return None;
         }
-        let e = self.expr_no_comma().ok();
+        if self.eat(Sym::RBracket) {
+            return Some(Expr::Num(f64::NAN));
+        }
+        let e = self.expr_no_comma().ok()?;
         let _ = self.eat(Sym::RBracket);
-        e
+        Some(e)
     }
 
     fn param_void_only(&self) -> bool {
@@ -681,6 +701,10 @@ impl Parser {
     fn decls_stmt(&mut self) -> Result<Option<Stmt>> {
         let save_idx = self.idx;
         self.idx += 1; // type keyword
+                       // Optional array suffix after type (e.g. `vec3[] cols`)
+        if self.at(Sym::LBracket) {
+            let _ = self.parse_arr_len();
+        }
         if self.at(Sym::LParen) || self.peek_ident().is_none() {
             self.idx = save_idx;
             let expr = self.expr()?;
@@ -711,6 +735,7 @@ impl Parser {
     fn parse_stmt_decls(&mut self) -> Result<Stmt> {
         let ty = self.ty_of(self.peek_ident().unwrap()).unwrap();
         self.idx += 1; // type keyword
+        let type_arr = self.parse_arr_len();
         let mut decls = Vec::new();
         loop {
             let name = match self.peek_ident() {
@@ -726,7 +751,7 @@ impl Parser {
                     })
                 }
             };
-            let arr_len = self.parse_arr_len();
+            let arr_len = self.parse_arr_len().or(type_arr.clone());
             let init = if self.eat(Sym::Eq) {
                 Some(self.expr_no_comma()?)
             } else {
@@ -889,6 +914,75 @@ impl Parser {
     fn postfix(&mut self) -> Result<Expr> {
         let mut e = self.primary()?;
         loop {
+            // `array.length()` -> treat as property access `array.length`, consuming the `()`
+            if let Expr::Member { field, .. } = &e {
+                if field == "length" && self.at(Sym::LParen) {
+                    self.idx += 1; // '('
+                                   // length() takes no args; consume stray tokens if any then ')'
+                    while !self.at(Sym::RParen) && self.peek().kind != TokKind::End {
+                        // Skip any whitespace already removed; if unexpected content, consume it
+                        if self.at(Sym::RParen) {
+                            break;
+                        }
+                        // For robustness, consume one token (should be empty)
+                        self.idx += 1;
+                        if self.at(Sym::RParen) {
+                            break;
+                        }
+                    }
+                    let _ = self.eat(Sym::RParen);
+                    continue;
+                }
+            }
+            // Array-constructor `float[](` / `vec3[](`: strip the empty `[]` so
+            // it parses as a normal constructor call `float(` / `vec3(`.
+            if let Expr::Var(ref name) = e {
+                if self.at(Sym::LBracket) && self.ty_of(name).is_some() {
+                    // Empty `[]` directly before `(` -> `type[](` case
+                    let is_empty_bracket = self
+                        .toks
+                        .get(self.idx + 1)
+                        .is_some_and(|t| matches!(t.kind, TokKind::Sym(Sym::RBracket)));
+                    let next_is_paren = self
+                        .toks
+                        .get(self.idx + 2)
+                        .is_some_and(|t| matches!(t.kind, TokKind::Sym(Sym::LParen)));
+                    if is_empty_bracket && next_is_paren {
+                        self.idx += 2; // consume '[' ']'
+                        continue;
+                    }
+                    // Also handle sized `type[N](` rarely used, consume `[expr]`
+                    if !is_empty_bracket {
+                        // Look ahead for matching ']' followed by '('
+                        let mut j = self.idx + 1;
+                        let mut depth = 1;
+                        while j < self.toks.len() {
+                            match &self.toks[j].kind {
+                                TokKind::Sym(Sym::LBracket) => depth += 1,
+                                TokKind::Sym(Sym::RBracket) => {
+                                    depth -= 1;
+                                    if depth == 0 {
+                                        if self.toks.get(j + 1).is_some_and(|t| {
+                                            matches!(t.kind, TokKind::Sym(Sym::LParen))
+                                        }) {
+                                            // consume up to and including ']'
+                                            self.idx = j + 1;
+                                        }
+                                        break;
+                                    }
+                                }
+                                _ => {}
+                            }
+                            j += 1;
+                        }
+                        if self.at(Sym::LParen) {
+                            // fall through to call handling below
+                        } else if j < self.toks.len() && depth == 0 {
+                            continue;
+                        }
+                    }
+                }
+            }
             if self.eat(Sym::LParen) {
                 let name = match e {
                     Expr::Var(n) => n,

@@ -93,15 +93,15 @@ Shadertoy JSON  ──►  shadertoy-frontend (parse per-pass GLSL)  ──►  
 ## Status against the full shadertoy corpus
 
 Run with `l-viz-cli shadertoy-report` over the `full-shader-suite` corpus (157 JSON).
-Current status (after swizzle-assign + mat-ctor slice, `cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/full-shader-suite`):
+Current status (after array + unsized-array + `.length()` slice, `cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/full-shader-suite`):
 
 | Stage | Coverage |
 |-------|----------|
-| Parse JSON + GLSL body | 152/157 (96.8%) |
-| AST → WGSL codegen | 151/157 (96.2%) |
-| naga-valid WGSL (Image pass) | 140/157 (89.2%) |
+| Parse JSON + GLSL body | 157/157 (100.0%) |
+| AST → WGSL codegen | 156/157 (99.4%) |
+| naga-valid WGSL (Image pass) | 142/157 (90.4%) |
 
-Previously: 86.6% → now 89.2% (+4). `sampler2D` call-site-aware rewrite fixed `X32fRV` et al., `audio` shadowing fix fixed `4XyBzW`/`4fVyzy`, `dFdx/fwidth/inverse` + `iFrame` fixed `M3KSWy`, `u*=mat2` swizzle-assign decomposition fixed `4tlXzH`/`4sjfzm` family, `mat2(vec2,float,float)`/`mat2(vec4)` column-major mixed flatten fixed `73s3Wl`/`s3l3Wl`. Remaining `parse` fails (5) are `samplerCube`/`#extension` lex, remaining `naga` fails (17) are remaining swizzle-assign (`XcBcR3`), `invalid field accessor` and `mat2(vec4)` edge cases tracked for next slices.
+Previously: 89.2% naga → now 90.4% (+1.2). Parse is now 100% (152→157): fixed `vec3[]`/`float[]` unsized array declarations (`vec3[] cols = vec3[](...)`, `const float SEGMENTS[4] = float[](...)`, `segmentsNumVariants[]`), `type[]()` array-constructor `float[]()`/`vec3[]()` stripping, `const in` multi-qualifier params (`const in vec3 x` in `voronoi3d`), and `array.length()`/`length()` member-call handling. `Wct3DB`/`tXSXDw` now naga-valid; `tfcBWf`/`wcySDd`/`wXByDG` now parse/codegen (remaining `naga` fails 15 are `XcBcR3` swizzle-assign, `invalid field accessor`, `mat2(vec4)` and `.length()` placeholder cases tracked for next slices).
 
 The regression gate now covers 17 fixtures (`000`–`100` + `012`–`015`) at `100%` (`cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/test-shaders` → `17/17 100%`).
 

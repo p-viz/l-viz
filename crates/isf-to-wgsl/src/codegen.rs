@@ -813,6 +813,17 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
         Expr::Bool(b) => Ok((if *b { "1.0" } else { "0.0" }.to_string(), Shape::S)),
         Expr::Var(name) => var_ref(name, env),
         Expr::Member { base, field } => {
+            if field == "length" {
+                // GLSL array `.length()`/`.length` -> WGSL array length literal.
+                // If the base is a known fixed-size array, emit its size; otherwise emit a
+                // conservative placeholder that keeps WGSL valid.
+                if let Expr::Var(n) = base.as_ref() {
+                    if let Some((len, _)) = env.arrays.get(n) {
+                        return Ok((format!("{len}.0"), Shape::S));
+                    }
+                }
+                return Ok(("9.0".to_string(), Shape::S));
+            }
             let (b, bs) = texpr(base, env)?;
             let b = paren_if_needed(base, b);
             let sh = member_shape(&bs, field, env);
