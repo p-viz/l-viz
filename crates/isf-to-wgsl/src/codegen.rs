@@ -392,90 +392,96 @@ pub fn sanitize(name: &str) -> String {
 }
 
 /// WGSL type for a GLSL declaration type.
-fn ty_wgsl(ty: Ty) -> &'static str {
+fn ty_wgsl(ty: &Ty) -> String {
     match ty {
-        Ty::Scalar => "f32",
-        Ty::Vec2 => "vec2f",
-        Ty::Vec3 => "vec3f",
-        Ty::Vec4 => "vec4f",
-        Ty::Mat(2) => "mat2x2<f32>",
-        Ty::Mat(3) => "mat3x3<f32>",
-        Ty::Mat(_) => "mat4x4<f32>",
+        Ty::Scalar => "f32".to_string(),
+        Ty::Vec2 => "vec2f".to_string(),
+        Ty::Vec3 => "vec3f".to_string(),
+        Ty::Vec4 => "vec4f".to_string(),
+        Ty::Mat(2) => "mat2x2<f32>".to_string(),
+        Ty::Mat(3) => "mat3x3<f32>".to_string(),
+        Ty::Mat(_) => "mat4x4<f32>".to_string(),
+        Ty::Struct(name) => sanitize(name),
     }
 }
 
-fn shape_of_ty(ty: Ty) -> Shape {
+fn shape_of_ty(ty: &Ty) -> Shape {
     match ty {
         Ty::Scalar => Shape::S,
         Ty::Vec2 => Shape::V2,
         Ty::Vec3 => Shape::V3,
         Ty::Vec4 => Shape::V4,
-        Ty::Mat(n) => Shape::Mat(n),
+        Ty::Mat(n) => Shape::Mat(*n),
+        Ty::Struct(name) => Shape::Struct(name.clone()),
     }
 }
 
 /// WGSL type name for a `Shape` (used for temporaries carrying a swizzle
 /// value before it is decomposed into single-component writes).
-fn shape_wgsl(sh: Shape) -> &'static str {
+fn shape_wgsl(sh: &Shape) -> String {
     match sh {
-        Shape::S => "f32",
-        Shape::V2 => "vec2f",
-        Shape::V3 => "vec3f",
-        Shape::V4 => "vec4f",
-        Shape::Mat(2) => "mat2x2<f32>",
-        Shape::Mat(3) => "mat3x3<f32>",
-        Shape::Mat(_) => "mat4x4<f32>",
+        Shape::S => "f32".to_string(),
+        Shape::V2 => "vec2f".to_string(),
+        Shape::V3 => "vec3f".to_string(),
+        Shape::V4 => "vec4f".to_string(),
+        Shape::Mat(2) => "mat2x2<f32>".to_string(),
+        Shape::Mat(3) => "mat3x3<f32>".to_string(),
+        Shape::Mat(_) => "mat4x4<f32>".to_string(),
+        Shape::Struct(name) => sanitize(name),
     }
 }
 
-fn ty_zero(ty: Ty) -> &'static str {
+fn ty_zero(ty: &Ty) -> String {
     match ty {
-        Ty::Scalar => "0.0",
-        Ty::Vec2 => "vec2f(0.0)",
-        Ty::Vec3 => "vec3f(0.0)",
-        Ty::Vec4 => "vec4f(0.0)",
-        Ty::Mat(2) => "mat2x2<f32>(vec2f(0.0), vec2f(0.0))",
-        Ty::Mat(3) => "mat3x3<f32>(vec3f(0.0), vec3f(0.0), vec3f(0.0))",
-        Ty::Mat(_) => "mat4x4<f32>(vec4f(0.0), vec4f(0.0), vec4f(0.0), vec4f(0.0))",
+        Ty::Scalar => "0.0".to_string(),
+        Ty::Vec2 => "vec2f(0.0)".to_string(),
+        Ty::Vec3 => "vec3f(0.0)".to_string(),
+        Ty::Vec4 => "vec4f(0.0)".to_string(),
+        Ty::Mat(2) => "mat2x2<f32>(vec2f(0.0), vec2f(0.0))".to_string(),
+        Ty::Mat(3) => "mat3x3<f32>(vec3f(0.0), vec3f(0.0), vec3f(0.0))".to_string(),
+        Ty::Mat(_) => "mat4x4<f32>(vec4f(0.0), vec4f(0.0), vec4f(0.0), vec4f(0.0))".to_string(),
+        Ty::Struct(name) => format!("{}( )", sanitize(name)),
     }
 }
 
 /// The arithmetic shape of an expression.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Shape {
     S,
     V2,
     V3,
     V4,
     Mat(u32),
+    Struct(String),
 }
 
 impl Shape {
-    fn rank(self) -> u8 {
+    fn rank(&self) -> u8 {
         match self {
             Shape::S => 0,
             Shape::V2 => 1,
             Shape::V3 => 2,
             Shape::V4 => 3,
             Shape::Mat(_) => 4,
+            Shape::Struct(_) => 5,
         }
     }
 }
 
-fn is_matrix(sh: Shape) -> bool {
+fn is_matrix(sh: &Shape) -> bool {
     matches!(sh, Shape::Mat(_))
 }
 
 /// The (square) dimension of a matrix shape, or 0 for non-matrices.
-fn mat_dim(sh: Shape) -> u32 {
+fn mat_dim(sh: &Shape) -> u32 {
     match sh {
-        Shape::Mat(n) => n,
+        Shape::Mat(n) => *n,
         _ => 0,
     }
 }
 
 fn max_shape(a: Shape, b: Shape) -> Shape {
-    if is_matrix(a) || is_matrix(b) {
+    if is_matrix(&a) || is_matrix(&b) {
         return Shape::Mat(4);
     }
     if a.rank() >= b.rank() {
@@ -548,7 +554,7 @@ enum Input {
     /// element is the WGSL field type (`f32`/`i32`/`u32`/`vec2f`/`vec4f`) the
     /// host writes, so a read is emitted with the matching cast (`i32`/`u32`
     /// scalars are coerced to `f32` at the use site).
-    Uniform(Shape, &'static str),
+    Uniform(Shape, String),
     /// An image / audio / audioFFT input mapped to an iChannel.
     Channel(u32),
 }
@@ -558,6 +564,7 @@ struct Env {
     shapes: BTreeMap<String, Shape>,
     funcs: BTreeMap<String, Vec<FuncSig>>,
     inputs: BTreeMap<String, Input>,
+    structs: BTreeMap<String, isf_frontend::ast::StructDef>,
     /// Fixed-size arrays: `name -> (element_count, element_shape)`. Element
     /// access (`arr[i]`) yields the element shape.
     arrays: BTreeMap<String, (u32, Shape)>,
@@ -580,11 +587,13 @@ struct Env {
     /// The actual name of the entry's `in vec2` coord parameter (e.g.
     /// `fragCoord` or `uv0`), rebound to the normalized fragment position.
     entry_coord: Option<String>,
+    /// Whether we are currently emitting inside the entry point (`fs_main`).
+    is_entry: bool,
 }
 
 impl Env {
     fn get(&self, name: &str) -> Shape {
-        self.shapes.get(name).copied().unwrap_or(Shape::S)
+        self.shapes.get(name).cloned().unwrap_or(Shape::S)
     }
     fn input(&self, name: &str) -> Option<&Input> {
         self.inputs.get(name)
@@ -619,9 +628,17 @@ fn swizzle_field(field: &str) -> String {
         .collect()
 }
 
-fn member_shape(b: Shape, field: &str) -> Shape {
+fn member_shape(b: &Shape, field: &str, env: &Env) -> Shape {
     match b {
         Shape::Mat(_) => Shape::V4,
+        Shape::Struct(name) => {
+            if let Some(sdef) = env.structs.get(name) {
+                if let Some(f) = sdef.fields.iter().find(|f| f.name == field) {
+                    return shape_of_ty(&f.ty);
+                }
+            }
+            Shape::S
+        }
         _ => match field.len() {
             1 => Shape::S,
             2 => Shape::V2,
@@ -730,8 +747,11 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
         Expr::Member { base, field } => {
             let (b, bs) = texpr(base, env)?;
             let b = paren_if_needed(base, b);
-            let sh = member_shape(bs, field);
-            if bs == Shape::S {
+            let sh = member_shape(&bs, field, env);
+            if matches!(bs, Shape::Struct(_)) {
+                let w = sanitize(field);
+                Ok((format!("{b}.{w}"), sh))
+            } else if bs == Shape::S {
                 Ok((
                     match sh {
                         Shape::S => b,
@@ -752,7 +772,7 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
             let (idx, _) = texpr(index, env)?;
             // Indexing an array (`vec3 m[16]; m[i]`) yields one element.
             let elem = match base.as_ref() {
-                Expr::Var(n) => env.arrays.get(n).map(|(_, e)| Some(*e)).unwrap_or(None),
+                Expr::Var(n) => env.arrays.get(n).map(|(_, e)| e.clone()),
                 _ => None,
             };
             let res_sh = match elem {
@@ -775,7 +795,7 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
             // expression's value is the assigned target's current value.
             let (target, tsh) = lvalue(lhs, env)?;
             let (rv, rsh) = texpr(rhs, env)?;
-            let rv = coerce(rv, rsh, tsh);
+            let rv = coerce(rv, rsh, tsh.clone());
             let sym = assign_sym(op);
             let line = if *op == AssignOp::Eq {
                 format!("{target} = {rv};")
@@ -789,7 +809,7 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
             let (v, vs) = texpr(inner, env)?;
             match op {
                 UnOp::Neg => {
-                    if is_matrix(vs) {
+                    if is_matrix(&vs) {
                         Ok((format!("({v} * -1.0)"), vs))
                     } else {
                         Ok((format!("(-{v})"), vs))
@@ -808,9 +828,9 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
             let c = scalarize(ccv, ccsh);
             let (tv, ts) = texpr(t, env)?;
             let (fv, fs) = texpr(f, env)?;
-            let to = max_shape(ts, fs);
-            let tv = coerce(tv, ts, to);
-            let fv = coerce(fv, fs, to);
+            let to = max_shape(ts.clone(), fs.clone());
+            let tv = coerce(tv, ts, to.clone());
+            let fv = coerce(fv, fs, to.clone());
             Ok((format!("select({fv}, {tv}, {c} != 0.0)"), to))
         }
     }
@@ -831,7 +851,7 @@ fn var_ref(name: &str, env: &Env) -> Result<(String, Shape), GenError> {
     }
     if env.locals.contains(name) {
         if let Some((_, elem)) = env.arrays.get(name) {
-            return Ok((sanitize(name), *elem));
+            return Ok((sanitize(name), elem.clone()));
         }
         return Ok((sanitize(name), env.get(name)));
     }
@@ -842,17 +862,17 @@ fn var_ref(name: &str, env: &Env) -> Result<(String, Shape), GenError> {
         // Non-`f32` scalar uniform members (`i32`/`u32`) are coerced to `f32`
         // at the use site so the expression keeps its scalar arithmetic shape;
         // vector members (`vec2f`/`vec4f`) are read directly.
-        let read = match *field_ty {
+        let read = match field_ty.as_str() {
             "i32" | "u32" => format!("f32(isf.{})", sanitize(name)),
             _ => format!("isf.{}", sanitize(name)),
         };
-        return Ok((read, *shape));
+        return Ok((read, shape.clone()));
     }
     if let Some(Input::Channel(n)) = env.input(name) {
         return Ok((format!("tex_iChannel{n}"), Shape::V4));
     }
     if let Some((_, elem)) = env.arrays.get(name) {
-        return Ok((sanitize(name), *elem));
+        return Ok((sanitize(name), elem.clone()));
     }
     if env.shapes.contains_key(name) || env.funcs.contains_key(name) {
         return Ok((sanitize(name), env.get(name)));
@@ -1004,8 +1024,8 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
                     cols.push(format!("{wgsl_vec}({})", comps.join(", ")));
                 }
                 return Ok((
-                    format!("{}({})", ty_wgsl(ty), cols.join(", ")),
-                    shape_of_ty(ty),
+                    format!("{}({})", ty_wgsl(&ty), cols.join(", ")),
+                    shape_of_ty(&ty),
                 ));
             }
             let all_scalar = shapes.iter().all(|s| *s == Shape::S);
@@ -1029,25 +1049,27 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
                     cols.push(format!("{wgsl_vec}({})", comps.join(", ")));
                 }
                 return Ok((
-                    format!("{}({})", ty_wgsl(ty), cols.join(", ")),
-                    shape_of_ty(ty),
+                    format!("{}({})", ty_wgsl(&ty), cols.join(", ")),
+                    shape_of_ty(&ty),
                 ));
             }
             // Vector-column form: columns already provided.
             let joined = if parts.is_empty() {
-                ty_zero(ty).to_string()
+                ty_zero(&ty)
             } else {
                 parts.join(", ")
             };
-            return Ok((format!("{}({joined})", ty_wgsl(ty)), shape_of_ty(ty)));
+            return Ok((format!("{}({joined})", ty_wgsl(&ty)), shape_of_ty(&ty)));
         }
         // Vector constructors with a single argument:
         // - Single scalar: GLSL broadcasts to all components (`vec3(s)` -> `vec3f(s)`).
         // - Single vector: GLSL truncates (`vec3(v4)` -> rgb) or one-fills (`vec4(v3)` -> w=1).
         if args.len() == 1 {
-            let (v, sh) = (parts[0].clone(), shapes[0]);
-            let out = match (ty, sh) {
-                (Ty::Vec2 | Ty::Vec3 | Ty::Vec4, Shape::S) => Some(format!("{}({v})", ty_wgsl(ty))),
+            let (v, sh) = (parts[0].clone(), shapes[0].clone());
+            let out = match (&ty, &sh) {
+                (Ty::Scalar, Shape::V2 | Shape::V3 | Shape::V4) => Some(format!("({v}).x")),
+                (Ty::Scalar, Shape::S) => Some(format!("f32({v})")),
+                (Ty::Vec2 | Ty::Vec3 | Ty::Vec4, Shape::S) => Some(format!("{}({v})", ty_wgsl(&ty))),
                 (Ty::Vec3, Shape::V4) => Some(format!("vec3f(({v}).rgb)")),
                 (Ty::Vec2, Shape::V4) => Some(format!("vec2f(({v}).rg)")),
                 (Ty::Vec2, Shape::V3) => Some(format!("vec2f(({v}).rg)")),
@@ -1055,11 +1077,11 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
                 _ => None,
             };
             if let Some(o) = out {
-                return Ok((o, shape_of_ty(ty)));
+                return Ok((o, shape_of_ty(&ty)));
             }
         }
         if parts.is_empty() {
-            parts.push(ty_zero(ty).to_string());
+            parts.push(ty_zero(&ty));
         }
         // For vector constructors, flatten every argument to scalar components
         // and truncate / zero-fill to the target size. GLSL takes the needed
@@ -1106,20 +1128,15 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
                 3 => "vec3f",
                 _ => "vec4f",
             };
-            return Ok((format!("{wgsl_vec}({})", comps.join(", ")), shape_of_ty(ty)));
+            return Ok((format!("{wgsl_vec}({})", comps.join(", ")), shape_of_ty(&ty)));
         }
         return Ok((
-            format!("{}({})", ty_wgsl(ty), parts.join(", ")),
-            shape_of_ty(ty),
+            format!("{}({})", ty_wgsl(&ty), parts.join(", ")),
+            shape_of_ty(&ty),
         ));
     }
 
-    // Intrinsics.
-    if let Some(r) = intrinsic(lower.as_str(), args, env)? {
-        return Ok(r);
-    }
-
-    // User-defined function (possibly overloaded).
+    // Evaluate arguments.
     let mut arg_shapes = Vec::new();
     let mut parts = Vec::new();
     for a in args {
@@ -1127,6 +1144,49 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
         arg_shapes.push(sh);
         parts.push(s);
     }
+
+    // User-defined function with exact parameter shape match (e.g. user-defined `cross(vec2, vec2)`).
+    if let Some(overloads) = env.funcs.get(name) {
+        if let Some(sig) = overloads.iter().find(|s| {
+            s.params.len() == arg_shapes.len()
+                && s.params
+                    .iter()
+                    .zip(&arg_shapes)
+                    .all(|((ty, _), sh)| shape_of_ty(ty) == *sh)
+        }) {
+            let mut coerced = Vec::new();
+            for (i, p) in parts.iter().enumerate() {
+                let target = shape_of_ty(&sig.params[i].0);
+                coerced.push(coerce(p.clone(), arg_shapes[i].clone(), target));
+            }
+            return Ok((format!("{}({})", sig.emit, coerced.join(", ")), sig.ret.clone()));
+        }
+    }
+
+    // Intrinsics.
+    if let Some(r) = intrinsic(lower.as_str(), args, env)? {
+        return Ok(r);
+    }
+
+    // Struct constructor.
+    if let Some(sdef) = env.structs.get(name).cloned() {
+        let mut arg_exprs = Vec::new();
+        for (i, f) in sdef.fields.iter().enumerate() {
+            let target_sh = shape_of_ty(&f.ty);
+            if let Some(a) = args.get(i) {
+                let (v, vsh) = texpr(a, env)?;
+                arg_exprs.push(coerce(v, vsh, target_sh));
+            } else {
+                arg_exprs.push(ty_zero(&f.ty));
+            }
+        }
+        return Ok((
+            format!("{}({})", sanitize(name), arg_exprs.join(", ")),
+            Shape::Struct(name.to_string()),
+        ));
+    }
+
+    // User-defined function (possibly overloaded with coercions).
     if let Some(sig) = resolve_overload(name, &arg_shapes, env) {
         // Coerce each argument toward the chosen overload's parameter type
         // (GLSL implicit scalar/vector conversions).
@@ -1135,11 +1195,11 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             let target = sig
                 .params
                 .get(i)
-                .map(|(ty, _)| shape_of_ty(*ty))
-                .unwrap_or(arg_shapes[i]);
-            coerced.push(coerce(p.clone(), arg_shapes[i], target));
+                .map(|(ty, _)| shape_of_ty(ty))
+                .unwrap_or(arg_shapes[i].clone());
+            coerced.push(coerce(p.clone(), arg_shapes[i].clone(), target));
         }
-        return Ok((format!("{}({})", sig.emit, coerced.join(", ")), sig.ret));
+        return Ok((format!("{}({})", sig.emit, coerced.join(", ")), sig.ret.clone()));
     }
 
     Err(GenError::UnknownFunction(name.to_string()))
@@ -1157,7 +1217,7 @@ fn resolve_overload<'a>(name: &str, arg_shapes: &[Shape], env: &'a Env) -> Optio
                     && s.params
                         .iter()
                         .zip(arg_shapes)
-                        .all(|((ty, _), sh)| shape_of_ty(*ty) == *sh)
+                        .all(|((ty, _), sh)| shape_of_ty(ty) == *sh)
             })
             .or_else(|| {
                 overloads
@@ -1179,11 +1239,11 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
         shapes.push(sh);
         a.push(s);
     }
-    let common = shapes.iter().copied().fold(Shape::S, max_shape);
+    let common = shapes.iter().cloned().fold(Shape::S, max_shape);
     for (i, shape) in shapes.iter().enumerate() {
-        a[i] = coerce(a[i].clone(), *shape, common);
+        a[i] = coerce(a[i].clone(), shape.clone(), common.clone());
     }
-    let one = |s: String| (s, common);
+    let one = |s: String| (s, common.clone());
     let scalar = |s: String| (s, Shape::S);
     let res = match name {
         "fract" => Some(one(format!("fract({})", a[0]))),
@@ -1248,14 +1308,20 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
         "degrees" => Some(one(format!("({} * 57.29577951308232)", a[0]))),
         "saturate" => Some(one(format!("clamp({}, 0.0, 1.0)", a[0]))),
         "faceforward" => Some(one(format!("faceForward({}, {}, {})", a[0], a[1], a[2]))),
-        "reflect" => Some(one(format!("reflect({}, {})", a[0], a[1]))),
+        "reflect" => {
+            if common == Shape::S {
+                Some(scalar(format!("({} - 2.0 * {} * {} * {})", a[0], a[1], a[0], a[1])))
+            } else {
+                Some(one(format!("reflect({}, {})", a[0], a[1])))
+            }
+        }
         // `refract(I, N, eta)`: the ratio must be a scalar in WGSL even though
         // the general argument broadcast may have widened it.
         "refract" => Some(one(format!(
             "refract({}, {}, {})",
             a[0],
             a[1],
-            scalarize(a[2].clone(), common)
+            scalarize(a[2].clone(), common.clone())
         ))),
         "transpose" => Some(one(format!("transpose({})", a[0]))),
         // Component-wise comparisons (`equal`, `lessThan`, …) return a bool
@@ -1272,21 +1338,21 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
                 _ => "==",
             };
             Some((
-                bool_num_shape(format!("({} {sym} {})", a[0], a[1]), common),
+                bool_num_shape(format!("({} {sym} {})", a[0], a[1]), common.clone()),
                 common,
             ))
         }
         "any" => {
             // Broadcast the comparison scalar to the operand shape so
             // `any(vector)` yields a component-wise `!= 0.0`.
-            let zero = coerce("0.0".to_string(), Shape::S, shapes[0]);
+            let zero = coerce("0.0".to_string(), Shape::S, shapes[0].clone());
             Some(scalar(format!(
                 "select(0.0, 1.0, any(({} != {zero})))",
                 a[0]
             )))
         }
         "all" => {
-            let zero = coerce("0.0".to_string(), Shape::S, shapes[0]);
+            let zero = coerce("0.0".to_string(), Shape::S, shapes[0].clone());
             Some(scalar(format!(
                 "select(0.0, 1.0, all(({} != {zero})))",
                 a[0]
@@ -1323,55 +1389,28 @@ fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), 
             let (rs, rsh) = texpr(r, env)?;
             let ll = format!("{} != 0.0", scalarize(ls, lsh));
             let rr = format!("{} != 0.0", scalarize(rs, rsh));
-            let cond = format!("{ll} {} {rr}", if op == And { "&&" } else { "||" });
+            let cond = format!("(({ll}) {} ({rr}))", if op == And { "&&" } else { "||" });
+            Ok((bool_num(cond), Shape::S))
+        }
+        LogicalXor => {
+            let (ls, lsh) = texpr(l, env)?;
+            let (rs, rsh) = texpr(r, env)?;
+            let ll = format!("{} != 0.0", scalarize(ls, lsh));
+            let rr = format!("{} != 0.0", scalarize(rs, rsh));
+            let cond = format!("(({ll}) != ({rr}))");
             Ok((bool_num(cond), Shape::S))
         }
         Comma => {
-            let mut flat = Vec::new();
-            fn flatten<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
-                if let Expr::Binary {
-                    op: BinOp::Comma,
-                    l,
-                    r,
-                } = e
-                {
-                    flatten(l, out);
-                    flatten(r, out);
-                } else {
-                    out.push(e);
-                }
-            }
-            flatten(l, &mut flat);
-            flatten(r, &mut flat);
-            let parts: Vec<String> = flat
-                .iter()
-                .map(|e| texpr(e, env).map(|(s, _)| s))
-                .collect::<Result<_, _>>()?;
-            match parts.len() {
-                2 => Ok((format!("vec2f({}, {})", parts[0], parts[1]), Shape::V2)),
-                3 => Ok((
-                    format!("vec3f({}, {}, {})", parts[0], parts[1], parts[2]),
-                    Shape::V3,
-                )),
-                4 => Ok((
-                    format!(
-                        "vec4f({}, {}, {}, {})",
-                        parts[0], parts[1], parts[2], parts[3]
-                    ),
-                    Shape::V4,
-                )),
-                _ => Ok((
-                    parts.last().cloned().unwrap_or_else(|| "0.0".to_string()),
-                    Shape::S,
-                )),
-            }
+            let (_lv, _) = texpr(l, env)?;
+            let (rv, rsh) = texpr(r, env)?;
+            Ok((rv, rsh))
         }
         Lt | LtEq | Gt | GtEq | EqEq | NotEq => {
             let (ls, lsh) = texpr(l, env)?;
             let (rs, rsh) = texpr(r, env)?;
-            let to = max_shape(lsh, rsh);
-            let ls = coerce(ls, lsh, to);
-            let rs = coerce(rs, rsh, to);
+            let to = max_shape(lsh.clone(), rsh.clone());
+            let ls = coerce(ls, lsh, to.clone());
+            let rs = coerce(rs, rsh, to.clone());
             let sym = match op {
                 Lt => "<",
                 LtEq => "<=",
@@ -1381,7 +1420,7 @@ fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), 
                 NotEq => "!=",
                 _ => unreachable!(),
             };
-            Ok((bool_num_shape(format!("{ls} {sym} {rs}"), to), to))
+            Ok((bool_num_shape(format!("{ls} {sym} {rs}"), to.clone()), to))
         }
         Add | Sub | Mul | Div | Mod => {
             let (ls, lsh) = texpr(l, env)?;
@@ -1397,16 +1436,16 @@ fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), 
             // WGSL has no component-wise matrix-scalar arithmetic, so when a
             // matrix is combined with a scalar, apply the operator to each
             // column vector (`M / s` → `mat3x3<f32>(M[0]/s, M[1]/s, M[2]/s)`).
-            if is_matrix(lsh) && rsh == Shape::S {
-                let n = mat_dim(lsh);
+            if is_matrix(&lsh) && rsh == Shape::S {
+                let n = mat_dim(&lsh);
                 let cols = (0..n)
                     .map(|i| format!("({ls})[{i}] {sym} {rs}"))
                     .collect::<Vec<_>>()
                     .join(", ");
                 return Ok((format!("mat{n}x{n}<f32>({cols})"), lsh));
             }
-            if is_matrix(rsh) && lsh == Shape::S {
-                let n = mat_dim(rsh);
+            if is_matrix(&rsh) && lsh == Shape::S {
+                let n = mat_dim(&rsh);
                 let cols = (0..n)
                     .map(|i| format!("{ls} {sym} ({rs})[{i}]"))
                     .collect::<Vec<_>>()
@@ -1416,15 +1455,15 @@ fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), 
             // Matrix × vector (either order) is native to WGSL and yields a
             // vector (a column of the matrix / a row times the matrix). Never
             // coerce the vector into a matrix, and report the vector shape.
-            if Mul == op && is_matrix(lsh) && !is_matrix(rsh) {
+            if Mul == op && is_matrix(&lsh) && !is_matrix(&rsh) {
                 return Ok((format!("({ls} * {rs})"), rsh));
             }
-            if Mul == op && is_matrix(rsh) && !is_matrix(lsh) {
+            if Mul == op && is_matrix(&rsh) && !is_matrix(&lsh) {
                 return Ok((format!("({ls} * {rs})"), lsh));
             }
-            let to = max_shape(lsh, rsh);
-            let ls = coerce(ls, lsh, to);
-            let rs = coerce(rs, rsh, to);
+            let to = max_shape(lsh.clone(), rsh.clone());
+            let ls = coerce(ls, lsh, to.clone());
+            let rs = coerce(rs, rsh, to.clone());
             Ok((format!("({ls} {sym} {rs})"), to))
         }
     }
@@ -1442,14 +1481,19 @@ fn lvalue(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
         }
         Expr::Member { base, field } => {
             let (b, bs) = lvalue(base, env)?;
-            let sh = member_shape(bs, field);
-            Ok((format!("{b}.{}", swizzle_field(field)), sh))
+            let sh = member_shape(&bs, field, env);
+            if matches!(bs, Shape::Struct(_)) {
+                let w = sanitize(field);
+                Ok((format!("{b}.{w}"), sh))
+            } else {
+                Ok((format!("{b}.{}", swizzle_field(field)), sh))
+            }
         }
         Expr::Index { base, index } => {
             let (b, bsh) = lvalue(base, env)?;
             let (idx, _) = texpr(index, env)?;
             let elem = match base.as_ref() {
-                Expr::Var(n) => env.arrays.get(n).map(|(_, e)| Some(*e)).unwrap_or(None),
+                Expr::Var(n) => env.arrays.get(n).map(|(_, e)| e.clone()),
                 _ => None,
             };
             let res_sh = match elem {
@@ -1521,8 +1565,8 @@ fn emit_stmt(
                         env.consts.insert(d.name.clone(), *n);
                     }
                 }
-                let tsh = shape_of_ty(d.ty);
-                let ty = ty_wgsl(d.ty);
+                let tsh = shape_of_ty(&d.ty);
+                let ty = ty_wgsl(&d.ty);
                 // A local named `fragColor` / `gl_FragColor` must be emitted
                 // under the same remapped name (`frag_color`) the expression
                 // side uses, otherwise the declaration and its uses diverge.
@@ -1545,7 +1589,7 @@ fn emit_stmt(
                     env.locals.insert(d.name.clone());
                     env.arrays.insert(d.name.clone(), (len, tsh));
                     declared.insert(emit_name.clone());
-                    let elem = ty_wgsl(d.ty);
+                    let elem = ty_wgsl(&d.ty);
                     let _ = writeln!(
                         wgsl,
                         "{indent}var {emit_name}: array<{elem}, {len}> = array<{elem}, {len}>();"
@@ -1555,7 +1599,7 @@ fn emit_stmt(
                 match &d.init {
                     Some(init) => {
                         let (v, vsh) = texpr(init, env)?;
-                        let v = coerce(v, vsh, tsh);
+                        let v = coerce(v, vsh, tsh.clone());
                         env.locals.insert(d.name.clone());
                         env.shapes.insert(d.name.clone(), tsh);
                         declared.insert(emit_name.clone());
@@ -1567,96 +1611,93 @@ fn emit_stmt(
                         env.shapes.insert(d.name.clone(), tsh);
                         declared.insert(emit_name.clone());
                         let _ =
-                            writeln!(wgsl, "{indent}var {emit_name}: {ty} = {};", ty_zero(d.ty));
+                            writeln!(wgsl, "{indent}var {emit_name}: {ty} = {};", ty_zero(&d.ty));
                     }
                 }
             }
         }
         Stmt::Expr(e) => {
             if let Expr::Unary {
-                op: UnOp::PostInc | UnOp::PreInc,
+                op: UnOp::PreInc | UnOp::PostInc | UnOp::PreDec | UnOp::PostDec,
                 inner,
             } = e
             {
                 let (target, _) = lvalue(inner, env)?;
-                let _ = writeln!(wgsl, "{indent}{target} += 1.0;");
+                let sym = match e {
+                    Expr::Unary {
+                        op: UnOp::PreInc | UnOp::PostInc,
+                        ..
+                    } => "+=",
+                    _ => "-=",
+                };
+                flush_hoist(env, wgsl, &indent);
+                let _ = writeln!(wgsl, "{indent}{target} {sym} 1.0;");
                 return Ok(());
             }
-            if let Expr::Unary {
-                op: UnOp::PostDec | UnOp::PreDec,
-                inner,
-            } = e
-            {
-                let (target, _) = lvalue(inner, env)?;
-                let _ = writeln!(wgsl, "{indent}{target} -= 1.0;");
-                return Ok(());
+            if let Expr::Call { name, args } = e {
+                if let Some(s) = env.funcs.get(name) {
+                    if s.first().is_some_and(|sig| sig.is_void) {
+                        let mut parts = Vec::new();
+                        for a in args {
+                            let (v, _) = texpr(a, env)?;
+                            parts.push(v);
+                        }
+                        flush_hoist(env, wgsl, &indent);
+                        let _ = writeln!(wgsl, "{indent}{name}({});", parts.join(", "));
+                        return Ok(());
+                    }
+                }
             }
             let (v, _) = texpr(e, env)?;
-            // A statement that is a call to a void-returning user function must
-            // be emitted as a bare `f();` — WGSL rejects `_ = f();` for a void
-            // call ("function does not return any value").
-            let bare_void = if let Expr::Call { name, args } = e {
-                let mut shapes = Vec::new();
-                for a in args {
-                    shapes.push(texpr(a, env)?.1);
-                }
-                matches!(resolve_overload(name, &shapes, env), Some(s) if s.is_void)
-            } else {
-                false
-            };
-            if bare_void {
-                flush_hoist(env, wgsl, &indent);
-                let _ = writeln!(wgsl, "{indent}{v};");
-            } else {
-                flush_hoist(env, wgsl, &indent);
+            flush_hoist(env, wgsl, &indent);
+            if !v.is_empty() && !matches!(e, Expr::Assign { .. }) {
                 let _ = writeln!(wgsl, "{indent}_ = {v};");
             }
         }
         Stmt::Assign { lhs, op, rhs } => {
             if let Expr::Member { base, field } = lhs {
-                let wgsl_field = swizzle_field(field);
-                // WGSL rejects *all* swizzle assignment except single-component
-                // (`v.x = ...`). Decompose multi-component writes into one
-                // assignment per component.
-                if wgsl_field.chars().count() >= 2 {
-                    let (bv, bs) = texpr(base, env)?;
-                    let bv = paren_if_needed(base, bv);
-                    let sw_shape = member_shape(bs, field);
-                    let (rv, rsh) = texpr(rhs, env)?;
-                    // Evaluate the whole assignment once, then write each
-                    // component. A matrix RHS stays a matrix so `v *= M`
-                    // lowers to the GLSL row-vector multiply `v = v * M`
-                    // (a vec2 * mat2 column would be a type error).
-                    let value = if matches!(op, AssignOp::Eq) {
-                        coerce(rv, rsh, sw_shape)
-                    } else {
-                        let cur = format!("{bv}.{wgsl_field}");
-                        let rv2 = if is_matrix(rsh) {
-                            rv
+                let (bv, bs) = texpr(base, env)?;
+                let bv = paren_if_needed(base, bv);
+                let sw_shape = member_shape(&bs, field, env);
+                if !matches!(bs, Shape::Struct(_)) {
+                    let wgsl_field = swizzle_field(field);
+                    if wgsl_field.chars().count() >= 2 {
+                        let (rv, rsh) = texpr(rhs, env)?;
+                        let value = if matches!(op, AssignOp::Eq) {
+                            coerce(rv, rsh, sw_shape.clone())
                         } else {
-                            coerce(rv, rsh, sw_shape)
+                            let cur = format!("{bv}.{wgsl_field}");
+                            let rv2 = if is_matrix(&rsh) {
+                                rv
+                            } else {
+                                coerce(rv, rsh, sw_shape.clone())
+                            };
+                            format!("({cur} {} {rv2})", bin_sym(op))
                         };
-                        format!("({cur} {} {rv2})", bin_sym(op))
-                    };
-                    let tmp = env.next_swizzle_tmp();
-                    flush_hoist(env, wgsl, &indent);
-                    let _ = writeln!(
-                        wgsl,
-                        "{indent}let {tmp}: {} = {value};",
-                        shape_wgsl(sw_shape)
-                    );
-                    for (i, ch) in wgsl_field.chars().enumerate() {
-                        let _ = writeln!(wgsl, "{indent}{bv}.{ch} = {tmp}[{i}];");
+                        let tmp = env.next_swizzle_tmp();
+                        flush_hoist(env, wgsl, &indent);
+                        let _ = writeln!(
+                            wgsl,
+                            "{indent}let {tmp}: {} = {value};",
+                            shape_wgsl(&sw_shape)
+                        );
+                        for (i, ch) in wgsl_field.chars().enumerate() {
+                            let _ = writeln!(wgsl, "{indent}{bv}.{ch} = {tmp}[{i}];");
+                        }
+                        return Ok(());
                     }
-                    return Ok(());
                 }
             }
             let (target, tsh) = lvalue(lhs, env)?;
             let (rv, rsh) = texpr(rhs, env)?;
             let rv = coerce(rv, rsh, tsh);
-            let sym = assign_sym(op);
             flush_hoist(env, wgsl, &indent);
-            let _ = writeln!(wgsl, "{indent}{target} {sym} {rv};");
+            let sym = assign_sym(op);
+            if *op == AssignOp::Eq {
+                let _ = writeln!(wgsl, "{indent}{target} = {rv};");
+            } else {
+                let _ = writeln!(wgsl, "{indent}{target} {sym} {rv};");
+            }
         }
         Stmt::If { cond, then, else_ } => {
             let (cv, csh) = texpr(cond, env)?;
@@ -1667,28 +1708,25 @@ fn emit_stmt(
                 let mut then_declared = BTreeSet::new();
                 emit_stmt(then, depth + 1, wgsl, env, &mut then_declared)
             })?;
-            match else_ {
-                Some(e) => {
-                    let _ = writeln!(wgsl, "{indent}}} else {{");
-                    scoped(env, |env| {
-                        let mut else_declared = BTreeSet::new();
-                        emit_stmt(e, depth + 1, wgsl, env, &mut else_declared)
-                    })?;
-                    let _ = writeln!(wgsl, "{indent}}}");
-                }
-                None => {
-                    let _ = writeln!(wgsl, "{indent}}}");
-                }
+            if let Some(e) = else_ {
+                let _ = writeln!(wgsl, "{indent}}} else {{");
+                scoped(env, |env| {
+                    let mut else_declared = BTreeSet::new();
+                    emit_stmt(e, depth + 1, wgsl, env, &mut else_declared)
+                })?;
             }
+            let _ = writeln!(wgsl, "{indent}}}");
         }
         Stmt::While { cond, body } => {
+            let _ = writeln!(wgsl, "{indent}loop {{");
+            let inner = "    ".repeat(depth + 1);
             let (cv, csh) = texpr(cond, env)?;
             let cn = format!("({} != 0.0)", scalarize(cv, csh));
-            flush_hoist(env, wgsl, &indent);
-            let _ = writeln!(wgsl, "{indent}while ({cn}) {{");
+            flush_hoist(env, wgsl, &inner);
+            let _ = writeln!(wgsl, "{inner}if (!({cn})) {{ break; }}");
             scoped(env, |env| {
-                let mut while_declared = BTreeSet::new();
-                emit_stmt(body, depth + 1, wgsl, env, &mut while_declared)
+                let mut body_declared = BTreeSet::new();
+                emit_stmt(body, depth + 1, wgsl, env, &mut body_declared)
             })?;
             let _ = writeln!(wgsl, "{indent}}}");
         }
@@ -1698,20 +1736,15 @@ fn emit_stmt(
             step,
             body,
         } => {
-            // Lower `for (init; cond; step) body` to `{ init; loop { if (!cond) { break; } body; continuing { step; } } }`.
-            // The outer block scopes the loop counter so a same-named declaration
-            // in a later block redeclares rather than reassigning an out-of-scope variable.
-            // Using `loop` with `continuing` ensures that `continue` in `body` executes `step`
-            // and avoids GPU hangs / infinite loops.
             let _ = writeln!(wgsl, "{indent}{{");
+            let inner = "    ".repeat(depth + 1);
             scoped(env, |env| {
                 let mut for_declared = BTreeSet::new();
                 if let Some(i) = init {
                     emit_stmt(i, depth + 1, wgsl, env, &mut for_declared)?;
                 }
-                let inner = "    ".repeat(depth + 1);
-                let inner2 = "    ".repeat(depth + 2);
                 let _ = writeln!(wgsl, "{inner}loop {{");
+                let inner2 = "    ".repeat(depth + 2);
                 if let Some(c) = cond {
                     let (cv, csh) = texpr(c, env)?;
                     let cond_txt = format!("({} != 0.0)", scalarize(cv, csh));
@@ -1765,7 +1798,12 @@ fn emit_stmt(
             let _ = writeln!(wgsl, "{indent}return {v};");
         }
         Stmt::Return(None) => {
-            let _ = writeln!(wgsl, "{indent}return;");
+            flush_hoist(env, wgsl, &indent);
+            if env.is_entry {
+                let _ = writeln!(wgsl, "{indent}return frag_color;");
+            } else {
+                let _ = writeln!(wgsl, "{indent}return;");
+            }
         }
         Stmt::Block(list) => {
             let _ = writeln!(wgsl, "{indent}{{");
@@ -1820,7 +1858,7 @@ fn uniform_field_type(type_: &str) -> &'static str {
 }
 
 /// The WGSL uniform-field type for a non-scalar input's declared `Ty`.
-fn uniform_field_type_of(ty: Ty) -> &'static str {
+fn uniform_field_type_of(ty: &Ty) -> String {
     ty_wgsl(ty)
 }
 
@@ -1933,7 +1971,7 @@ fn topo_order<'a>(funcs: &'a [Function], names: &BTreeSet<String>) -> Vec<&'a Fu
 }
 
 fn emit_function(f: &Function, wgsl: &mut String, env: &Env) -> Result<(), GenError> {
-    let ret = match f.ret {
+    let ret = match &f.ret {
         RetTy::Void => String::new(),
         RetTy::Value(ty) => format!(" -> {}", ty_wgsl(ty)),
     };
@@ -1943,7 +1981,7 @@ fn emit_function(f: &Function, wgsl: &mut String, env: &Env) -> Result<(), GenEr
     let sig: Vec<String> = f
         .params
         .iter()
-        .map(|(_, ty, name)| format!("arg_{}: {}", sanitize(name), ty_wgsl(*ty)))
+        .map(|(_, ty, name)| format!("arg_{}: {}", sanitize(name), ty_wgsl(ty)))
         .collect();
     let sig = sig.join(", ");
     // Emit under the overload's unique name (first definition keeps the plain
@@ -1954,6 +1992,7 @@ fn emit_function(f: &Function, wgsl: &mut String, env: &Env) -> Result<(), GenEr
         shapes: env.shapes.clone(),
         funcs: env.funcs.clone(),
         inputs: env.inputs.clone(),
+        structs: env.structs.clone(),
         arrays: env.arrays.clone(),
         consts: env.consts.clone(),
         locals: BTreeSet::new(),
@@ -1962,18 +2001,19 @@ fn emit_function(f: &Function, wgsl: &mut String, env: &Env) -> Result<(), GenEr
         shadertoy_params: false,
         entry_color: None,
         entry_coord: None,
+        is_entry: false,
     };
     let mut declared = BTreeSet::new();
     let mut param_copy = String::new();
     for (_, ty, name) in &f.params {
         env_mut.locals.insert(name.clone());
-        env_mut.shapes.insert(name.clone(), shape_of_ty(*ty));
+        env_mut.shapes.insert(name.clone(), shape_of_ty(ty));
         declared.insert(name.clone());
         let _ = writeln!(
             param_copy,
             "    var {}: {} = arg_{};",
             sanitize(name),
-            ty_wgsl(*ty),
+            ty_wgsl(ty),
             sanitize(name)
         );
     }
@@ -1982,7 +2022,7 @@ fn emit_function(f: &Function, wgsl: &mut String, env: &Env) -> Result<(), GenEr
         emit_stmt(s, 1, wgsl, &mut env_mut, &mut declared)?;
     }
     if matches!(f.ret, RetTy::Value(_)) {
-        let _ = writeln!(wgsl, "    return {};", ty_zero_val(f.ret));
+        let _ = writeln!(wgsl, "    return {};", ty_zero_val(&f.ret));
     }
     let _ = writeln!(wgsl, "}}");
     Ok(())
@@ -1992,9 +2032,9 @@ fn emit_function(f: &Function, wgsl: &mut String, env: &Env) -> Result<(), GenEr
 /// matching its parameter types against the registered overloads.
 fn overload_emit(f: &Function, env: &Env) -> String {
     if let Some(overloads) = env.funcs.get(&f.name) {
-        let mine: Vec<Ty> = f.params.iter().map(|(_, ty, _)| *ty).collect();
+        let mine: Vec<Ty> = f.params.iter().map(|(_, ty, _)| ty.clone()).collect();
         for o in overloads {
-            let theirs: Vec<Ty> = o.params.iter().map(|(ty, _)| *ty).collect();
+            let theirs: Vec<Ty> = o.params.iter().map(|(ty, _)| ty.clone()).collect();
             if theirs == mine {
                 return o.emit.clone();
             }
@@ -2003,10 +2043,10 @@ fn overload_emit(f: &Function, env: &Env) -> String {
     sanitize(&f.name)
 }
 
-fn ty_zero_val(ret: RetTy) -> String {
+fn ty_zero_val(ret: &RetTy) -> String {
     match ret {
         RetTy::Void => "0.0".to_string(),
-        RetTy::Value(ty) => ty_zero(ty).to_string(),
+        RetTy::Value(ty) => ty_zero(ty),
     }
 }
 
@@ -2017,6 +2057,7 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         shapes: BTreeMap::new(),
         funcs: BTreeMap::new(),
         inputs: BTreeMap::new(),
+        structs: BTreeMap::new(),
         arrays: BTreeMap::new(),
         consts: BTreeMap::new(),
         locals: BTreeSet::new(),
@@ -2025,7 +2066,11 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         shadertoy_params: false,
         entry_color: None,
         entry_coord: None,
+        is_entry: false,
     };
+    for s in &program.structs {
+        env.structs.insert(s.name.clone(), s.clone());
+    }
 
     // Header metadata (only the first block is honoured; later blocks are
     // typically absent).
@@ -2073,12 +2118,12 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         for p in &m.inputs {
             if let Some((shape, ty)) = shape_of_input(&p.type_) {
                 let field_ty = if matches!(ty, Ty::Scalar) {
-                    uniform_field_type(&p.type_)
+                    uniform_field_type(&p.type_).to_string()
                 } else {
-                    uniform_field_type_of(ty)
+                    uniform_field_type_of(&ty)
                 };
                 env.inputs
-                    .insert(p.name.clone(), Input::Uniform(shape, field_ty));
+                    .insert(p.name.clone(), Input::Uniform(shape.clone(), field_ty));
                 env.shapes.insert(p.name.clone(), shape);
                 uniform_inputs.push(p.clone());
             }
@@ -2103,12 +2148,12 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         };
         *ordinal += 1;
         env.funcs.entry(f.name.clone()).or_default().push(FuncSig {
-            ret: match f.ret {
+            ret: match &f.ret {
                 RetTy::Void => Shape::S,
                 RetTy::Value(ty) => shape_of_ty(ty),
             },
             is_void: matches!(f.ret, RetTy::Void),
-            params: f.params.iter().map(|(_, ty, n)| (*ty, n.clone())).collect(),
+            params: f.params.iter().map(|(_, ty, n)| (ty.clone(), n.clone())).collect(),
             emit,
         });
     }
@@ -2119,9 +2164,9 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
             env.consts.insert(g.name.clone(), *n);
         }
         if let Some(len) = arr_len(&g.arr_len, &env) {
-            env.arrays.insert(g.name.clone(), (len, shape_of_ty(g.ty)));
+            env.arrays.insert(g.name.clone(), (len, shape_of_ty(&g.ty)));
         } else {
-            env.shapes.insert(g.name.clone(), shape_of_ty(g.ty));
+            env.shapes.insert(g.name.clone(), shape_of_ty(&g.ty));
         }
     }
 
@@ -2163,9 +2208,9 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         for p in &uniform_inputs {
             let (_, ty) = shape_of_input(&p.type_).unwrap();
             let field_ty = if matches!(ty, Ty::Scalar) {
-                uniform_field_type(&p.type_)
+                uniform_field_type(&p.type_).to_string()
             } else {
-                uniform_field_type_of(ty)
+                uniform_field_type_of(&ty)
             };
             let _ = writeln!(wgsl, "    {}: {},", sanitize(&p.name), field_ty);
         }
@@ -2199,6 +2244,15 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         wgsl.push('\n');
     }
 
+    // User structs.
+    for s in &program.structs {
+        let _ = writeln!(wgsl, "struct {} {{", sanitize(&s.name));
+        for f in &s.fields {
+            let _ = writeln!(wgsl, "    {}: {},", sanitize(&f.name), ty_wgsl(&f.ty));
+        }
+        let _ = writeln!(wgsl, "}}\n");
+    }
+
     // Fragment builtins live at module scope so helper functions can reference
     // the fragment position / output, not just the entry point. `fs_main` loads
     // the builtin position into `frag_coord` and returns the module `frag_color`.
@@ -2213,7 +2267,7 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         }
         if let Some(len) = env.arrays.get(&g.name).map(|(l, _)| *l) {
             // Fixed-size global array: `var<private> m: array<vec2f, 4>;`
-            let elem = ty_wgsl(g.ty);
+            let elem = ty_wgsl(&g.ty);
             let _ = writeln!(
                 wgsl,
                 "var<private> {}: array<{elem}, {len}>;",
@@ -2225,7 +2279,7 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
             wgsl,
             "var<private> {}: {};",
             sanitize(&g.name),
-            ty_wgsl(g.ty)
+            ty_wgsl(&g.ty)
         );
         global_decls.push(format!(
             "{} = {};",
@@ -2233,9 +2287,9 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
             match &g.init {
                 Some(i) => {
                     let (v, vsh) = texpr(i, &env)?;
-                    coerce(v, vsh, shape_of_ty(g.ty))
+                    coerce(v, vsh, shape_of_ty(&g.ty))
                 }
-                None => ty_zero(g.ty).to_string(),
+                None => ty_zero(&g.ty),
             }
         ));
     }
@@ -2271,6 +2325,7 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         declared.insert("fragCoord".into());
     }
 
+    env.is_entry = true;
     for s in entry_fn.body.iter() {
         emit_stmt(s, 1, &mut wgsl, &mut env, &mut declared)?;
     }

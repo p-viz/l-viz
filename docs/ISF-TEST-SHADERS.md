@@ -44,6 +44,9 @@ cargo run -p l-viz-cli -- isf-report /path/to/full-corpus --json report.json
 | `022-multideclarator-globals.fs` | Multiple declarators per global line (`float gain, offset;`, `mat2 rot;`, `vec3 base, tint;`) | `WGSL emit + naga PASS` |
 | `023-overloaded-functions.fs` | GLSL function overloading (`mod196`/`noise` in float/vec2/vec3/vec4) resolved by argument shape, emitted under unique names | `WGSL emit + naga PASS` |
 | `024-function-prototypes.fs` | Top-level function prototypes (forward declarations) `float f(float);` + duplicate decls, definitions later | `WGSL emit + naga PASS` |
+| `025-user-structs.fs` | User-defined struct definitions (`struct Ray { vec3 o; vec3 d; };`), constructors, nested structs, field access, helper return | `WGSL emit + naga PASS` |
+| `026-adjacent-unary-minus.fs` | Whitespace-separated subtraction followed by unary negation (`- -cos(x)`) lexed as separate `Minus` tokens | `WGSL emit + naga PASS` |
+| `027-logical-xor.fs` | GLSL logical XOR operator (`^^`) lowered to boolean inequality comparison | `WGSL emit + naga PASS` |
 
 ### Category 5: Entry Points
 | File | What It Tests | Status |
@@ -52,6 +55,7 @@ cargo run -p l-viz-cli -- isf-report /path/to/full-corpus --json report.json
 | `031-mainImage-renamed-params.fs` | `mainImage(out vec4 outCol, in vec2 uv0)` — renamed ShaderToy params rebound to fragment output/uv | `WGSL emit + naga PASS` |
 | `032-helper-fragbuiltins.fs` | `gl_FragCoord` / `RENDERSIZE` used from helper functions (module-scope `frag_coord`), local `vec4 fragColor` declaration remapped | `WGSL emit + naga PASS` |
 | `033-void-call-statement.fs` | Statement-level calls to `void` helper functions emitted as bare `f();` (not `_ = f();`) | `WGSL emit + naga PASS` |
+| `034-main-early-return.fs` | Bare `return;` inside `void main()` entry point lowered to WGSL `return frag_color;` | `WGSL emit + naga PASS` |
 
 ### Category 6: Control Flow
 | File | What It Tests | Status |
@@ -72,6 +76,9 @@ cargo run -p l-viz-cli -- isf-report /path/to/full-corpus --json report.json
 | `056-assignment-expr.fs` | Side-effecting assignment-expressions: chained `a=b=c`, assignment in declarator init / `if` cond / constructor arg; hoisted to preceding statements | `WGSL emit + naga PASS` |
 | `057-vector-ctor-trunc.fs` | Vector constructors with over-long/under-filled component lists (`vec3(s,s,vec2)`, `vec3(vec4)`) truncate/zero-fill; `float(...)` stays f32 | `WGSL emit + naga PASS` |
 | `058-comma-seq.fs` | Comma-operator statement sequences (`a += x, b = c, d = e;`) split into a block; `any`/`all` broadcast `!= 0.0` to vector shape | `WGSL emit + naga PASS` |
+| `059-comma-expr-return.fs` | Comma expression side-effects in helper return (`return acc += 1.0, expr;`) + comma block before `else` | `WGSL emit + naga PASS` |
+| `061-scalar-ctor-trunc.fs` | Scalar vector-truncation constructor `float(vec3)` extracting `.x` component in WGSL | `WGSL emit + naga PASS` |
+| `062-scalar-reflect.fs` | 1D scalar `reflect(float, float)` lowered to `I - 2.0 * N * I * N` | `WGSL emit + naga PASS` |
 
 ### Category 8: Audio Reactive
 | File | What It Tests | Status |
@@ -113,15 +120,15 @@ Current status:
 | AST → WGSL codegen | 100% (157/157) |
 | naga-valid WGSL | 100% (157/157) |
 
-Each triage adds a new minimal fixture above rather than ad hoc fixes.
-
 ## Status against the 323 full-shader-suite-plus corpus:
 
 Run with `l-viz-cli isf-report` over the full-shader-suite-plus corpus.
 Current status:
 
-parse:    320/323 (99.07%)
-codegen:  317/323 (98.14%)
-naga-ok:  310/323 (95.98%)
+| Stage | Coverage |
+|-------|----------|
+| Parse GLSL body + header | 100% (323/323) |
+| AST → WGSL codegen | 100% (323/323) |
+| naga-valid WGSL | 100% (323/323) |
 
 Each triage adds a new minimal fixture above rather than ad hoc fixes.

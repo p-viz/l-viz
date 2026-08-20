@@ -58,6 +58,7 @@ pub enum Sym {
     PercentEq,
     AmpAmp,
     PipePipe,
+    CaretCaret,
     EqEq,
     NotEq,
     LessEq,
@@ -203,146 +204,113 @@ fn combine_two_char_ops(toks: Vec<Token>) -> Vec<Token> {
     let mut out = Vec::with_capacity(toks.len());
     let mut iter = toks.into_iter().peekable();
     while let Some(tok) = iter.next() {
-        let upgraded = match tok.kind {
-            TokKind::Sym(Sym::Eq) => match iter.peek() {
-                Some(Token {
-                    kind: TokKind::Sym(Sym::Eq),
-                    ..
-                }) => {
-                    iter.next();
-                    Some(Sym::EqEq)
-                }
+        let is_adjacent = iter.peek().is_some_and(|next| next.pos == tok.pos + 1);
+        let upgraded = if is_adjacent {
+            match tok.kind {
+                TokKind::Sym(Sym::Eq) => match iter.peek().map(|t| &t.kind) {
+                    Some(TokKind::Sym(Sym::Eq)) => {
+                        iter.next();
+                        Some(Sym::EqEq)
+                    }
+                    _ => None,
+                },
+                TokKind::Sym(Sym::Amp) => match iter.peek().map(|t| &t.kind) {
+                    Some(TokKind::Sym(Sym::Amp)) => {
+                        iter.next();
+                        Some(Sym::AmpAmp)
+                    }
+                    _ => None,
+                },
+                TokKind::Sym(Sym::Pipe) => match iter.peek().map(|t| &t.kind) {
+                    Some(TokKind::Sym(Sym::Pipe)) => {
+                        iter.next();
+                        Some(Sym::PipePipe)
+                    }
+                    _ => None,
+                },
+                TokKind::Sym(Sym::Caret) => match iter.peek().map(|t| &t.kind) {
+                    Some(TokKind::Sym(Sym::Caret)) => {
+                        iter.next();
+                        Some(Sym::CaretCaret)
+                    }
+                    _ => None,
+                },
+                TokKind::Sym(Sym::Exclaim) => match iter.peek().map(|t| &t.kind) {
+                    Some(TokKind::Sym(Sym::Eq)) => {
+                        iter.next();
+                        Some(Sym::NotEq)
+                    }
+                    _ => None,
+                },
+                TokKind::Sym(Sym::Less) => match iter.peek().map(|t| &t.kind) {
+                    Some(TokKind::Sym(Sym::Eq)) => {
+                        iter.next();
+                        Some(Sym::LessEq)
+                    }
+                    Some(TokKind::Sym(Sym::Less)) => {
+                        iter.next();
+                        Some(Sym::ShiftL)
+                    }
+                    _ => None,
+                },
+                TokKind::Sym(Sym::Greater) => match iter.peek().map(|t| &t.kind) {
+                    Some(TokKind::Sym(Sym::Eq)) => {
+                        iter.next();
+                        Some(Sym::GreaterEq)
+                    }
+                    Some(TokKind::Sym(Sym::Greater)) => {
+                        iter.next();
+                        Some(Sym::ShiftR)
+                    }
+                    _ => None,
+                },
+                TokKind::Sym(Sym::Plus) => match iter.peek().map(|t| &t.kind) {
+                    Some(TokKind::Sym(Sym::Eq)) => {
+                        iter.next();
+                        Some(Sym::PlusEq)
+                    }
+                    Some(TokKind::Sym(Sym::Plus)) => {
+                        iter.next();
+                        Some(Sym::PlusPlus)
+                    }
+                    _ => None,
+                },
+                TokKind::Sym(Sym::Minus) => match iter.peek().map(|t| &t.kind) {
+                    Some(TokKind::Sym(Sym::Eq)) => {
+                        iter.next();
+                        Some(Sym::MinusEq)
+                    }
+                    Some(TokKind::Sym(Sym::Minus)) => {
+                        iter.next();
+                        Some(Sym::MinusMinus)
+                    }
+                    _ => None,
+                },
+                TokKind::Sym(Sym::Star) => match iter.peek().map(|t| &t.kind) {
+                    Some(TokKind::Sym(Sym::Eq)) => {
+                        iter.next();
+                        Some(Sym::StarEq)
+                    }
+                    _ => None,
+                },
+                TokKind::Sym(Sym::Slash) => match iter.peek().map(|t| &t.kind) {
+                    Some(TokKind::Sym(Sym::Eq)) => {
+                        iter.next();
+                        Some(Sym::SlashEq)
+                    }
+                    _ => None,
+                },
+                TokKind::Sym(Sym::Percent) => match iter.peek().map(|t| &t.kind) {
+                    Some(TokKind::Sym(Sym::Eq)) => {
+                        iter.next();
+                        Some(Sym::PercentEq)
+                    }
+                    _ => None,
+                },
                 _ => None,
-            },
-            TokKind::Sym(Sym::Amp) => match iter.peek() {
-                Some(Token {
-                    kind: TokKind::Sym(Sym::Amp),
-                    ..
-                }) => {
-                    iter.next();
-                    Some(Sym::AmpAmp)
-                }
-                _ => None,
-            },
-            TokKind::Sym(Sym::Pipe) => match iter.peek() {
-                Some(Token {
-                    kind: TokKind::Sym(Sym::Pipe),
-                    ..
-                }) => {
-                    iter.next();
-                    Some(Sym::PipePipe)
-                }
-                _ => None,
-            },
-            TokKind::Sym(Sym::Exclaim) => match iter.peek() {
-                Some(Token {
-                    kind: TokKind::Sym(Sym::Eq),
-                    ..
-                }) => {
-                    iter.next();
-                    Some(Sym::NotEq)
-                }
-                _ => None,
-            },
-            TokKind::Sym(Sym::Less) => match iter.peek() {
-                Some(Token {
-                    kind: TokKind::Sym(Sym::Eq),
-                    ..
-                }) => {
-                    iter.next();
-                    Some(Sym::LessEq)
-                }
-                Some(Token {
-                    kind: TokKind::Sym(Sym::Less),
-                    ..
-                }) => {
-                    iter.next();
-                    Some(Sym::ShiftL)
-                }
-                _ => None,
-            },
-            TokKind::Sym(Sym::Greater) => match iter.peek() {
-                Some(Token {
-                    kind: TokKind::Sym(Sym::Eq),
-                    ..
-                }) => {
-                    iter.next();
-                    Some(Sym::GreaterEq)
-                }
-                Some(Token {
-                    kind: TokKind::Sym(Sym::Greater),
-                    ..
-                }) => {
-                    iter.next();
-                    Some(Sym::ShiftR)
-                }
-                _ => None,
-            },
-            TokKind::Sym(Sym::Plus) => match iter.peek() {
-                Some(Token {
-                    kind: TokKind::Sym(Sym::Eq),
-                    ..
-                }) => {
-                    iter.next();
-                    Some(Sym::PlusEq)
-                }
-                Some(Token {
-                    kind: TokKind::Sym(Sym::Plus),
-                    ..
-                }) => {
-                    iter.next();
-                    Some(Sym::PlusPlus)
-                }
-                _ => None,
-            },
-            TokKind::Sym(Sym::Minus) => match iter.peek() {
-                Some(Token {
-                    kind: TokKind::Sym(Sym::Eq),
-                    ..
-                }) => {
-                    iter.next();
-                    Some(Sym::MinusEq)
-                }
-                Some(Token {
-                    kind: TokKind::Sym(Sym::Minus),
-                    ..
-                }) => {
-                    iter.next();
-                    Some(Sym::MinusMinus)
-                }
-                _ => None,
-            },
-            TokKind::Sym(Sym::Star) => match iter.peek() {
-                Some(Token {
-                    kind: TokKind::Sym(Sym::Eq),
-                    ..
-                }) => {
-                    iter.next();
-                    Some(Sym::StarEq)
-                }
-                _ => None,
-            },
-            TokKind::Sym(Sym::Slash) => match iter.peek() {
-                Some(Token {
-                    kind: TokKind::Sym(Sym::Eq),
-                    ..
-                }) => {
-                    iter.next();
-                    Some(Sym::SlashEq)
-                }
-                _ => None,
-            },
-            TokKind::Sym(Sym::Percent) => match iter.peek() {
-                Some(Token {
-                    kind: TokKind::Sym(Sym::Eq),
-                    ..
-                }) => {
-                    iter.next();
-                    Some(Sym::PercentEq)
-                }
-                _ => None,
-            },
-            _ => None,
+            }
+        } else {
+            None
         };
 
         match upgraded {

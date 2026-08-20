@@ -192,38 +192,45 @@ fn isf_run_report(dir: &Path, json: Option<&Path>) -> Result<()> {
     let total = files.len();
     println!("scanning {total} ISF shader(s) in {}", dir.display());
 
-    let mut parsed = 0;
-    let mut generated = 0;
-    let mut validated = 0;
-    let mut failed: Vec<(PathBuf, String)> = Vec::new();
-    for f in &files {
-        let text = fs::read_to_string(f).unwrap_or_default();
-        let program = match isf_frontend::parse_shader(&text) {
-            Ok(p) => {
-                parsed += 1;
-                p
+    // Transpile in parallel over the corpus, then re-sort by path.
+    let results: Vec<(PathBuf, bool, bool, Option<String>)> = {
+        use rayon::prelude::*;
+        use std::sync::Mutex;
+        let out = Mutex::new(Vec::new());
+        files.into_par_iter().for_each(|f| {
+            let text = fs::read_to_string(&f).unwrap_or_default();
+            let program = match isf_frontend::parse_shader(&text) {
+                Ok(p) => p,
+                Err(e) => {
+                    out.lock().unwrap().push((f, false, false, Some(format!("parse: {e}"))));
+                    return;
+                }
+            };
+            let wgsl = match isf_to_wgsl::render_wgsl(&program) {
+                Ok(w) => w,
+                Err(e) => {
+                    out.lock().unwrap().push((f, true, false, Some(format!("codegen: {e}"))));
+                    return;
+                }
+            };
+            if let Err(e) = naga_check(&wgsl) {
+                out.lock().unwrap().push((f, true, true, Some(e)));
+            } else {
+                out.lock().unwrap().push((f, true, true, None));
             }
-            Err(e) => {
-                failed.push((f.clone(), format!("parse: {e}")));
-                continue;
-            }
-        };
-        let wgsl = match isf_to_wgsl::render_wgsl(&program) {
-            Ok(w) => {
-                generated += 1;
-                w
-            }
-            Err(e) => {
-                failed.push((f.clone(), format!("codegen: {e}")));
-                continue;
-            }
-        };
-        if let Err(e) = naga_check(&wgsl) {
-            failed.push((f.clone(), e));
-        } else {
-            validated += 1;
-        }
-    }
+        });
+        out.into_inner().unwrap()
+    };
+    let mut results = results;
+    results.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let parsed = results.iter().filter(|(_, p, _, _)| *p).count();
+    let generated = results.iter().filter(|(_, _, g, _)| *g).count();
+    let validated = results.iter().filter(|(_, _, _, err)| err.is_none()).count();
+    let failed: Vec<(PathBuf, String)> = results
+        .into_iter()
+        .filter_map(|(path, _, _, err)| err.map(|e| (path, e)))
+        .collect();
 
     let pct = |n: usize| {
         if total == 0 {

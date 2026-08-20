@@ -1,76 +1,78 @@
 /*{
   "CREDIT": "by mojovideotech",
-  "CATEGORIES" : [
+  "CATEGORIES": [
     "Generator",
     "waves"
   ],
-  "DESCRIPTION" : "",
-  "INPUTS" : [
+  "DESCRIPTION": "",
+  "INPUTS": [
     {
-      "NAME" : "center",
-      "TYPE" : "point2D",
-       "DEFAULT": [
-		-2,
-		-1
-	  ],
-      "MAX" : [
+      "NAME": "center",
+      "TYPE": "point2D",
+      "DEFAULT": [
+        -2,
+        -1
+      ],
+      "MAX": [
         10,
         10
       ],
-      "MIN" : [
+      "MIN": [
         -10,
         -10
       ]
     },
     {
-		"NAME": "rate",
-		"TYPE": "float",
-		"DEFAULT": -1,
-		"MIN": -3,
-		"MAX": 3
-	},
-	{
-		"NAME": "zoom",
-		"TYPE": "float",
-		"DEFAULT": 5,
-		"MIN": -10,
-		"MAX": 10
-	},
-	{
-		"NAME": "depth",
-		"TYPE": "float",
-		"DEFAULT": 0.6,
-		"MIN": 0.0,
-		"MAX": 1.0
-	},
-	{
-		"NAME": "rxy",
-		"TYPE": "float",
-		"DEFAULT": 11,
-		"MIN": 1,
-		"MAX": 17
-	},
-	{
-		"NAME": "rxz",
-		"TYPE": "float",
-		"DEFAULT": 13,
-		"MIN": 1,
-		"MAX": 17
-	}
+      "NAME": "rate",
+      "TYPE": "float",
+      "DEFAULT": -1,
+      "MIN": -3,
+      "MAX": 3
+    },
+    {
+      "NAME": "zoom",
+      "TYPE": "float",
+      "DEFAULT": 5,
+      "MIN": -10,
+      "MAX": 10
+    },
+    {
+      "NAME": "depth",
+      "TYPE": "float",
+      "DEFAULT": 0.6,
+      "MIN": 0,
+      "MAX": 1
+    },
+    {
+      "NAME": "rxy",
+      "TYPE": "float",
+      "DEFAULT": 11,
+      "MIN": 1,
+      "MAX": 17
+    },
+    {
+      "NAME": "rxz",
+      "TYPE": "float",
+      "DEFAULT": 13,
+      "MIN": 1,
+      "MAX": 17
+    }
   ]
-}
-*/
+}*/
 
-// PrimeWaves by mojovideotech
+
+////////////////////////////////////////////////////////////
+// PrimeWaves   by mojovideotech
+//
 // based on:
 // glslsandbox.com/e#21344.0
+//
+// Creative Commons Attribution-NonCommercial-ShareAlike 3.0
+////////////////////////////////////////////////////////////
 
-#ifdef GL_ES
-precision highp float;
-#endif
 
-vec2 distort(vec2 p)
-{
+
+vec2 distort(vec2 p) {
     float theta  = atan(p.y, p.x);
     float radius = length(p);
     radius = pow(radius, 1.0+depth);
@@ -79,19 +81,14 @@ vec2 distort(vec2 p)
     return 0.5 * (p + 1.0);
 }
 	
-vec4 pattern(vec2 p)
-{
+vec4 pattern(vec2 p) {
 	vec2 m=mod(p.xy+p.x+p.y,2.)-1.;
 	return vec4(length(m+p*0.1));
 }
 
-float hash(const float n)
-{
-	return fract(sin(n)*29712.15073);
-}
+float hash(const float n) { return fract(sin(n)*29712.15073); }
 
-float noise(const vec3 x, float y, float z)
-{
+float noise(const vec3 x, float y, float z) {
 	vec3 p=floor(x); vec3 f=fract(x);
 	f=f*f*(3.0-2.0*f);
 	float n=p.x+p.y*y+p.z*z;
@@ -99,8 +96,9 @@ float noise(const vec3 x, float y, float z)
     float r2=mix(mix(hash(n+z),hash(n+z+1.0),f.x),mix(hash(n+y+z),hash(n+y+z+1.0),f.x),f.y);
 	return mix(r1,r2,f.z);
 }
-void main( void ) {
-	
+
+void main( void ) 
+{
 	float RY = 0.0;	float RZ = 0.0;
 	if (rxy <= 1.)			{	RY += 11.;	}
 	else if (rxy <= 2.)		{	RY += 13.; 	}
@@ -136,7 +134,6 @@ void main( void ) {
 	vec2 pos = ( gl_FragCoord.xy / RENDERSIZE.xy * zoom )+center;
 	float col = noise(pos.xyx + (TIME*rate),RY,RZ);
 	vec4 c = pattern(distort(pos+col));
-	  c.xy = distort(c.xy);
+	c.xy = distort(c.xy);
 	gl_FragColor = vec4(c.x - col, sin(c.y) - col, cos(c.z), 1.0);
-
 }

@@ -28,8 +28,13 @@ pub fn parse(src: &str) -> Result<IsfProgram> {
         pos: 0,
         expected: "lex",
     })?;
-    let mut p = Parser { toks, idx: 0 };
+    let mut p = Parser {
+        toks,
+        idx: 0,
+        custom_types: std::collections::HashSet::new(),
+    };
 
+    let mut structs = Vec::new();
     let mut globals = Vec::new();
     let mut funcs = Vec::new();
 
@@ -42,12 +47,66 @@ pub fn parse(src: &str) -> Result<IsfProgram> {
             continue;
         }
 
+        // Struct definitions: `struct Name { Ty f1; Ty f2; };`
+        if p.eat_ident("struct") {
+            let struct_name = match p.peek_ident() {
+                Some(n) => {
+                    let n = n.to_string();
+                    p.idx += 1;
+                    n
+                }
+                None => {
+                    p.skip_to_stmt_end();
+                    continue;
+                }
+            };
+            if !p.eat(Sym::LBrace) {
+                p.skip_to_stmt_end();
+                continue;
+            }
+            let mut fields = Vec::new();
+            while !p.at(Sym::RBrace) && p.peek().kind != TokKind::End {
+                let fty = match p.peek_ident().and_then(|id| p.ty_of(id)) {
+                    Some(t) => {
+                        p.idx += 1;
+                        t
+                    }
+                    None => {
+                        p.idx += 1;
+                        continue;
+                    }
+                };
+                let fname = match p.peek_ident() {
+                    Some(n) => {
+                        let n = n.to_string();
+                        p.idx += 1;
+                        n
+                    }
+                    None => break,
+                };
+                let _arr = p.parse_arr_len();
+                let _ = p.eat(Sym::Semi);
+                fields.push(crate::ast::StructField {
+                    name: fname,
+                    ty: fty,
+                });
+            }
+            let _ = p.expect(Sym::RBrace);
+            let _ = p.eat(Sym::Semi);
+            p.custom_types.insert(struct_name.clone());
+            structs.push(crate::ast::StructDef {
+                name: struct_name,
+                fields,
+            });
+            continue;
+        }
+
         // `void name(params) { ... }` definitions and prototypes.
         let is_void = p.eat_ident("void");
         let ty = if is_void {
             None
         } else {
-            match p.peek_ident().and_then(ty_of) {
+            match p.peek_ident().and_then(|id| p.ty_of(id)) {
                 Some(t) => {
                     p.idx += 1;
                     Some(t)
@@ -130,7 +189,7 @@ pub fn parse(src: &str) -> Result<IsfProgram> {
         let ty = ty.expect("global declarations require a type");
         for (name, arr_len, init) in decls {
             globals.push(Global {
-                ty,
+                ty: ty.clone(),
                 name,
                 arr_len,
                 init,
@@ -142,6 +201,7 @@ pub fn parse(src: &str) -> Result<IsfProgram> {
     Ok(IsfProgram {
         version,
         metadata: Vec::new(),
+        structs,
         globals,
         funcs,
     })
@@ -150,6 +210,7 @@ pub fn parse(src: &str) -> Result<IsfProgram> {
 struct Parser {
     toks: Vec<Token>,
     idx: usize,
+    custom_types: std::collections::HashSet<String>,
 }
 
 impl Parser {
@@ -256,7 +317,7 @@ impl Parser {
                 } else {
                     String::new()
                 };
-                let pty = match self.peek_ident().and_then(ty_of) {
+                let pty = match self.peek_ident().and_then(|id| self.ty_of(id)) {
                     Some(t) => {
                         self.idx += 1;
                         t
@@ -467,8 +528,10 @@ impl Parser {
                 Stmt::If { .. }
                 | Stmt::While { .. }
                 | Stmt::For { .. }
-                | Stmt::Block(_)
                 | Stmt::DoWhile { .. } => {}
+                Stmt::Block(_) => {
+                    let _ = self.eat(Sym::Semi);
+                }
                 _ => {
                     let _ = self.eat(Sym::Semi);
                 }
@@ -546,7 +609,7 @@ impl Parser {
             ) {
                 self.idx += 1;
             }
-            if self.peek_ident().and_then(ty_of).is_some() {
+            if self.peek_ident().and_then(|id| self.ty_of(id)).is_some() {
                 return self.decls_stmt();
             }
         }
@@ -621,7 +684,7 @@ impl Parser {
     fn decls_stmt(&mut self) -> Result<Option<Stmt>> {
         let save_idx = self.idx;
         self.idx += 1; // type keyword
-        if self.peek_ident().is_none() {
+        if self.at(Sym::LParen) || self.peek_ident().is_none() {
             self.idx = save_idx;
             let expr = self.expr()?;
             return Ok(Some(Stmt::Expr(expr)));
@@ -649,7 +712,7 @@ impl Parser {
     }
 
     fn parse_stmt_decls(&mut self) -> Result<Stmt> {
-        let ty = ty_of(self.peek_ident().unwrap()).unwrap();
+        let ty = self.ty_of(self.peek_ident().unwrap()).unwrap();
         self.idx += 1; // type keyword
         let mut decls = Vec::new();
         loop {
@@ -673,7 +736,7 @@ impl Parser {
                 None
             };
             decls.push(Decl {
-                ty,
+                ty: ty.clone(),
                 name,
                 arr_len,
                 init,
@@ -751,6 +814,7 @@ impl Parser {
         Some(match sym {
             Sym::Comma => (1, BinOp::Comma, 2),
             Sym::PipePipe => (3, BinOp::Or, 4),
+            Sym::CaretCaret => (4, BinOp::LogicalXor, 5),
             Sym::AmpAmp => (5, BinOp::And, 6),
             Sym::Pipe => (5, BinOp::BitOr, 6),
             Sym::Caret => (7, BinOp::BitXor, 8),
@@ -926,6 +990,21 @@ impl Parser {
             }),
         }
     }
+
+    fn ty_of(&self, name: &str) -> Option<Ty> {
+        ty_of_custom(name, &self.custom_types)
+    }
+}
+
+/// Map a GLSL type keyword or custom struct to a [`Ty`].
+fn ty_of_custom(name: &str, custom: &std::collections::HashSet<String>) -> Option<Ty> {
+    if let Some(t) = ty_of(name) {
+        return Some(t);
+    }
+    if custom.contains(name) {
+        return Some(Ty::Struct(name.to_string()));
+    }
+    None
 }
 
 /// Map a GLSL type keyword to a [`Ty`].

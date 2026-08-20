@@ -16,8 +16,8 @@ where
     })
 }
 
-/// A vector/scalar/matrix data type (declarations only).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A vector/scalar/matrix or user-defined struct data type (declarations only).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ty {
     Scalar,
     Vec2,
@@ -25,10 +25,26 @@ pub enum Ty {
     Vec4,
     /// Square matrix, e.g. `mat2` / `mat3` / `mat4`.
     Mat(u32),
+    /// User-defined struct name, e.g. `Vertex`, `Triangle`, `vec5`, `VR`.
+    Struct(String),
+}
+
+/// A struct field declaration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructField {
+    pub name: String,
+    pub ty: Ty,
+}
+
+/// A user-defined struct definition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructDef {
+    pub name: String,
+    pub fields: Vec<StructField>,
 }
 
 /// A function's return type: either `void` or a value type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RetTy {
     Void,
     Value(Ty),
@@ -106,6 +122,7 @@ pub struct IsfProgram {
     /// `#version NNN` directive value (e.g. `440`), if the shader declared one.
     pub version: Option<i32>,
     pub metadata: Vec<IsfMetadata>,
+    pub structs: Vec<StructDef>,
     pub globals: Vec<Global>,
     pub funcs: Vec<Function>,
 }
@@ -175,6 +192,7 @@ pub enum BinOp {
     NotEq,
     And,
     Or,
+    LogicalXor,
     BitAnd,
     BitOr,
     BitXor,
@@ -299,6 +317,7 @@ pub fn expr(e: &Expr) -> String {
                 BinOp::NotEq => "!=",
                 BinOp::And => "&&",
                 BinOp::Or => "||",
+                BinOp::LogicalXor => "^^",
                 BinOp::BitAnd => "&",
                 BinOp::BitOr => "|",
                 BinOp::BitXor => "^",
