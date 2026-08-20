@@ -525,10 +525,7 @@ impl Parser {
         let s = self.statement_inner()?;
         if let Some(st) = &s {
             match st {
-                Stmt::If { .. }
-                | Stmt::While { .. }
-                | Stmt::For { .. }
-                | Stmt::DoWhile { .. } => {}
+                Stmt::If { .. } | Stmt::While { .. } | Stmt::For { .. } | Stmt::DoWhile { .. } => {}
                 Stmt::Block(_) => {
                     let _ = self.eat(Sym::Semi);
                 }

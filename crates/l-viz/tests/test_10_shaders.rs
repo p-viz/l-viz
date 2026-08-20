@@ -3,22 +3,56 @@ use l_viz::transpile_isf;
 #[test]
 fn test_all_10_shaders_transpile() {
     let shaders = [
-        ("BitStreamer", include_str!("../../../shaders/isf/full-shader-suite/BitStreamer.fs")),
-        ("Cubes", include_str!("../../../shaders/isf/full-shader-suite/Cubes.fs")),
-        ("Cubes+Spheres", include_str!("../../../shaders/isf/full-shader-suite/Cubes+Spheres.fs")),
-        ("DotWorld", include_str!("../../../shaders/isf/full-shader-suite/DotWorld.fs")),
-        ("FluidDynamics", include_str!("../../../shaders/isf/full-shader-suite/FluidDynamics.fs")),
-        ("HoleWorld1", include_str!("../../../shaders/isf/full-shader-suite/HoleWorld1.fs")),
-        ("Jazz Universe", include_str!("../../../shaders/isf/full-shader-suite/Jazz Universe.fs")),
-        ("VoxelEngine", include_str!("../../../shaders/isf/full-shader-suite/VoxelEngine.fs")),
-        ("PhiPiSpiral", include_str!("../../../shaders/isf/full-shader-suite/PhiPiSpiral.fs")),
-        ("RepeatedObjects", include_str!("../../../shaders/isf/full-shader-suite/RepeatedObjects.fs")),
+        (
+            "BitStreamer",
+            include_str!("../../../shaders/isf/full-shader-suite/BitStreamer.fs"),
+        ),
+        (
+            "Cubes",
+            include_str!("../../../shaders/isf/full-shader-suite/Cubes.fs"),
+        ),
+        (
+            "Cubes+Spheres",
+            include_str!("../../../shaders/isf/full-shader-suite/Cubes+Spheres.fs"),
+        ),
+        (
+            "DotWorld",
+            include_str!("../../../shaders/isf/full-shader-suite/DotWorld.fs"),
+        ),
+        (
+            "FluidDynamics",
+            include_str!("../../../shaders/isf/full-shader-suite/FluidDynamics.fs"),
+        ),
+        (
+            "HoleWorld1",
+            include_str!("../../../shaders/isf/full-shader-suite/HoleWorld1.fs"),
+        ),
+        (
+            "Jazz Universe",
+            include_str!("../../../shaders/isf/full-shader-suite/Jazz Universe.fs"),
+        ),
+        (
+            "VoxelEngine",
+            include_str!("../../../shaders/isf/full-shader-suite/VoxelEngine.fs"),
+        ),
+        (
+            "PhiPiSpiral",
+            include_str!("../../../shaders/isf/full-shader-suite/PhiPiSpiral.fs"),
+        ),
+        (
+            "RepeatedObjects",
+            include_str!("../../../shaders/isf/full-shader-suite/RepeatedObjects.fs"),
+        ),
     ];
 
     for (name, src) in shaders {
         let outcome = transpile_isf(src).unwrap_or_else(|e| panic!("{name} transpile error: {e}"));
         println!("=== {name} (validated={}) ===", outcome.validated);
-        assert!(outcome.validated, "{name} naga validation failed: {:?}", outcome.error);
+        assert!(
+            outcome.validated,
+            "{name} naga validation failed: {:?}",
+            outcome.error
+        );
     }
 }
 
@@ -50,4 +84,3 @@ fn fs_main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     );
     validator.validate(&module).expect("naga validate");
 }
-

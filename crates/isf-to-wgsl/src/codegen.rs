@@ -715,9 +715,12 @@ fn audio_builtin(name: &str, env: &Env) -> Option<(String, Shape)> {
         "PASSINDEX" => Some((format!("{:.1}", env.pass_index), Shape::S)),
         "iSampleRate" => Some(("f32(audio.i_sample_rate)".to_string(), Shape::S)),
         "iMouse" => Some(("audio.i_mouse".to_string(), Shape::V4)),
-        "iMouse_button" | "iMouseButton" => Some(("f32(audio.i_mouse_button)".to_string(), Shape::S)),
+        "iMouse_button" | "iMouseButton" => {
+            Some(("f32(audio.i_mouse_button)".to_string(), Shape::S))
+        }
         "DATE" | "iDate" => Some((
-            "vec4f(audio.i_date_year, audio.i_date_month, audio.i_date_day, audio.i_date_seconds)".to_string(),
+            "vec4f(audio.i_date_year, audio.i_date_month, audio.i_date_day, audio.i_date_seconds)"
+                .to_string(),
             Shape::V4,
         )),
         "iChannelResolution" => Some(("audio.i_channel_resolution".to_string(), Shape::Mat(4))),
@@ -1117,7 +1120,9 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             let out = match (&ty, &sh) {
                 (Ty::Scalar, Shape::V2 | Shape::V3 | Shape::V4) => Some(format!("({v}).x")),
                 (Ty::Scalar, Shape::S) => Some(format!("f32({v})")),
-                (Ty::Vec2 | Ty::Vec3 | Ty::Vec4, Shape::S) => Some(format!("{}({v})", ty_wgsl(&ty))),
+                (Ty::Vec2 | Ty::Vec3 | Ty::Vec4, Shape::S) => {
+                    Some(format!("{}({v})", ty_wgsl(&ty)))
+                }
                 (Ty::Vec3, Shape::V4) => Some(format!("vec3f(({v}).rgb)")),
                 (Ty::Vec2, Shape::V4) => Some(format!("vec2f(({v}).rg)")),
                 (Ty::Vec2, Shape::V3) => Some(format!("vec2f(({v}).rg)")),
@@ -1176,7 +1181,10 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
                 3 => "vec3f",
                 _ => "vec4f",
             };
-            return Ok((format!("{wgsl_vec}({})", comps.join(", ")), shape_of_ty(&ty)));
+            return Ok((
+                format!("{wgsl_vec}({})", comps.join(", ")),
+                shape_of_ty(&ty),
+            ));
         }
         return Ok((
             format!("{}({})", ty_wgsl(&ty), parts.join(", ")),
@@ -1242,9 +1250,10 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
                         .map(|(_, ty, _)| shape_of_ty(ty))
                         .unwrap_or(arg_shapes[i].clone());
                     let p_coerced = coerce(p.clone(), arg_shapes[i].clone(), target_sh.clone());
-                    env.hoist
-                        .borrow_mut()
-                        .push(format!("var {tmp}: {} = {p_coerced};", shape_wgsl(&target_sh)));
+                    env.hoist.borrow_mut().push(format!(
+                        "var {tmp}: {} = {p_coerced};",
+                        shape_wgsl(&target_sh)
+                    ));
                     coerced.push(format!("&{tmp}"));
                 }
             } else {
@@ -1256,7 +1265,10 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
                 coerced.push(coerce(p.clone(), arg_shapes[i].clone(), target));
             }
         }
-        return Ok((format!("{}({})", sig.emit, coerced.join(", ")), sig.ret.clone()));
+        return Ok((
+            format!("{}({})", sig.emit, coerced.join(", ")),
+            sig.ret.clone(),
+        ));
     }
 
     Err(GenError::UnknownFunction(name.to_string()))
@@ -1338,19 +1350,37 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
                         2 => format!("(({}) * ({}))", a[0], a[0]),
                         3 => format!("((({}) * ({})) * ({}))", a[0], a[0], a[0]),
                         4 => format!("((({}) * ({})) * (({}) * ({})))", a[0], a[0], a[0], a[0]),
-                        5 => format!("(((({}) * ({})) * (({}) * ({}))) * ({}))", a[0], a[0], a[0], a[0], a[0]),
-                        6 => format!("(((({}) * ({})) * ({})) * ((({}) * ({})) * ({})))", a[0], a[0], a[0], a[0], a[0], a[0]),
-                        7 => format!("((((({}) * ({})) * ({})) * ((({}) * ({})) * ({}))) * ({}))", a[0], a[0], a[0], a[0], a[0], a[0], a[0]),
-                        _ => format!("((((({}) * ({})) * ({})) * ({})) * (((({}) * ({})) * ({})) * ({})))", a[0], a[0], a[0], a[0], a[0], a[0], a[0], a[0]),
+                        5 => format!(
+                            "(((({}) * ({})) * (({}) * ({}))) * ({}))",
+                            a[0], a[0], a[0], a[0], a[0]
+                        ),
+                        6 => format!(
+                            "(((({}) * ({})) * ({})) * ((({}) * ({})) * ({})))",
+                            a[0], a[0], a[0], a[0], a[0], a[0]
+                        ),
+                        7 => format!(
+                            "((((({}) * ({})) * ({})) * ((({}) * ({})) * ({}))) * ({}))",
+                            a[0], a[0], a[0], a[0], a[0], a[0], a[0]
+                        ),
+                        _ => format!(
+                            "((((({}) * ({})) * ({})) * ({})) * (((({}) * ({})) * ({})) * ({})))",
+                            a[0], a[0], a[0], a[0], a[0], a[0], a[0], a[0]
+                        ),
                     };
                     Some(one(expr))
                 } else {
                     let eps = coerce("1e-8".to_string(), Shape::S, common.clone());
-                    Some(one(format!("(sign({}) * pow(max(abs({}), {eps}), {}))", a[0], a[0], a[1])))
+                    Some(one(format!(
+                        "(sign({}) * pow(max(abs({}), {eps}), {}))",
+                        a[0], a[0], a[1]
+                    )))
                 }
             } else {
                 let eps = coerce("1e-8".to_string(), Shape::S, common.clone());
-                Some(one(format!("(sign({}) * pow(max(abs({}), {eps}), {}))", a[0], a[0], a[1])))
+                Some(one(format!(
+                    "(sign({}) * pow(max(abs({}), {eps}), {}))",
+                    a[0], a[0], a[1]
+                )))
             }
         }
         "mod" => {
@@ -1363,7 +1393,10 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
         }
         "min" => Some(one(format!("min({}, {})", a[0], a[1]))),
         "max" => Some(one(format!("max({}, {})", a[0], a[1]))),
-        "clamp" => Some(one(format!("clamp({}, min({}, {}), max({}, {}))", a[0], a[1], a[2], a[1], a[2]))),
+        "clamp" => Some(one(format!(
+            "clamp({}, min({}, {}), max({}, {}))",
+            a[0], a[1], a[2], a[1], a[2]
+        ))),
         "mix" | "lerp" => {
             if common == Shape::S {
                 Some(one(format!("mix(f32({}), {}, {})", a[0], a[1], a[2])))
@@ -1397,7 +1430,10 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
         "faceforward" => Some(one(format!("faceForward({}, {}, {})", a[0], a[1], a[2]))),
         "reflect" => {
             if common == Shape::S {
-                Some(scalar(format!("({} - 2.0 * {} * {} * {})", a[0], a[1], a[0], a[1])))
+                Some(scalar(format!(
+                    "({} - 2.0 * {} * {} * {})",
+                    a[0], a[1], a[0], a[1]
+                )))
             } else {
                 Some(one(format!("reflect({}, {})", a[0], a[1])))
             }

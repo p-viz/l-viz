@@ -202,14 +202,18 @@ fn isf_run_report(dir: &Path, json: Option<&Path>) -> Result<()> {
             let program = match isf_frontend::parse_shader(&text) {
                 Ok(p) => p,
                 Err(e) => {
-                    out.lock().unwrap().push((f, false, false, Some(format!("parse: {e}"))));
+                    out.lock()
+                        .unwrap()
+                        .push((f, false, false, Some(format!("parse: {e}"))));
                     return;
                 }
             };
             let wgsl = match isf_to_wgsl::render_wgsl(&program) {
                 Ok(w) => w,
                 Err(e) => {
-                    out.lock().unwrap().push((f, true, false, Some(format!("codegen: {e}"))));
+                    out.lock()
+                        .unwrap()
+                        .push((f, true, false, Some(format!("codegen: {e}"))));
                     return;
                 }
             };
@@ -226,7 +230,10 @@ fn isf_run_report(dir: &Path, json: Option<&Path>) -> Result<()> {
 
     let parsed = results.iter().filter(|(_, p, _, _)| *p).count();
     let generated = results.iter().filter(|(_, _, g, _)| *g).count();
-    let validated = results.iter().filter(|(_, _, _, err)| err.is_none()).count();
+    let validated = results
+        .iter()
+        .filter(|(_, _, _, err)| err.is_none())
+        .count();
     let failed: Vec<(PathBuf, String)> = results
         .into_iter()
         .filter_map(|(path, _, _, err)| err.map(|e| (path, e)))
