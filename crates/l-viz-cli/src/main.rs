@@ -101,7 +101,9 @@ fn run(cli: Cli) -> Result<()> {
             verbose,
         } => run_report(&dir, json.as_deref(), limit, verbose),
         Command::IsfReport { dir, json } => isf_run_report(&dir, json.as_deref()),
-        Command::ShadertoyTranspile { shader, out } => shadertoy_transpile_single(&shader, out.as_deref()),
+        Command::ShadertoyTranspile { shader, out } => {
+            shadertoy_transpile_single(&shader, out.as_deref())
+        }
         Command::ShadertoyReport { dir, json } => shadertoy_run_report(&dir, json.as_deref()),
     }
 }
@@ -292,12 +294,18 @@ fn isf_run_report(dir: &Path, json: Option<&Path>) -> Result<()> {
 }
 
 fn shadertoy_transpile_single(shader: &Path, out: Option<&Path>) -> Result<()> {
-    let text = fs::read_to_string(shader).with_context(|| format!("reading {}", shader.display()))?;
-    let outcome = transpile_shadertoy(&text).map_err(|e| anyhow::anyhow!("Shadertoy transpile failed: {e}"))?;
+    let text =
+        fs::read_to_string(shader).with_context(|| format!("reading {}", shader.display()))?;
+    let outcome = transpile_shadertoy(&text)
+        .map_err(|e| anyhow::anyhow!("Shadertoy transpile failed: {e}"))?;
     println!(
         "{}: {} ({})",
         shader.display(),
-        if outcome.validated { "naga-valid" } else { "naga-invalid" },
+        if outcome.validated {
+            "naga-valid"
+        } else {
+            "naga-invalid"
+        },
         outcome.error.as_deref().unwrap_or("ok")
     );
     if let Some(path) = out {
@@ -339,7 +347,9 @@ fn shadertoy_run_report(dir: &Path, json: Option<&Path>) -> Result<()> {
             let program = match shadertoy_frontend::parse_shader(&text) {
                 Ok(p) => p,
                 Err(e) => {
-                    out.lock().unwrap().push((f, false, false, Some(format!("parse: {e}"))));
+                    out.lock()
+                        .unwrap()
+                        .push((f, false, false, Some(format!("parse: {e}"))));
                     return;
                 }
             };
@@ -348,7 +358,9 @@ fn shadertoy_run_report(dir: &Path, json: Option<&Path>) -> Result<()> {
             let wgsl = match shadertoy_to_wgsl::render_pass_wgsl(pass) {
                 Ok(w) => w,
                 Err(e) => {
-                    out.lock().unwrap().push((f, true, false, Some(format!("codegen: {e}"))));
+                    out.lock()
+                        .unwrap()
+                        .push((f, true, false, Some(format!("codegen: {e}"))));
                     return;
                 }
             };
@@ -364,19 +376,31 @@ fn shadertoy_run_report(dir: &Path, json: Option<&Path>) -> Result<()> {
     results.sort_by(|a, b| a.0.cmp(&b.0));
     let parsed = results.iter().filter(|(_, p, _, _)| *p).count();
     let generated = results.iter().filter(|(_, _, g, _)| *g).count();
-    let validated = results.iter().filter(|(_, _, _, err)| err.is_none()).count();
+    let validated = results
+        .iter()
+        .filter(|(_, _, _, err)| err.is_none())
+        .count();
     let failed: Vec<(PathBuf, String)> = results
         .into_iter()
         .filter_map(|(path, _, _, err)| err.map(|e| (path, e)))
         .collect();
     let pct = |n: usize| {
-        if total == 0 { 0.0 } else { 100.0 * n as f64 / total as f64 }
+        if total == 0 {
+            0.0
+        } else {
+            100.0 * n as f64 / total as f64
+        }
     };
     println!("parse:    {parsed}/{total} ({:.2}%)", pct(parsed));
     println!("codegen:  {generated}/{total} ({:.2}%)", pct(generated));
     println!("naga-ok:  {validated}/{total} ({:.2}%)", pct(validated));
     for (name, why) in &failed {
-        println!("  fail {}: {why}", name.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+        println!(
+            "  fail {}: {why}",
+            name.file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        );
     }
     if let Some(path) = json {
         let report = serde_json::json!({

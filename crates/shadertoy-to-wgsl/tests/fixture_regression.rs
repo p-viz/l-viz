@@ -87,7 +87,11 @@ fn gate_exercises_non_trivial_shaders() {
         let program = shadertoy_frontend::parse_shader(&text).expect("parse");
         for pass in &program.passes {
             let wgsl = shadertoy_to_wgsl::render_pass_wgsl(pass).expect("codegen");
-            assert!(validate(&wgsl).is_ok(), "{name} pass '{}' must naga-validate", pass.name);
+            assert!(
+                validate(&wgsl).is_ok(),
+                "{name} pass '{}' must naga-validate",
+                pass.name
+            );
         }
     }
 }

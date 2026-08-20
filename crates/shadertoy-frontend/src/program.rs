@@ -139,8 +139,8 @@ fn preprocess_shadertoy_code(code: &str) -> String {
 /// - deduces the concrete `iChannelN` from call sites,
 /// - removes the param from the signature and from all calls,
 /// - replaces param uses with the deduced channel name.
-/// This is the AST-rewriter → l-viz migration of the naive rewriter's
-/// narrow sampler2D handling, now with proper call-site-aware channel resolution.
+///   This is the AST-rewriter → l-viz migration of the naive rewriter's
+///   narrow sampler2D handling, now with proper call-site-aware channel resolution.
 fn resolve_sampler2d_parameters(glsl: &str) -> String {
     use regex::Regex;
     use std::sync::LazyLock;
@@ -247,16 +247,14 @@ fn resolve_sampler2d_parameters(glsl: &str) -> String {
                     let name_chars: Vec<char> = func_name.chars().collect();
                     if scan + name_chars.len() <= chars.len()
                         && chars[scan..scan + name_chars.len()] == name_chars[..]
-                        && (scan == 0
-                            || {
-                                let c = chars[scan - 1];
-                                !c.is_alphanumeric() && c != '_'
-                            })
-                        && (scan + name_chars.len() >= chars.len()
-                            || {
-                                let c = chars[scan + name_chars.len()];
-                                !c.is_alphanumeric() && c != '_'
-                            })
+                        && (scan == 0 || {
+                            let c = chars[scan - 1];
+                            !c.is_alphanumeric() && c != '_'
+                        })
+                        && (scan + name_chars.len() >= chars.len() || {
+                            let c = chars[scan + name_chars.len()];
+                            !c.is_alphanumeric() && c != '_'
+                        })
                     {
                         let mut j = scan + name_chars.len();
                         while j < chars.len() && chars[j].is_whitespace() {
@@ -347,8 +345,12 @@ fn resolve_sampler2d_parameters(glsl: &str) -> String {
     result
 }
 
-fn parse_glsl_with_synth_inputs(code: &str, inputs: &[ShaderToyInput], pass_index: usize) -> Result<IsfProgram, ParseError> {
-    let code = preprocess_shadertoy_code(&code);
+fn parse_glsl_with_synth_inputs(
+    code: &str,
+    inputs: &[ShaderToyInput],
+    pass_index: usize,
+) -> Result<IsfProgram, ParseError> {
+    let code = preprocess_shadertoy_code(code);
     let mut program = isf_frontend::parse(&code).map_err(|e| ParseError::Glsl(e.to_string()))?;
     // Inject synthetic metadata so downstream codegen knows about iChannel bindings.
     // Merge JSON-declared inputs with any iChannelN references discovered in the
@@ -358,7 +360,11 @@ fn parse_glsl_with_synth_inputs(code: &str, inputs: &[ShaderToyInput], pass_inde
         if !merged_inputs.iter().any(|inp| inp.channel == ch) {
             merged_inputs.push(ShaderToyInput {
                 channel: ch,
-                type_: if ch == 0 { "music".to_string() } else { "texture".to_string() },
+                type_: if ch == 0 {
+                    "music".to_string()
+                } else {
+                    "texture".to_string()
+                },
                 id: None,
                 filepath: None,
                 sampler: None,
@@ -372,7 +378,11 @@ fn parse_glsl_with_synth_inputs(code: &str, inputs: &[ShaderToyInput], pass_inde
     } else {
         // Merge iChannel inputs into existing metadata (if any)
         for inp in meta.inputs {
-            if !program.metadata[0].inputs.iter().any(|x| x.name == inp.name) {
+            if !program.metadata[0]
+                .inputs
+                .iter()
+                .any(|x| x.name == inp.name)
+            {
                 program.metadata[0].inputs.push(inp);
             }
         }
@@ -384,7 +394,8 @@ fn parse_glsl_with_synth_inputs(code: &str, inputs: &[ShaderToyInput], pass_inde
 
 /// Parse a raw JSON string into a ShadertoyProgram (all passes parsed).
 pub fn parse_shadertoy_json(json_src: &str) -> Result<ShadertoyProgram, ParseError> {
-    let raw: RawProgram = serde_json::from_str(json_src).map_err(|e| ParseError::Json(e.to_string()))?;
+    let raw: RawProgram =
+        serde_json::from_str(json_src).map_err(|e| ParseError::Json(e.to_string()))?;
     if raw.renderpass.is_empty() {
         return Err(ParseError::NoPass("empty renderpass array".into()));
     }
@@ -456,7 +467,11 @@ pub fn parse_shader(src: &str) -> Result<ShadertoyProgram, ParseError> {
         .into_iter()
         .map(|ch| ShaderToyInput {
             channel: ch,
-            type_: if ch == 0 { "music".to_string() } else { "texture".to_string() },
+            type_: if ch == 0 {
+                "music".to_string()
+            } else {
+                "texture".to_string()
+            },
             id: None,
             filepath: None,
             sampler: None,
@@ -470,7 +485,10 @@ pub fn parse_shader(src: &str) -> Result<ShadertoyProgram, ParseError> {
             ty: "image".into(),
             code: src.to_string(),
             inputs,
-            outputs: vec![ShaderToyOutput { channel: 0, id: "4dfGRr".into() }],
+            outputs: vec![ShaderToyOutput {
+                channel: 0,
+                id: "4dfGRr".into(),
+            }],
             program,
             pass_index: 0,
         }],
@@ -531,17 +549,35 @@ mod tests {
         let json = r#"{"ver":"0.1","renderpass":[{"name":"Image","type":"image","code":"vec4 helper(sampler2D tex, vec2 uv){ return texture(tex, uv); }\nvoid mainImage(out vec4 fragColor, in vec2 fragCoord){ vec2 uv = fragCoord / iResolution.xy; fragColor = helper(iChannel0, uv); }","inputs":[{"channel":0,"type":"texture","id":"t0"}],"outputs":[{"channel":0,"id":"x"}]}]}"#;
         let prog = parse_shadertoy_json(json).unwrap();
         // After frontend rewrite, the helper should have 1 param (vec2 uv) and the call should have 1 arg
-        let helper = prog.passes[0].program.funcs.iter().find(|f| f.name == "helper").unwrap();
+        let helper = prog.passes[0]
+            .program
+            .funcs
+            .iter()
+            .find(|f| f.name == "helper")
+            .unwrap();
         assert_eq!(helper.params.len(), 1, "sampler2D param should be removed");
         assert_eq!(helper.params[0].2, "uv");
         // Program should still have mainImage
-        assert!(prog.passes[0].program.funcs.iter().any(|f| f.name == "mainImage"));
+        assert!(prog.passes[0]
+            .program
+            .funcs
+            .iter()
+            .any(|f| f.name == "mainImage"));
         // And mainImage's call to helper should now have 1 arg (uv) not 2 (iChannel0, uv)
-        let main = prog.passes[0].program.funcs.iter().find(|f| f.name == "mainImage").unwrap();
+        let main = prog.passes[0]
+            .program
+            .funcs
+            .iter()
+            .find(|f| f.name == "mainImage")
+            .unwrap();
         let has_helper_call = main.body.iter().any(|s| match s {
-            isf_frontend::ast::Stmt::Expr(isf_frontend::ast::Expr::Call { name, args }) => name == "helper" && args.len() == 1,
+            isf_frontend::ast::Stmt::Expr(isf_frontend::ast::Expr::Call { name, args }) => {
+                name == "helper" && args.len() == 1
+            }
             isf_frontend::ast::Stmt::Decls(decls) => decls.iter().any(|d| match &d.init {
-                Some(isf_frontend::ast::Expr::Call { name, args }) => name == "helper" && args.len() == 1,
+                Some(isf_frontend::ast::Expr::Call { name, args }) => {
+                    name == "helper" && args.len() == 1
+                }
                 _ => false,
             }),
             _ => false,
@@ -555,7 +591,15 @@ mod tests {
         let json = r#"{"ver":"0.1","renderpass":[{"name":"Image","type":"image","code":"vec4 helper(sampler2D tex, vec2 uv);\nvec4 helper(sampler2D tex, vec2 uv){ return texture(tex, uv); }\nvoid mainImage(out vec4 c, in vec2 p){ c = helper(iChannel0, p); }","inputs":[{"channel":0,"type":"texture","id":"t0"}],"outputs":[{"channel":0,"id":"x"}]}]}"#;
         let prog = parse_shadertoy_json(json).unwrap();
         assert_eq!(prog.passes[0].program.funcs.len(), 2); // helper + mainImage (forward decl stripped)
-        assert!(prog.passes[0].program.funcs.iter().any(|f| f.name == "helper"));
-        assert!(prog.passes[0].program.funcs.iter().any(|f| f.name == "mainImage"));
+        assert!(prog.passes[0]
+            .program
+            .funcs
+            .iter()
+            .any(|f| f.name == "helper"));
+        assert!(prog.passes[0]
+            .program
+            .funcs
+            .iter()
+            .any(|f| f.name == "mainImage"));
     }
 }

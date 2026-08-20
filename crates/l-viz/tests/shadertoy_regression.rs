@@ -40,7 +40,9 @@ fn every_shadertoy_fixture_is_green() {
                 if !outcome.validated {
                     failed.push(format!(
                         "{name}: {}",
-                        outcome.error.unwrap_or_else(|| "naga-validate failed".into())
+                        outcome
+                            .error
+                            .unwrap_or_else(|| "naga-validate failed".into())
                     ));
                 }
             }
@@ -67,6 +69,9 @@ fn shadertoy_gate_is_not_empty_guard() {
             .unwrap_or_else(|e| panic!("read {name}: {e}"));
         let outcome = transpile_shadertoy(&text).expect("transpile");
         assert!(outcome.validated, "{name} must naga-validate");
-        assert!(outcome.wgsl.contains(needle), "{name} must contain {needle}");
+        assert!(
+            outcome.wgsl.contains(needle),
+            "{name} must contain {needle}"
+        );
     }
 }

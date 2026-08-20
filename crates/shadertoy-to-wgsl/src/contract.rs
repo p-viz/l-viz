@@ -3,7 +3,7 @@
 //! targets the same bind group as ISF/MilkDrop.
 
 pub use isf_to_wgsl::contract::{
-    ichannel_sampler, ichannel_texture, AUDIO_FIELDS, BINDING_FEEDBACK, BINDING_FFT_STORAGE,
-    BINDING_ISF_UNIFORM, BINDING_SAMPLER_FEEDBACK, BINDING_UNIFORM, audio_block_struct,
-    uniform_source,
+    audio_block_struct, ichannel_sampler, ichannel_texture, uniform_source, AUDIO_FIELDS,
+    BINDING_FEEDBACK, BINDING_FFT_STORAGE, BINDING_ISF_UNIFORM, BINDING_SAMPLER_FEEDBACK,
+    BINDING_UNIFORM,
 };

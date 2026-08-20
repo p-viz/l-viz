@@ -1,5 +1,5 @@
-use shadertoy_frontend::{ShadertoyPass, ShadertoyProgram};
 use isf_frontend::IsfProgram;
+use shadertoy_frontend::{ShadertoyPass, ShadertoyProgram};
 
 /// Errors produced while lowering to WGSL.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

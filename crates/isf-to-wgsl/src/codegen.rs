@@ -1568,7 +1568,7 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
                 _ => format!("inverse({})", a[0]),
             };
             Some(one(expr))
-        },
+        }
         _ => None,
     };
     Ok(res)
@@ -1913,9 +1913,22 @@ fn emit_stmt(
                     // Valid swizzle must be 1-4 chars from the swizzle sets, and base must not be empty
                     let is_valid_swizzle = !field.is_empty()
                         && field.len() <= 4
-                        && field
-                            .chars()
-                            .all(|c| matches!(c, 'x' | 'y' | 'z' | 'w' | 'r' | 'g' | 'b' | 'a' | 's' | 't' | 'p' | 'q'));
+                        && field.chars().all(|c| {
+                            matches!(
+                                c,
+                                'x' | 'y'
+                                    | 'z'
+                                    | 'w'
+                                    | 'r'
+                                    | 'g'
+                                    | 'b'
+                                    | 'a'
+                                    | 's'
+                                    | 't'
+                                    | 'p'
+                                    | 'q'
+                            )
+                        });
                     if is_valid_swizzle && field.chars().count() >= 2 {
                         let wgsl_field = swizzle_field(field);
                         let (rv, rsh) = texpr(rhs, env)?;
@@ -1932,11 +1945,8 @@ fn emit_stmt(
                         };
                         let tmp = env.next_swizzle_tmp();
                         flush_hoist(env, wgsl, &indent);
-                        let _ = writeln!(
-                            wgsl,
-                            "{indent}let {tmp}: {} = {value};",
-                            shape_wgsl(&tsh)
-                        );
+                        let _ =
+                            writeln!(wgsl, "{indent}let {tmp}: {} = {value};", shape_wgsl(&tsh));
                         for (i, ch) in wgsl_field.chars().enumerate() {
                             let _ = writeln!(wgsl, "{indent}{base}.{ch} = {tmp}[{i}];");
                         }
@@ -2580,7 +2590,9 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
     // Inverse helpers for Shadertoy `inverse(mat2/3/4)` (t-viz parity)
     wgsl.push_str("fn inverse2(m: mat2x2<f32>) -> mat2x2<f32> {\n");
     wgsl.push_str("    let det = m[0][0] * m[1][1] - m[0][1] * m[1][0];\n");
-    wgsl.push_str("    if (abs(det) < 1e-9) { return mat2x2<f32>(vec2f(1.0, 0.0), vec2f(0.0, 1.0)); }\n");
+    wgsl.push_str(
+        "    if (abs(det) < 1e-9) { return mat2x2<f32>(vec2f(1.0, 0.0), vec2f(0.0, 1.0)); }\n",
+    );
     wgsl.push_str("    let invDet = 1.0 / det;\n");
     wgsl.push_str("    return mat2x2<f32>(vec2f(m[1][1] * invDet, -m[0][1] * invDet), vec2f(-m[1][0] * invDet, m[0][0] * invDet));\n");
     wgsl.push_str("}\n");

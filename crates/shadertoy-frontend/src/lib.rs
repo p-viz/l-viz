@@ -11,13 +11,13 @@
 
 pub mod program;
 
-pub use program::{
-    ShaderToyInput, ShaderToyOutput, ShadertoyPass, ShadertoyProgram, parse_json, parse_shader,
-    parse_shadertoy_json, ParseError,
-};
 pub use isf_frontend::ast::{AssignOp, BinOp, Decl, Expr, Function, Global, RetTy, Stmt, Ty, UnOp};
 pub use isf_frontend::parser::ParseError as GlslParseError;
-pub use isf_frontend::{IsfProgram, IsfMetadata, IsfInput, Pass};
+pub use isf_frontend::{IsfInput, IsfMetadata, IsfProgram, Pass};
+pub use program::{
+    parse_json, parse_shader, parse_shadertoy_json, ParseError, ShaderToyInput, ShaderToyOutput,
+    ShadertoyPass, ShadertoyProgram,
+};
 
 /// Convenience re-export for codegen crates.
 pub use isf_frontend as isf_frontend_reexport;
