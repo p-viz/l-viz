@@ -1330,8 +1330,28 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
             Some(one(format!("inverseSqrt(max(abs({}), {eps}))", a[0])))
         }
         "pow" => {
-            let eps = coerce("1e-8".to_string(), Shape::S, common.clone());
-            Some(one(format!("pow(max(abs({}), {eps}), {})", a[0], a[1])))
+            if let Some(Expr::Num(n)) = args.get(1) {
+                if *n >= 1.0 && *n <= 8.0 && n.fract() == 0.0 {
+                    let k = *n as u32;
+                    let expr = match k {
+                        1 => format!("({})", a[0]),
+                        2 => format!("(({}) * ({}))", a[0], a[0]),
+                        3 => format!("((({}) * ({})) * ({}))", a[0], a[0], a[0]),
+                        4 => format!("((({}) * ({})) * (({}) * ({})))", a[0], a[0], a[0], a[0]),
+                        5 => format!("(((({}) * ({})) * (({}) * ({}))) * ({}))", a[0], a[0], a[0], a[0], a[0]),
+                        6 => format!("(((({}) * ({})) * ({})) * ((({}) * ({})) * ({})))", a[0], a[0], a[0], a[0], a[0], a[0]),
+                        7 => format!("((((({}) * ({})) * ({})) * ((({}) * ({})) * ({}))) * ({}))", a[0], a[0], a[0], a[0], a[0], a[0], a[0]),
+                        _ => format!("((((({}) * ({})) * ({})) * ({})) * (((({}) * ({})) * ({})) * ({})))", a[0], a[0], a[0], a[0], a[0], a[0], a[0], a[0]),
+                    };
+                    Some(one(expr))
+                } else {
+                    let eps = coerce("1e-8".to_string(), Shape::S, common.clone());
+                    Some(one(format!("(sign({}) * pow(max(abs({}), {eps}), {}))", a[0], a[0], a[1])))
+                }
+            } else {
+                let eps = coerce("1e-8".to_string(), Shape::S, common.clone());
+                Some(one(format!("(sign({}) * pow(max(abs({}), {eps}), {}))", a[0], a[0], a[1])))
+            }
         }
         "mod" => {
             let zero = coerce("0.0".to_string(), Shape::S, common.clone());
@@ -2405,7 +2425,10 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         wgsl,
         "@fragment\nfn fs_main(@builtin(position) frag_coord_in: vec4f) -> @location(0) vec4f {{"
     );
-    let _ = writeln!(wgsl, "    frag_coord = frag_coord_in;");
+    let _ = writeln!(
+        wgsl,
+        "    frag_coord = vec4f(frag_coord_in.x, (audio.resolution.y - frag_coord_in.y), frag_coord_in.z, frag_coord_in.w);"
+    );
     let _ = writeln!(wgsl, "    frag_color = vec4f(0.0);");
 
     // Global initialisers run before the shader body.
