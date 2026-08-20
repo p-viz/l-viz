@@ -567,6 +567,8 @@ struct Env {
     /// `a = b = c`) that must be emitted immediately before the statement
     /// consuming the value.
     hoist: RefCell<Vec<String>>,
+    /// Monotonic counter for unique temporary swizzle variable names.
+    swizzle_counter: RefCell<usize>,
     /// Whether the entry uses the ShaderToy `mainImage(fragColor, fragCoord)`
     /// parameter names (so they must rebind to the fragment output / uv).
     shadertoy_params: bool,
@@ -584,6 +586,16 @@ impl Env {
     }
     fn input(&self, name: &str) -> Option<&Input> {
         self.inputs.get(name)
+    }
+    fn next_swizzle_tmp(&self) -> String {
+        let mut c = self.swizzle_counter.borrow_mut();
+        let name = if *c == 0 {
+            "_sw".to_string()
+        } else {
+            format!("_sw{}", *c)
+        };
+        *c += 1;
+        name
     }
 }
 
@@ -1567,13 +1579,7 @@ fn emit_stmt(
                         };
                         format!("({cur} {} {rv2})", bin_sym(op))
                     };
-                    let mut tmp = "_sw".to_string();
-                    let mut n = 0usize;
-                    while declared.contains(&tmp) {
-                        n += 1;
-                        tmp = format!("_sw{n}");
-                    }
-                    declared.insert(tmp.clone());
+                    let tmp = env.next_swizzle_tmp();
                     flush_hoist(env, wgsl, &indent);
                     let _ = writeln!(
                         wgsl,
@@ -1598,14 +1604,16 @@ fn emit_stmt(
             let cn = format!("({} != 0.0)", scalarize(cv, csh));
             flush_hoist(env, wgsl, &indent);
             let _ = writeln!(wgsl, "{indent}if ({cn}) {{");
-            scoped(env, declared, |env, d| {
-                emit_stmt(then, depth + 1, wgsl, env, d)
+            scoped(env, |env| {
+                let mut then_declared = BTreeSet::new();
+                emit_stmt(then, depth + 1, wgsl, env, &mut then_declared)
             })?;
             match else_ {
                 Some(e) => {
                     let _ = writeln!(wgsl, "{indent}}} else {{");
-                    scoped(env, declared, |env, d| {
-                        emit_stmt(e, depth + 1, wgsl, env, d)
+                    scoped(env, |env| {
+                        let mut else_declared = BTreeSet::new();
+                        emit_stmt(e, depth + 1, wgsl, env, &mut else_declared)
                     })?;
                     let _ = writeln!(wgsl, "{indent}}}");
                 }
@@ -1619,8 +1627,9 @@ fn emit_stmt(
             let cn = format!("({} != 0.0)", scalarize(cv, csh));
             flush_hoist(env, wgsl, &indent);
             let _ = writeln!(wgsl, "{indent}while ({cn}) {{");
-            scoped(env, declared, |env, d| {
-                emit_stmt(body, depth + 1, wgsl, env, d)
+            scoped(env, |env| {
+                let mut while_declared = BTreeSet::new();
+                emit_stmt(body, depth + 1, wgsl, env, &mut while_declared)
             })?;
             let _ = writeln!(wgsl, "{indent}}}");
         }
@@ -1630,30 +1639,37 @@ fn emit_stmt(
             step,
             body,
         } => {
-            // Lower `for (init; cond; step) body` to `{ init; while (cond) {
-            // body; step; } }`. The outer block scopes the loop counter so a
-            // same-named declaration in a later block redeclares rather than
-            // reassigning an out-of-scope variable. WGSL's own `for` continuing
-            // clause is restricted (no arbitrary expressions), so a while loop
-            // is safer and semantically identical for the GLSL subset ISF uses.
+            // Lower `for (init; cond; step) body` to `{ init; loop { if (!cond) { break; } body; continuing { step; } } }`.
+            // The outer block scopes the loop counter so a same-named declaration
+            // in a later block redeclares rather than reassigning an out-of-scope variable.
+            // Using `loop` with `continuing` ensures that `continue` in `body` executes `step`
+            // and avoids GPU hangs / infinite loops.
             let _ = writeln!(wgsl, "{indent}{{");
-            scoped(env, declared, |env, d| {
+            scoped(env, |env| {
+                let mut for_declared = BTreeSet::new();
                 if let Some(i) = init {
-                    emit_stmt(i, depth + 1, wgsl, env, d)?;
-                }
-                let mut cond_txt = String::new();
-                if let Some(c) = cond {
-                    let (cv, csh) = texpr(c, env)?;
-                    cond_txt = format!("({} != 0.0)", scalarize(cv, csh));
+                    emit_stmt(i, depth + 1, wgsl, env, &mut for_declared)?;
                 }
                 let inner = "    ".repeat(depth + 1);
-                flush_hoist(env, wgsl, &inner);
-                let _ = writeln!(wgsl, "{inner}while ({cond_txt}) {{");
-                scoped(env, d, |env2, d2| {
-                    emit_stmt(body, depth + 2, wgsl, env2, d2)
+                let inner2 = "    ".repeat(depth + 2);
+                let _ = writeln!(wgsl, "{inner}loop {{");
+                if let Some(c) = cond {
+                    let (cv, csh) = texpr(c, env)?;
+                    let cond_txt = format!("({} != 0.0)", scalarize(cv, csh));
+                    flush_hoist(env, wgsl, &inner2);
+                    let _ = writeln!(wgsl, "{inner2}if (!({cond_txt})) {{ break; }}");
+                }
+                scoped(env, |env2| {
+                    let mut body_declared = BTreeSet::new();
+                    emit_stmt(body, depth + 2, wgsl, env2, &mut body_declared)
                 })?;
                 if let Some(s) = step {
-                    emit_stmt(s, depth + 2, wgsl, env, d)?;
+                    let _ = writeln!(wgsl, "{inner2}continuing {{");
+                    scoped(env, |env2| {
+                        let mut step_declared = BTreeSet::new();
+                        emit_stmt(s, depth + 3, wgsl, env2, &mut step_declared)
+                    })?;
+                    let _ = writeln!(wgsl, "{inner2}}}");
                 }
                 let _ = writeln!(wgsl, "{inner}}}");
                 Ok(())
@@ -1662,13 +1678,17 @@ fn emit_stmt(
         }
         Stmt::DoWhile { body, cond } => {
             let _ = writeln!(wgsl, "{indent}loop {{");
-            scoped(env, declared, |env, d| {
-                emit_stmt(body, depth + 1, wgsl, env, d)
+            scoped(env, |env| {
+                let mut do_declared = BTreeSet::new();
+                emit_stmt(body, depth + 1, wgsl, env, &mut do_declared)
             })?;
             let (cv, csh) = texpr(cond, env)?;
             let cn = format!("({} != 0.0)", scalarize(cv, csh));
             flush_hoist(env, wgsl, &indent);
-            let _ = writeln!(wgsl, "{indent}if (!({cn})) {{ break; }}");
+            let inner = "    ".repeat(depth + 1);
+            let _ = writeln!(wgsl, "{inner}continuing {{");
+            let _ = writeln!(wgsl, "{inner}    break if (!({cn}));");
+            let _ = writeln!(wgsl, "{inner}}}");
             let _ = writeln!(wgsl, "{indent}}}");
         }
         Stmt::Break => {
@@ -1690,9 +1710,10 @@ fn emit_stmt(
         }
         Stmt::Block(list) => {
             let _ = writeln!(wgsl, "{indent}{{");
-            scoped(env, declared, |env, d| {
+            scoped(env, |env| {
+                let mut block_declared = BTreeSet::new();
                 for s in list {
-                    emit_stmt(s, depth + 1, wgsl, env, d)?;
+                    emit_stmt(s, depth + 1, wgsl, env, &mut block_declared)?;
                 }
                 Ok(())
             })?;
@@ -1702,19 +1723,16 @@ fn emit_stmt(
     Ok(())
 }
 
-/// Run `f` in a fresh lexical scope: local declarations (both the `declared`
-/// set and shape table) made inside `f` are rolled back on exit, so variables
-/// declared in one block are not treated as in-scope in a sibling block.
+/// Run `f` in a fresh lexical scope: local shape mappings
+/// made inside `f` are rolled back on exit, so variables
+/// declared in one block are not treated as in-scope in an outer or sibling block.
 fn scoped<T>(
     env: &mut Env,
-    declared: &mut BTreeSet<String>,
-    f: impl FnOnce(&mut Env, &mut BTreeSet<String>) -> Result<T, GenError>,
+    f: impl FnOnce(&mut Env) -> Result<T, GenError>,
 ) -> Result<T, GenError> {
     let saved_shapes = env.shapes.clone();
-    let saved_declared = declared.clone();
-    let r = f(env, declared);
+    let r = f(env);
     env.shapes = saved_shapes;
-    *declared = saved_declared;
     r
 }
 
@@ -1876,6 +1894,7 @@ fn emit_function(f: &Function, wgsl: &mut String, env: &Env) -> Result<(), GenEr
         arrays: env.arrays.clone(),
         consts: env.consts.clone(),
         hoist: RefCell::new(Vec::new()),
+        swizzle_counter: RefCell::new(0),
         shadertoy_params: false,
         entry_color: None,
         entry_coord: None,
@@ -1936,6 +1955,7 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         arrays: BTreeMap::new(),
         consts: BTreeMap::new(),
         hoist: RefCell::new(Vec::new()),
+        swizzle_counter: RefCell::new(0),
         shadertoy_params: false,
         entry_color: None,
         entry_coord: None,
