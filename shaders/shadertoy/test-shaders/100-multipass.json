@@ -1,0 +1,22 @@
+{
+  "ver": "0.1",
+  "info": { "id": "100-multipass", "name": "100-multipass", "username": "l-viz" },
+  "renderpass": [
+    {
+      "name": "Buffer A",
+      "type": "buffer",
+      "code": "void mainImage(out vec4 fragColor, in vec2 fragCoord){ vec2 uv = fragCoord / iResolution.xy; fragColor = vec4(uv, 0.5 + 0.5 * sin(iTime), 1.0); }",
+      "inputs": [],
+      "outputs": [{ "channel": 0, "id": "4dXGR8" }],
+      "description": "100: Buffer A"
+    },
+    {
+      "name": "Image",
+      "type": "image",
+      "code": "void mainImage(out vec4 fragColor, in vec2 fragCoord){ vec2 uv = fragCoord / iResolution.xy; vec4 buf = texture(iChannel0, uv); fragColor = buf * 0.9 + vec4(0.1); }",
+      "inputs": [{ "channel": 0, "type": "buffer", "id": "4dXGR8", "filepath": "/media/previz/buffer00.png" }],
+      "outputs": [{ "channel": 0, "id": "4dfGRr" }],
+      "description": "100: Image sampling Buffer A"
+    }
+  ]
+}

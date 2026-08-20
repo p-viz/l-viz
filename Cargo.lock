@@ -363,6 +363,8 @@ dependencies = [
  "naga",
  "nseel2",
  "nseel2-to-wgsl",
+ "shadertoy-frontend",
+ "shadertoy-to-wgsl",
  "thiserror",
 ]
 
@@ -382,6 +384,8 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "shadertoy-frontend",
+ "shadertoy-to-wgsl",
 ]
 
 [[package]]
@@ -619,6 +623,28 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "shadertoy-frontend"
+version = "0.1.0"
+dependencies = [
+ "isf-frontend",
+ "naga",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "shadertoy-to-wgsl"
+version = "0.1.0"
+dependencies = [
+ "isf-frontend",
+ "isf-to-wgsl",
+ "naga",
+ "shadertoy-frontend",
+ "thiserror",
 ]
 
 [[package]]

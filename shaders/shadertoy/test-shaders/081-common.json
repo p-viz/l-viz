@@ -1,0 +1,22 @@
+{
+  "ver": "0.1",
+  "info": { "id": "081-common", "name": "081-common", "username": "l-viz" },
+  "renderpass": [
+    {
+      "name": "Common",
+      "type": "common",
+      "code": "float helper(float x){ return fract(sin(x*12.9898)*43758.5453); }",
+      "inputs": [],
+      "outputs": [],
+      "description": "081: Common helper code"
+    },
+    {
+      "name": "Image",
+      "type": "image",
+      "code": "void mainImage(out vec4 fragColor, in vec2 fragCoord){ vec2 uv = fragCoord / iResolution.xy; float h = helper(uv.x + iTime); fragColor = vec4(h, h*0.5, 1.0 - h, 1.0); }",
+      "inputs": [],
+      "outputs": [{ "channel": 0, "id": "4dfGRr" }],
+      "description": "081: Image using Common helper"
+    }
+  ]
+}

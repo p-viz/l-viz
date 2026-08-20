@@ -16,4 +16,6 @@ nseel2.workspace = true
 nseel2-to-wgsl.workspace = true
 isf-frontend.workspace = true
 isf-to-wgsl.workspace = true
+shadertoy-frontend.workspace = true
+shadertoy-to-wgsl.workspace = true
 naga.workspace = true

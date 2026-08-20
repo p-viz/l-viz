@@ -1,0 +1,14 @@
+{
+  "ver": "0.1",
+  "info": { "id": "060-audio-reactivity", "name": "060-audio-reactivity", "username": "l-viz" },
+  "renderpass": [
+    {
+      "name": "Image",
+      "type": "image",
+      "code": "void mainImage(out vec4 fragColor, in vec2 fragCoord){ vec2 uv = fragCoord / iResolution.xy; vec2 rg = texture(iChannel0, vec2(0.5, 0.25)).xy; float bass = rg.x; float treble = rg.y; float ring = smoothstep(0.02, 0.0, abs(length(uv - 0.5) - bass*0.5)); float y = uv.y * treble; fragColor = vec4(ring + y, ring, y, 1.0); }",
+      "inputs": [{ "channel": 0, "type": "mic", "id": "mic0", "filepath": "/presets/mic.png" }],
+      "outputs": [{ "channel": 0, "id": "4dfGRr" }],
+      "description": "060: audio-reactive sampling iChannel0"
+    }
+  ]
+}

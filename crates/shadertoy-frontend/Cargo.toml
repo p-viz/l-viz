@@ -1,0 +1,16 @@
+[package]
+name = "shadertoy-frontend"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Lexer, parser, AST and JSON metadata for Shadertoy GLSL shaders (Image/Buffer/Common passes). AST is reused from isf-frontend."
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+isf-frontend.workspace = true
+
+[dev-dependencies]
+naga.workspace = true

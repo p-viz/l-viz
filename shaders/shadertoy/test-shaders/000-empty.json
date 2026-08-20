@@ -1,0 +1,14 @@
+{
+  "ver": "0.1",
+  "info": { "id": "000-empty", "name": "000-empty", "username": "l-viz" },
+  "renderpass": [
+    {
+      "name": "Image",
+      "type": "image",
+      "code": "void mainImage(out vec4 fragColor, in vec2 fragCoord){ fragColor = vec4(0.0, 0.0, 0.0, 1.0); }",
+      "inputs": [],
+      "outputs": [{ "channel": 0, "id": "4dfGRr" }],
+      "description": "000: minimal Shadertoy Image pass"
+    }
+  ]
+}

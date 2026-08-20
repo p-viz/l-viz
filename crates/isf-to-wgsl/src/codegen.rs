@@ -1481,6 +1481,10 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
                 a[0]
             )))
         }
+        "dfdx" | "ddx" | "dfdxfine" | "dfdxcoarse" => Some(one(format!("dpdx({})", a[0]))),
+        "dfdy" | "ddy" | "dfdyfine" | "dfdycoarse" => Some(one(format!("dpdy({})", a[0]))),
+        "fwidth" | "fw" => Some(one(format!("(abs(dpdx({})) + abs(dpdy({})))", a[0], a[0]))),
+        "inverse" => Some(one(format!("inverse({})", a[0]))),
         _ => None,
     };
     Ok(res)
@@ -2332,17 +2336,47 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
     if env.shadertoy_params {
         // Bind the ShaderToy-style entry parameters by role so
         // `mainImage(out vec4 fragColor, in vec2 fragCoord)` and renamed
-        // variants (`outCol` / `uv0`) both work: the `out vec4` param is the
-        // fragment output, the `in vec2` param is the normalized position.
+        // variants (`outCol` / `uv0`, `O` / `I`) both work: the `out vec4` param is the
+        // fragment output, the `vec2` param (with or without `in`) is the position.
         for (qual, ty, pname) in &entry_fn.params {
             match (qual.as_str(), ty) {
                 ("out", Ty::Vec4) => env.entry_color = Some(pname.clone()),
                 ("in", Ty::Vec2) => env.entry_coord = Some(pname.clone()),
+                (_, Ty::Vec2) if qual != "out" && env.entry_coord.is_none() => {
+                    env.entry_coord = Some(pname.clone())
+                }
+                (_, Ty::Vec4) if qual == "out" && env.entry_color.is_none() => {
+                    env.entry_color = Some(pname.clone())
+                }
                 _ => {}
+            }
+        }
+        // Fallback: if still missing, assume first vec4 is color, first vec2 is coord
+        if env.entry_color.is_none() {
+            for (_, ty, pname) in &entry_fn.params {
+                if matches!(ty, Ty::Vec4) {
+                    env.entry_color = Some(pname.clone());
+                    break;
+                }
+            }
+        }
+        if env.entry_coord.is_none() {
+            for (_, ty, pname) in &entry_fn.params {
+                if matches!(ty, Ty::Vec2) {
+                    env.entry_coord = Some(pname.clone());
+                    break;
+                }
             }
         }
         env.shapes.insert("fragColor".into(), Shape::V4);
         env.shapes.insert("fragCoord".into(), Shape::V2);
+        // Also register short names like `O`, `I` that appear in golfed shaders
+        if let Some(c) = env.entry_color.clone() {
+            env.shapes.insert(c, Shape::V4);
+        }
+        if let Some(c) = env.entry_coord.clone() {
+            env.shapes.insert(c, Shape::V2);
+        }
     }
 
     // Emit header.
@@ -2477,6 +2511,12 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
     if env.shadertoy_params {
         declared.insert("fragColor".into());
         declared.insert("fragCoord".into());
+        if let Some(c) = env.entry_color.clone() {
+            declared.insert(c);
+        }
+        if let Some(c) = env.entry_coord.clone() {
+            declared.insert(c);
+        }
     }
 
     env.is_entry = true;

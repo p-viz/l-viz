@@ -1,0 +1,14 @@
+{
+  "ver": "0.1",
+  "info": { "id": "001-single-color", "name": "001-single-color", "username": "l-viz" },
+  "renderpass": [
+    {
+      "name": "Image",
+      "type": "image",
+      "code": "void mainImage(out vec4 fragColor, in vec2 fragCoord){ fragColor = vec4(0.1, 0.2, 0.3, 1.0); }",
+      "inputs": [],
+      "outputs": [{ "channel": 0, "id": "4dfGRr" }],
+      "description": "001: single flat color"
+    }
+  ]
+}

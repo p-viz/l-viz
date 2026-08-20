@@ -1,0 +1,14 @@
+{
+  "ver": "0.1",
+  "info": { "id": "020-helper-functions", "name": "020-helper-functions", "username": "l-viz" },
+  "renderpass": [
+    {
+      "name": "Image",
+      "type": "image",
+      "code": "float hash(float n){ return fract(sin(n)*43758.5453); }\nfloat lerp2(float a, float b, float t){ return mix(a,b,t); }\nfloat snd(float x){ return hash(lerp2(x, x*2.0, 0.3)); }\nvoid mainImage(out vec4 fragColor, in vec2 fragCoord){ vec2 uv = fragCoord / iResolution.xy; float c = mix(hash(uv.x + iTime), snd(uv.y), 0.5); fragColor = vec4(c, 0.2, 1.0 - c, 1.0); }",
+      "inputs": [],
+      "outputs": [{ "channel": 0, "id": "4dfGRr" }],
+      "description": "020: multiple helper functions, forward refs"
+    }
+  ]
+}
