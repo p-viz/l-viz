@@ -92,16 +92,45 @@ Shadertoy JSON  ──►  shadertoy-frontend (parse per-pass GLSL)  ──►  
 
 ## Status against the full shadertoy corpus
 
-Run with `l-viz-cli shadertoy-report` over the `full-shader-suite` corpus (157 JSON).
-Current status (after `iChannelTime` + array-size + unsized-infer slice, `cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/full-shader-suite`):
+Run with `l-viz-cli shadertoy-report` over the `full-shader-suite` corpus (263 JSON).
+Current status (`cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/full-shader-suite`):
 
 | Stage | Coverage |
 |-------|----------|
-| Parse JSON + GLSL body | 157/157 (100.0%) |
-| AST → WGSL codegen | 156/157 (99.4%) |
-| naga-valid WGSL (Image pass) | 148/157 (94.3%) |
+| Parse JSON + GLSL body | 263/263 (100.00%) |
+| AST → WGSL codegen | 263/263 (100.00%) |
+| naga-valid WGSL (Image pass) | 256/263 (97.34%) |
 
-Previously: 90.4% → now 94.3% (+3.9, +6). Fixes in this slice: `iChannelTime[0]` (M3XSR2/dt3XDl/tfSBzz: `iTime[0]` scalar indexing → `audio.time`), global `vec4 bufA[N_HIDDEN/4]` binary-size evaluation (`16/4`→4, `16/2`→8 via `eval_const_expr`), unsized `float[]`/`vec3[]` inference from `Call` args (`segmentsNumVariants[]`→9, `cols[]`→5/10, `bufA/B`), and `.length()` literal from `env.arrays` (wcySDd/tfcBWf). `M3XSR2`/`dt3XDl`/`tfSBzz`/`lttBz2`/`wcySDd`/`tfcBWf` now naga-valid. Remaining `naga` fails (9) are `swizzle LHS` (XcBcR3/csVyRR), `invalid field accessor x` (MfyyDy/WcBBRh/lXfXR2 struct-vs-swizzle + `vec2(mat2)`), `i32→u32` (fddXRj), `transformI mat2/mat4` (M3KSWy), `wXByDG` InvalidCall, plus 1 codegen `3tKyWd` (no `mainImage`).
+History: 90.4% (140/155) → 94.3% (148/157) after `iChannelTime` + array-size/unsized-infer slice → 92.40% (243/263) after corpus expansion to 263 → **97.34% (256/263) after backlog 1-5 slice** (+13, +4.94pp). Delta this slice: parse 98.48%→100% (+4), codegen 96.96%→100% (+8), naga 92.40%→97.34% (+13, exceeds 95% target). Prior fixes (`iChannelTime[0]` → `audio.time`, `bufA[N_HIDDEN/4]` binary-size eval, unsized `float[]/vec3[]` inference, `.length()` literal) remain green.
+
+**Backlog 1-5 completed in this slice:**
+
+| # | Category | Shaders | Fix | Files |
+|---|----------|---------|-----|-------|
+| 1 | **Swizzle LHS assignment** | `XcBcR3`, `csVyRR`, `mtcXDl` | `glsl-to-wgsl/src/codegen.rs` — decompose `frag_color.xyz +=` and `frag_coord.xy.x +=` via `merge_swizzle_chain` + `texpr` hoisting for `continuing` block (`frag_coord.xy.x` → `frag_coord.x`), plus `let _sw` temp for `p.xz *= mat2` | `codegen.rs:623-665`, `864-872`, `1841-1890`, `2036-2100` |
+| 2 | **`__LINE__` macro** | `4sVSzz`, `MdKSzR`, `MsVXRR`, `ldKSzR` | `glsl-frontend/src/preprocess.rs:258-270` — `__LINE__` → line number (expansion site), `__FILE__` → `0` via `replace_word` | `preprocess.rs:258` |
+| 3 | **Ternary-as-statement** | `4XtBzs`, `X3dfRs`, `XXtfRs`, `4fScR3` | `glsl-frontend/src/parser.rs:811-822` — `ternary_with_bp` branches now `assign_expr`/`assign_with_bp` so `p.x < p.z ? p = p.zyx : p;` parses as `Ternary( cond, Assign, Var)` | `parser.rs:811` |
+| 4 | **Scalar→vector `clamp` / `saturate`** | `3lfXzf` | `glsl-to-wgsl/src/codegen.rs:1653` — `saturate` intrinsic now `clamp(a, vecN(0.0), vecN(1.0))` via `coerce` to `common` shape (`vec3f(0.0)`) | `codegen.rs:1653` |
+| 5 | **`i32→u32` shift** | `fddXRj` | `glsl-to-wgsl/src/codegen.rs:1735-1765` — `ShiftL/ShiftR` right operand now `u32(...)` (`i32(1) << u32(12)`) per WGSL shift spec | `codegen.rs:1743` |
+
+*Verification:* `cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/full-shader-suite` → `263/263 (100%) parse, 263/263 (100%) codegen, 256/263 (97.34%) naga-ok` (was `259/263`, `255/263`, `243/263`). `cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/test-shaders` → `17/17 100%` still green.
+
+### Error Classification (7 failures = 0 parse + 0 codegen + 7 wgsl/naga)
+
+Validated 2026-08-22: `cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/full-shader-suite --json report.json` → 7 `failed` entries. Ordered by fix leverage for next milestone.
+
+| # | Category | Stage | Count | Shaders | Error snippet | Root cause | Proposed fix (next slice) | Effort |
+|---|----------|-------|-------|---------|---------------|------------|---------------------------|--------|
+| 1 | **`invalid field accessor 'x'` — struct vs swizzle** | wgsl parse | 3 | `MfyyDy`, `WcBBRh`, `lXfXR2` | `invalid field accessor 'x'` at `args.x = _sw[0]` (`MfyyDy` offset 18198), `vec2f(1.0).x` | `MfyyDy` declares `struct SDFArgs { st: vec2f, amount, ... }` but GLSL assigns `args.x / args.y` (should be `args.st.x`); `WcBBRh`/`lXfXR2` share `Hash3d`/`freqs[]` where `vec2(mat2)` + `.x/.y` on scalar temps triggers struct-vs-vector mis-lower | Fix field lowering: map `.x/.y` on `SDFArgs` → `.st.x/.st.y` or guard `vec2(mat2)`; add `042-struct-field-swizzle.json` | M |
+| 2 | **`mat2` vs `mat4` type mismatch** | wgsl parse | 1 | `M3KSWy` | `the type of 'transformI' is expected to be 'mat2x2<f32>', but got 'mat4x4<f32>'` | Reassignment of `mat2 transformI` later assigned `mat4` (voronoi `transformI` alias) — codegen inferred `mat2` from first decl | Promote `transformI` to `mat4` if any assignment is `mat4`; needs per-variable type unification | M |
+| 3 | **`Invalid sub-access into type [0]`** | wgsl parse | 1 | `ddGSRd` | `Invalid sub-access into type [0], indexed: false` | Global unsized array `float freqs[]` collapsed to `[0]` during `env.arrays` inference; `ddGSRd` single-pass audio shader | Audit `eval_const_expr` / unsized inference for `[]` without call-site size | M |
+| 4 | **Naga `Abstract` / `InvalidCall` validate** | naga validate | 2 | `M3B3Wy` (`Literal(Width(Abstract))`), `wXByDG` (`InvalidCall ArgumentType index 1`) | `M3B3Wy`: abstract literal leaks in `pow(max(abs(...),1e-8),exp(1.1))`; `wXByDG`: `InvalidCall` due to `sampler2D` dedup leaving `texture` with wrong arity | Force concrete `f32` suffix on abstract literals; type-check `wXByDG` call arity | M |
+
+**Next backlog (remaining 7, ~2.66pp to 100%):**
+
+1. **Struct-field `x` (3 shaders, +1.14pp)** + `M3KSWy` (`+0.38pp`) + `ddGSRd` (`+0.38pp`) + `M3B3Wy`/`wXByDG` (`+0.76pp`) → potential **263/263 (100%)**. Each → new fixture + fix + `report.json` bump. Re-run `cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/full-shader-suite --json report.json` and `cargo run -p l-viz-cli -- shadertoy-transpile shaders/shadertoy/full-shader-suite/<id>.json --out /tmp/out.wgsl` per fix.
+
+Previously: 90.4% → 94.3% slice fixed `iChannelTime[0]` (M3XSR2/dt3XDl/tfSBzz), global `vec4 bufA[N_HIDDEN/4]` binary-size eval, unsized `float[]/vec3[]` inference, and `.length()` literal. Remaining `naga` fails then (9) were `swizzle LHS` (XcBcR3/csVyRR), `invalid field accessor x` (MfyyDy/WcBBRh/lXfXR2), `i32→u32` (fddXRj), `transformI mat2/mat4` (M3KSWy), `wXByDG` InvalidCall, plus 1 codegen `3tKyWd`.
 
 The regression gate now covers 17 fixtures (`000`–`100` + `012`–`015`) at `100%` (`cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/test-shaders` → `17/17 100%`).
 

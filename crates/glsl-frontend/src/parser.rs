@@ -811,9 +811,9 @@ impl Parser {
     fn ternary_with_bp(&mut self, min_bp: u8) -> Result<Expr> {
         let cond = self.binary(min_bp)?;
         if self.eat(Sym::Question) {
-            let t = self.ternary()?;
+            let t = self.assign_expr()?;
             self.expect(Sym::Colon)?;
-            let f = self.ternary_with_bp(min_bp)?;
+            let f = self.assign_with_bp(min_bp)?;
             Ok(Expr::Ternary {
                 cond: Box::new(cond),
                 t: Box::new(t),
@@ -824,6 +824,7 @@ impl Parser {
         }
     }
 
+    #[allow(dead_code)]
     fn ternary(&mut self) -> Result<Expr> {
         self.ternary_with_bp(0)
     }

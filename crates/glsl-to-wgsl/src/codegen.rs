@@ -638,6 +638,46 @@ fn swizzle_field(field: &str) -> String {
         .collect()
 }
 
+fn is_swizzle(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 4
+        && s.chars().all(|c| {
+            matches!(
+                c,
+                'x' | 'y' | 'z' | 'w' | 'r' | 'g' | 'b' | 'a' | 's' | 't' | 'p' | 'q'
+            )
+        })
+}
+
+/// If `base` is a swizzle like `frag_coord.xy` and `field` is a swizzle like `x` or `yx`,
+/// merge them into a single swizzle on the ultimate base (e.g. `frag_coord.xy` + `x` -> `frag_coord.x`).
+/// Returns None if not a swizzle chain.
+fn merge_swizzle_chain(base_target: &str, field: &str) -> Option<String> {
+    let dot = base_target.rfind('.')?;
+    let base = &base_target[..dot];
+    let base_swizzle_raw = &base_target[dot + 1..];
+    if !is_swizzle(base_swizzle_raw) || !is_swizzle(field) {
+        return None;
+    }
+    let base_swizzle = swizzle_field(base_swizzle_raw);
+    let field_swizzle = swizzle_field(field);
+    let mut result = String::new();
+    for ch in field_swizzle.chars() {
+        let idx = match ch {
+            'x' => 0,
+            'y' => 1,
+            'z' => 2,
+            'w' => 3,
+            _ => return None,
+        };
+        if idx >= base_swizzle.len() {
+            return None;
+        }
+        result.push(base_swizzle.chars().nth(idx).unwrap());
+    }
+    Some(format!("{base}.{result}"))
+}
+
 fn member_shape(b: &Shape, field: &str, env: &Env) -> Shape {
     match b {
         Shape::Mat(_) => Shape::V4,
@@ -821,7 +861,11 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
                 ))
             } else {
                 let w = swizzle_field(field);
-                Ok((format!("{b}.{w}"), sh))
+                if let Some(merged) = merge_swizzle_chain(&b, &w) {
+                    Ok((merged, sh))
+                } else {
+                    Ok((format!("{b}.{w}"), sh))
+                }
             }
         }
         Expr::Index { base, index } => {
@@ -863,6 +907,53 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
             // expression's value is the assigned target's current value.
             let (target, tsh) = lvalue(lhs, env)?;
             let (rv, rsh) = texpr(rhs, env)?;
+            // Check if target is a swizzle assignment (WGSL forbids `a.xy += b`).
+            // Decompose into per-component assignments via a temporary.
+            if target.contains('.') {
+                if let Some(dot) = target.rfind('.') {
+                    let field = &target[dot + 1..];
+                    let is_swizzle = !field.is_empty()
+                        && field.len() <= 4
+                        && field.chars().all(|c| {
+                            matches!(
+                                c,
+                                'x' | 'y' | 'z' | 'w' | 'r' | 'g' | 'b' | 'a' | 's' | 't' | 'p' | 'q'
+                            )
+                        });
+                    if is_swizzle && field.chars().count() >= 2 {
+                        let wgsl_field = swizzle_field(field);
+                        let base = &target[..dot];
+                        // Determine swizzle shape from field length
+                        let sw_shape = match wgsl_field.len() {
+                            2 => Shape::V2,
+                            3 => Shape::V3,
+                            4 => Shape::V4,
+                            _ => tsh.clone(),
+                        };
+                        let value = if matches!(op, AssignOp::Eq) {
+                            coerce(rv, rsh, sw_shape.clone())
+                        } else {
+                            let rv2 = if is_matrix(&rsh) {
+                                rv
+                            } else {
+                                coerce(rv, rsh, sw_shape.clone())
+                            };
+                            format!("({target} {} {rv2})", bin_sym(op))
+                        };
+                        let tmp = env.next_swizzle_tmp();
+                        env.hoist.borrow_mut().push(format!(
+                            "let {tmp}: {} = {value};",
+                            shape_wgsl(&sw_shape)
+                        ));
+                        for (i, ch) in wgsl_field.chars().enumerate() {
+                            env.hoist
+                                .borrow_mut()
+                                .push(format!("{base}.{ch} = {tmp}[{i}];"));
+                        }
+                        return Ok((target, tsh));
+                    }
+                }
+            }
             let rv = coerce(rv, rsh, tsh.clone());
             let sym = assign_sym(op);
             let line = if *op == AssignOp::Eq {
@@ -1559,7 +1650,11 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
         "normalize" => Some(one(format!("normalize({})", a[0]))),
         "radians" => Some(one(format!("({} * 0.017453292519943295)", a[0]))),
         "degrees" => Some(one(format!("({} * 57.29577951308232)", a[0]))),
-        "saturate" => Some(one(format!("clamp({}, 0.0, 1.0)", a[0]))),
+        "saturate" => {
+            let zero = coerce("0.0".to_string(), Shape::S, common.clone());
+            let one_val = coerce("1.0".to_string(), Shape::S, common.clone());
+            Some(one(format!("clamp({}, {}, {})", a[0], zero, one_val)))
+        }
         "faceforward" => Some(one(format!("faceForward({}, {}, {})", a[0], a[1], a[2]))),
         "reflect" => {
             if common == Shape::S {
@@ -1634,19 +1729,33 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
 fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
     use BinOp::*;
     match op {
-        BitAnd | BitOr | BitXor | ShiftL | ShiftR => {
+        BitAnd | BitOr | BitXor => {
             let (ls, lsh) = texpr(l, env)?;
             let (rs, rsh) = texpr(r, env)?;
             let sym = match op {
                 BitAnd => "&",
                 BitOr => "|",
                 BitXor => "^",
-                ShiftL => "<<",
-                ShiftR => ">>",
                 _ => unreachable!(),
             };
             let c = format!(
                 "f32(i32({}) {sym} i32({}))",
+                scalarize(ls, lsh),
+                scalarize(rs, rsh)
+            );
+            Ok((c, Shape::S))
+        }
+        ShiftL | ShiftR => {
+            let (ls, lsh) = texpr(l, env)?;
+            let (rs, rsh) = texpr(r, env)?;
+            let sym = match op {
+                ShiftL => "<<",
+                ShiftR => ">>",
+                _ => unreachable!(),
+            };
+            // WGSL requires shift amount to be u32
+            let c = format!(
+                "f32(i32({}) {sym} u32({}))",
                 scalarize(ls, lsh),
                 scalarize(rs, rsh)
             );
@@ -1754,7 +1863,12 @@ fn lvalue(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
                 let w = sanitize(field);
                 Ok((format!("{b}.{w}"), sh))
             } else {
-                Ok((format!("{b}.{}", swizzle_field(field)), sh))
+                let w = swizzle_field(field);
+                if let Some(merged) = merge_swizzle_chain(&b, &w) {
+                    Ok((merged, sh))
+                } else {
+                    Ok((format!("{b}.{w}"), sh))
+                }
             }
         }
         Expr::Index { base, index } => {
@@ -1945,10 +2059,11 @@ fn emit_stmt(
                     let wgsl_field = swizzle_field(field);
                     if wgsl_field.chars().count() >= 2 {
                         let (rv, rsh) = texpr(rhs, env)?;
+                        let cur_raw = format!("{bv}.{wgsl_field}");
+                        let cur = merge_swizzle_chain(&bv, &wgsl_field).unwrap_or(cur_raw);
                         let value = if matches!(op, AssignOp::Eq) {
                             coerce(rv, rsh, sw_shape.clone())
                         } else {
-                            let cur = format!("{bv}.{wgsl_field}");
                             let rv2 = if is_matrix(&rsh) {
                                 rv
                             } else {
@@ -1964,7 +2079,10 @@ fn emit_stmt(
                             shape_wgsl(&sw_shape)
                         );
                         for (i, ch) in wgsl_field.chars().enumerate() {
-                            let _ = writeln!(wgsl, "{indent}{bv}.{ch} = {tmp}[{i}];");
+                            let ch_str = ch.to_string();
+                            let target_ch = merge_swizzle_chain(&bv, &ch_str)
+                                .unwrap_or(format!("{bv}.{ch}"));
+                            let _ = writeln!(wgsl, "{indent}{target_ch} = {tmp}[{i}];");
                         }
                         return Ok(());
                     }
