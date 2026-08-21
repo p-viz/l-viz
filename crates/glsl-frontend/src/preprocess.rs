@@ -1,20 +1,4 @@
-//! A small preprocessor for the GLSL subset used in ISF shader bodies.
-//!
-//! ISF shaders routinely guard blocks with C-style directives (`#if 1`,
-//! `#if defined(...)`, `#ifdef`, `#else`, `#elif`, `#endif`), define macros
-//! (`#define PI 3.141592`), and declare a GLSL version (`#version 450 core`).
-//! Rather than carry directives into a WGSL-agnostic AST, we resolve them
-//! textually before lexing/parsing:
-//!
-//! - `#version NNN` is recorded and the line is dropped.
-//! - `#if` / `#elif` / `#else` / `#endif` select a single branch.
-//! - `#ifdef` / `#ifndef` test whether a macro is defined.
-//! - `#define NAME tokens` records object-like macros; conflicting with
-//!   `#define NAME(params...) body` records function-like macros. Both are
-//!   substituted into the surviving code (object-like macros may have a complex
-//!   replacement body, and function-like macros expand their arguments).
-//! - `#include` / `#pragma` / `#extension` / `#precision` lines are dropped.
-//! - `#undef NAME` removes a macro.
+//! A small preprocessor for the GLSL subset used in fragment shaders.
 
 use std::collections::HashMap;
 

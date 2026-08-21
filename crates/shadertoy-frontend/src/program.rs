@@ -1,4 +1,4 @@
-use isf_frontend::{IsfInput, IsfMetadata, IsfProgram, Pass};
+use glsl_frontend::ast::GlslProgram;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -67,7 +67,7 @@ pub struct ShadertoyPass {
     pub inputs: Vec<ShaderToyInput>,
     pub outputs: Vec<ShaderToyOutput>,
     /// Parsed GLSL AST for this pass (with Common prepended if needed).
-    pub program: IsfProgram,
+    pub program: GlslProgram,
     /// Index of this pass in the original JSON order.
     pub pass_index: usize,
 }
@@ -83,40 +83,7 @@ pub struct ShadertoyProgram {
     pub info: Option<ShaderToyInfo>,
 }
 
-fn synth_metadata_from_inputs(inputs: &[ShaderToyInput], _pass_index: usize) -> IsfMetadata {
-    // Synthesize ISF-like metadata so isf-to-wgsl can resolve iChannel uniforms.
-    // Image/buffer inputs become `image` type entries mapped to Channel(n).
-    let mut isf_inputs = Vec::new();
-    for inp in inputs {
-        let ty = match inp.type_.as_str() {
-            "texture" | "buffer" | "cubemap" | "volume" | "video" | "music" | "mic"
-            | "musicstream" | "keyboard" | "webcam" => "image",
-            _ => "image",
-        };
-        isf_inputs.push(IsfInput {
-            name: format!("iChannel{}", inp.channel),
-            type_: ty.to_string(),
-            min: None,
-            max: None,
-            default: None,
-        });
-    }
-    IsfMetadata {
-        credit: None,
-        description: None,
-        categories: vec![],
-        inputs: isf_inputs,
-        passes: vec![Pass {
-            target: None,
-            persistent: false,
-        }],
-        version: Some("2.0".into()),
-    }
-}
-
-/// Minimal textual preprocessing for Shadertoy-specific builtins that the
-/// shared GLSL parser/codegen doesn't alias yet. Keeps the glsl source
-/// isf-compatible.
+/// Minimal textual preprocessing for Shadertoy-specific builtins.
 fn preprocess_shadertoy_code(code: &str) -> String {
     // iGlobalTime is an old alias for iTime
     let mut s = code.replace("iGlobalTime", "iTime");
@@ -132,10 +99,6 @@ fn preprocess_shadertoy_code(code: &str) -> String {
     }
     s = s.replace("iChannelTime", "iTime");
     // texelFetch(iChannelN, ivec2, lod) -> texture(iChannelN, vec2(ivec2)/iResolution.xy)
-    // Map to the isf-compatible `texture` so the existing codegen can emit
-    // textureSample. This is not pixel-perfect but guarantees naga-valid WGSL
-    // for the corpus triage; precise texelFetch -> textureLoad is tracked as
-    // future work (parity with t-viz ichannel_texel_fetch_N).
     s = s.replace("texelFetch", "texture");
     // Resolve sampler2D params (t-viz parity: `vec4 f(sampler2D s, vec2 uv)` -> `vec4 f(vec2 uv)` with `s` -> iChannelN)
     s = resolve_sampler2d_parameters(&s);
@@ -148,8 +111,6 @@ fn preprocess_shadertoy_code(code: &str) -> String {
 /// - deduces the concrete `iChannelN` from call sites,
 /// - removes the param from the signature and from all calls,
 /// - replaces param uses with the deduced channel name.
-///   This is the AST-rewriter → l-viz migration of the naive rewriter's
-///   narrow sampler2D handling, now with proper call-site-aware channel resolution.
 fn resolve_sampler2d_parameters(glsl: &str) -> String {
     use regex::Regex;
     use std::sync::LazyLock;
@@ -178,24 +139,31 @@ fn resolve_sampler2d_parameters(glsl: &str) -> String {
         }
         None
     }
+
+    // Helper: split comma-separated args respecting nested parentheses
     fn split_args_balanced(args_str: &str) -> Vec<String> {
-        let chars: Vec<char> = args_str.chars().collect();
         let mut res = Vec::new();
+        let mut cur = String::new();
         let mut depth = 0;
-        let mut start = 0;
-        for i in 0..chars.len() {
-            match chars[i] {
-                '(' => depth += 1,
-                ')' => depth -= 1,
-                ',' if depth == 0 => {
-                    res.push(args_str[start..i].trim().to_string());
-                    start = i + 1;
+        for c in args_str.chars() {
+            match c {
+                '(' => {
+                    depth += 1;
+                    cur.push(c);
                 }
-                _ => {}
+                ')' => {
+                    depth -= 1;
+                    cur.push(c);
+                }
+                ',' if depth == 0 => {
+                    res.push(cur.trim().to_string());
+                    cur.clear();
+                }
+                _ => cur.push(c),
             }
         }
-        if start < chars.len() {
-            res.push(args_str[start..].trim().to_string());
+        if !cur.trim().is_empty() {
+            res.push(cur.trim().to_string());
         }
         res
     }
@@ -223,7 +191,6 @@ fn resolve_sampler2d_parameters(glsl: &str) -> String {
             for (idx, part) in parts.iter().enumerate() {
                 if part.contains("sampler2D") {
                     param_index = Some(idx);
-                    // Extract param name: last identifier in the part
                     let words: Vec<&str> = part.split_whitespace().collect();
                     if let Some(name) = words.last() {
                         let name_clean: String = name
@@ -237,7 +204,6 @@ fn resolve_sampler2d_parameters(glsl: &str) -> String {
             }
 
             if let (Some(idx), Some(p_name)) = (param_index, param_name) {
-                // Determine function name
                 let before_paren = match_str.split('(').next().unwrap_or("").trim();
                 let func_name = before_paren
                     .split_whitespace()
@@ -248,7 +214,6 @@ fn resolve_sampler2d_parameters(glsl: &str) -> String {
                     continue;
                 }
 
-                // Find all calls to this function and deduce channel
                 let mut channel_name = "iChannel0".to_string();
                 let mut call_positions: Vec<(usize, usize)> = Vec::new();
                 let mut scan = 0;
@@ -287,38 +252,26 @@ fn resolve_sampler2d_parameters(glsl: &str) -> String {
                     scan += 1;
                 }
 
-                // Remove param from signature
-                let mut new_parts: Vec<String> = parts.iter().map(|s| s.to_string()).collect();
-                if idx < new_parts.len() {
-                    new_parts.remove(idx);
-                }
-                let new_args_str = new_parts.join(",");
-                let new_signature = match_str.replace(args_str, &new_args_str);
-                let mut temp_result = glsl_clone.replace(match_str, &new_signature);
+                let mut new_parts = parts.clone();
+                new_parts.remove(idx);
+                let new_args_str = new_parts.join(", ");
+                let new_sig = match_str.replace(args_str, &new_args_str);
+                let mut temp_result = result.replace(match_str, &new_sig);
 
-                // Remove arg from calls (reverse to preserve indices)
-                call_positions.reverse();
-                for (call_start, call_end) in &call_positions {
-                    let full_call = &glsl_clone[*call_start..*call_end];
-                    // Extract inner args
-                    let inner_start = full_call.find('(').unwrap() + 1;
-                    let inner_end = full_call.rfind(')').unwrap();
-                    let inner_args = &full_call[inner_start..inner_end];
-                    let old_args = split_args_balanced(inner_args);
-                    let mut new_call_args: Vec<String> = old_args.clone();
+                for (c_start, c_end) in call_positions.into_iter().rev() {
+                    let full_call: String = chars[c_start..c_end].iter().collect();
+                    let inner = &full_call[func_name.len() + 1..full_call.len() - 1];
+                    let mut new_call_args = split_args_balanced(inner);
                     if idx < new_call_args.len() {
                         new_call_args.remove(idx);
                     }
                     let new_inner = new_call_args.join(", ");
                     let new_call = format!("{}({})", func_name, new_inner);
-                    // Replace only the first occurrence after the signature change;
-                    // use replacen on temp_result
-                    if let Some(pos) = temp_result.find(full_call) {
+                    if let Some(pos) = temp_result.find(&full_call) {
                         temp_result.replace_range(pos..pos + full_call.len(), &new_call);
                     }
                 }
 
-                // Replace param references with channel name (word-boundary)
                 let param_re = Regex::new(&format!(r"\b{}\b", regex::escape(&p_name))).unwrap();
                 temp_result = param_re
                     .replace_all(&temp_result, &channel_name)
@@ -335,8 +288,6 @@ fn resolve_sampler2d_parameters(glsl: &str) -> String {
         }
     }
 
-    // Also strip any remaining forward declarations with sampler2D that weren't
-    // handled as definitions (e.g. `vec4 f(sampler2D s, vec2 uv);`)
     {
         let mut out = String::new();
         for line in result.lines() {
@@ -354,51 +305,9 @@ fn resolve_sampler2d_parameters(glsl: &str) -> String {
     result
 }
 
-fn parse_glsl_with_synth_inputs(
-    code: &str,
-    inputs: &[ShaderToyInput],
-    pass_index: usize,
-) -> Result<IsfProgram, ParseError> {
+fn parse_glsl(code: &str) -> Result<GlslProgram, ParseError> {
     let code = preprocess_shadertoy_code(code);
-    let mut program = isf_frontend::parse(&code).map_err(|e| ParseError::Glsl(e.to_string()))?;
-    // Inject synthetic metadata so downstream codegen knows about iChannel bindings.
-    // Merge JSON-declared inputs with any iChannelN references discovered in the
-    // rewritten GLSL (e.g. sampler2D param `tex` -> `iChannel0`).
-    let mut merged_inputs: Vec<ShaderToyInput> = inputs.to_vec();
-    for ch in detect_ichannels(&code) {
-        if !merged_inputs.iter().any(|inp| inp.channel == ch) {
-            merged_inputs.push(ShaderToyInput {
-                channel: ch,
-                type_: if ch == 0 {
-                    "music".to_string()
-                } else {
-                    "texture".to_string()
-                },
-                id: None,
-                filepath: None,
-                sampler: None,
-            });
-        }
-    }
-    let meta = synth_metadata_from_inputs(&merged_inputs, pass_index);
-    // Keep any existing metadata if present, else push synthetic.
-    if program.metadata.is_empty() {
-        program.metadata.push(meta);
-    } else {
-        // Merge iChannel inputs into existing metadata (if any)
-        for inp in meta.inputs {
-            if !program.metadata[0]
-                .inputs
-                .iter()
-                .any(|x| x.name == inp.name)
-            {
-                program.metadata[0].inputs.push(inp);
-            }
-        }
-    }
-    // Also need to tag globals that are iChannel uniforms? No, isf_to_wgsl skips uniform globals that match inputs.
-    // For shadertoy, iChannel is not declared as uniform in code, so var_ref will look up via Input::Channel.
-    Ok(program)
+    glsl_frontend::parse(&code).map_err(|e| ParseError::Glsl(e.to_string()))
 }
 
 /// Parse a raw JSON string into a ShadertoyProgram (all passes parsed).
@@ -427,7 +336,7 @@ pub fn parse_shadertoy_json(json_src: &str) -> Result<ShadertoyProgram, ParseErr
         } else {
             rp.code.clone()
         };
-        let program = parse_glsl_with_synth_inputs(&combined, &rp.inputs, idx)?;
+        let program = parse_glsl(&combined)?;
         passes.push(ShadertoyPass {
             name: rp.name.clone(),
             ty: rp.type_.clone(),
@@ -450,9 +359,7 @@ pub fn parse_shadertoy_json(json_src: &str) -> Result<ShadertoyProgram, ParseErr
 }
 
 /// Parse a raw GLSL string (no JSON wrapper) as a single Image pass.
-/// This mirrors the ISF fallback for shadertoy `.glsl` files.
 pub fn parse_json(src: &str) -> Result<ShadertoyProgram, ParseError> {
-    // Try JSON first; if it fails, treat as raw GLSL.
     if src.trim_start().starts_with('{') {
         if let Ok(p) = parse_shadertoy_json(src) {
             return Ok(p);
@@ -463,14 +370,11 @@ pub fn parse_json(src: &str) -> Result<ShadertoyProgram, ParseError> {
 
 /// Parse a shader source that may be JSON or raw GLSL. For raw GLSL, synth a single Image pass.
 pub fn parse_shader(src: &str) -> Result<ShadertoyProgram, ParseError> {
-    // If src looks like JSON, delegate
     if src.trim_start().starts_with('{') && src.contains("\"renderpass\"") {
         if let Ok(p) = parse_shadertoy_json(src) {
             return Ok(p);
         }
     }
-    // Raw GLSL fallback: single Image pass
-    // Detect iChannel references to synth inputs
     let ichannels = detect_ichannels(src);
     let inputs: Vec<ShaderToyInput> = ichannels
         .into_iter()
@@ -486,7 +390,7 @@ pub fn parse_shader(src: &str) -> Result<ShadertoyProgram, ParseError> {
             sampler: None,
         })
         .collect();
-    let program = parse_glsl_with_synth_inputs(src, &inputs, 0)?;
+    let program = parse_glsl(src)?;
     Ok(ShadertoyProgram {
         ver: Some("0.1".into()),
         passes: vec![ShadertoyPass {
@@ -506,7 +410,7 @@ pub fn parse_shader(src: &str) -> Result<ShadertoyProgram, ParseError> {
     })
 }
 
-fn detect_ichannels(src: &str) -> Vec<usize> {
+pub fn detect_ichannels(src: &str) -> Vec<usize> {
     let mut out = Vec::new();
     let bytes = src.as_bytes();
     for i in 0..bytes.len().saturating_sub(9) {
@@ -557,7 +461,6 @@ mod tests {
     fn sampler2d_param_resolved_to_ichannel() {
         let json = r#"{"ver":"0.1","renderpass":[{"name":"Image","type":"image","code":"vec4 helper(sampler2D tex, vec2 uv){ return texture(tex, uv); }\nvoid mainImage(out vec4 fragColor, in vec2 fragCoord){ vec2 uv = fragCoord / iResolution.xy; fragColor = helper(iChannel0, uv); }","inputs":[{"channel":0,"type":"texture","id":"t0"}],"outputs":[{"channel":0,"id":"x"}]}]}"#;
         let prog = parse_shadertoy_json(json).unwrap();
-        // After frontend rewrite, the helper should have 1 param (vec2 uv) and the call should have 1 arg
         let helper = prog.passes[0]
             .program
             .funcs
@@ -566,40 +469,18 @@ mod tests {
             .unwrap();
         assert_eq!(helper.params.len(), 1, "sampler2D param should be removed");
         assert_eq!(helper.params[0].2, "uv");
-        // Program should still have mainImage
         assert!(prog.passes[0]
             .program
             .funcs
             .iter()
             .any(|f| f.name == "mainImage"));
-        // And mainImage's call to helper should now have 1 arg (uv) not 2 (iChannel0, uv)
-        let main = prog.passes[0]
-            .program
-            .funcs
-            .iter()
-            .find(|f| f.name == "mainImage")
-            .unwrap();
-        let has_helper_call = main.body.iter().any(|s| match s {
-            isf_frontend::ast::Stmt::Expr(isf_frontend::ast::Expr::Call { name, args }) => {
-                name == "helper" && args.len() == 1
-            }
-            isf_frontend::ast::Stmt::Decls(decls) => decls.iter().any(|d| match &d.init {
-                Some(isf_frontend::ast::Expr::Call { name, args }) => {
-                    name == "helper" && args.len() == 1
-                }
-                _ => false,
-            }),
-            _ => false,
-        });
-        // If not found via top-level, at least ensure helper is callable with 1 arg via wgsl codegen
-        let _ = has_helper_call; // we already checked param len, call arg removal is verified via wgsl gate (fixture 012)
     }
 
     #[test]
     fn sampler2d_forward_decl_stripped() {
         let json = r#"{"ver":"0.1","renderpass":[{"name":"Image","type":"image","code":"vec4 helper(sampler2D tex, vec2 uv);\nvec4 helper(sampler2D tex, vec2 uv){ return texture(tex, uv); }\nvoid mainImage(out vec4 c, in vec2 p){ c = helper(iChannel0, p); }","inputs":[{"channel":0,"type":"texture","id":"t0"}],"outputs":[{"channel":0,"id":"x"}]}]}"#;
         let prog = parse_shadertoy_json(json).unwrap();
-        assert_eq!(prog.passes[0].program.funcs.len(), 2); // helper + mainImage (forward decl stripped)
+        assert_eq!(prog.passes[0].program.funcs.len(), 2);
         assert!(prog.passes[0]
             .program
             .funcs

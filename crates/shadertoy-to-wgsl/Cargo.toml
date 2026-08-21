@@ -8,9 +8,9 @@ description = "Code generation from Shadertoy GLSL AST to naga-valid WGSL target
 
 [dependencies]
 thiserror.workspace = true
-isf-frontend.workspace = true
+glsl-frontend.workspace = true
 shadertoy-frontend.workspace = true
-isf-to-wgsl.workspace = true
+glsl-to-wgsl.workspace = true
 
 [dev-dependencies]
 naga.workspace = true

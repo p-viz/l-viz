@@ -1,12 +1,10 @@
-//! Recursive-descent parser for the GLSL subset used by ISF shaders.
+//! Recursive-descent parser for the GLSL subset used by fragment shaders.
 //!
 //! Parses the full program: top-level global declarations, user functions
 //! (including the `main` / `mainImage` entry points), and statement bodies.
-//! The `/*{ ... */` metadata header is extracted separately by
-//! [`crate::metadata`]; this parser consumes the preprocessed GLSL body.
 
 use crate::ast::{
-    AssignOp, BinOp, Decl, Expr, Function, Global, IsfProgram, RetTy, Stmt, Ty, UnOp,
+    AssignOp, BinOp, Decl, Expr, Function, Global, GlslProgram, RetTy, Stmt, Ty, UnOp,
 };
 use crate::token::{Sym, TokKind, Token};
 
@@ -20,8 +18,8 @@ pub enum ParseError {
 
 type Result<T> = std::result::Result<T, ParseError>;
 
-/// Parse a full ISF GLSL program.
-pub fn parse(src: &str) -> Result<IsfProgram> {
+/// Parse a full GLSL program.
+pub fn parse(src: &str) -> Result<GlslProgram> {
     // Resolve `#if / #else / #endif / #define / #version` directives first.
     let (processed, version) = crate::preprocess::preprocess(src);
     let toks = crate::token::lex(&processed).map_err(|_| ParseError::Unexpected {
@@ -209,9 +207,8 @@ pub fn parse(src: &str) -> Result<IsfProgram> {
         }
     }
 
-    Ok(IsfProgram {
+    Ok(GlslProgram {
         version,
-        metadata: Vec::new(),
         structs,
         globals,
         funcs,
@@ -796,7 +793,7 @@ impl Parser {
     }
 
     /// Parse a ternary/binary expression, then any trailing right-associative
-    /// assignmer chains (`a = b = c`, `c = cos(t)` as a call argument).
+    /// assignment chains (`a = b = c`, `c = cos(t)` as a call argument).
     fn assign_with_bp(&mut self, min_bp: u8) -> Result<Expr> {
         let mut e = self.ternary_with_bp(min_bp)?;
         while let Some(op) = self.peek_assign_op() {
@@ -1116,7 +1113,7 @@ fn ty_of(name: &str) -> Option<Ty> {
 mod tests {
     use super::*;
 
-    fn parse_ok(src: &str) -> IsfProgram {
+    fn parse_ok(src: &str) -> GlslProgram {
         parse(src).unwrap()
     }
 
@@ -1167,7 +1164,7 @@ mod tests {
         assert_eq!(p.version, Some(450));
         // `PI` is substituted by the preprocessor before parsing.
         let main_body = &p.funcs[0].body;
-        assert!(main_body.len() >= 1);
+        assert!(!main_body.is_empty());
     }
 
     #[test]

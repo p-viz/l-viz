@@ -3,21 +3,14 @@
 //! Shadertoy shaders are distributed as JSON (`{ ver, renderpass[{ name, type, code, inputs, outputs }] }`)
 //! where each `code` is a GLSL fragment containing `mainImage(out vec4, in vec2)`.
 //! The `Common` pass (type `"common"`) holds helper code prepended to every other pass.
-//!
-//! This crate reuses `isf-frontend`'s lexer/preprocessor/AST/parser for the GLSL subset
-//! (the two formats share the same language). A [`ShadertoyProgram`] is a collection of
-//! passes each with a parsed [`isf_frontend::IsfProgram`] plus the synthetic input metadata
-//! needed for codegen to resolve `iChannelN` textures.
 
 pub mod program;
 
-pub use isf_frontend::ast::{AssignOp, BinOp, Decl, Expr, Function, Global, RetTy, Stmt, Ty, UnOp};
-pub use isf_frontend::parser::ParseError as GlslParseError;
-pub use isf_frontend::{IsfInput, IsfMetadata, IsfProgram, Pass};
-pub use program::{
-    parse_json, parse_shader, parse_shadertoy_json, ParseError, ShaderToyInput, ShaderToyOutput,
-    ShadertoyPass, ShadertoyProgram,
+pub use glsl_frontend::ast::{
+    AssignOp, BinOp, Decl, Expr, Function, Global, GlslProgram, RetTy, Stmt, StructDef, Ty, UnOp,
 };
-
-/// Convenience re-export for codegen crates.
-pub use isf_frontend as isf_frontend_reexport;
+pub use glsl_frontend::parser::ParseError as GlslParseError;
+pub use program::{
+    detect_ichannels, parse_json, parse_shader, parse_shadertoy_json, ParseError, ShaderToyInfo,
+    ShaderToyInput, ShaderToyOutput, ShadertoyPass, ShadertoyProgram,
+};

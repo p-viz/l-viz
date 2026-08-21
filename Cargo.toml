@@ -7,6 +7,8 @@ members = [
     "crates/hlsl-frontend",
     "crates/hlsl-to-wgsl",
     "crates/milk-ir",
+    "crates/glsl-frontend",
+    "crates/glsl-to-wgsl",
     "crates/isf-frontend",
     "crates/isf-to-wgsl",
     "crates/shadertoy-frontend",
@@ -31,6 +33,8 @@ nseel2-to-wgsl = { path = "crates/nseel2-to-wgsl" }
 hlsl-frontend = { path = "crates/hlsl-frontend" }
 hlsl-to-wgsl = { path = "crates/hlsl-to-wgsl" }
 milk-ir = { path = "crates/milk-ir" }
+glsl-frontend = { path = "crates/glsl-frontend" }
+glsl-to-wgsl = { path = "crates/glsl-to-wgsl" }
 isf-frontend = { path = "crates/isf-frontend" }
 isf-to-wgsl = { path = "crates/isf-to-wgsl" }
 shadertoy-frontend = { path = "crates/shadertoy-frontend" }

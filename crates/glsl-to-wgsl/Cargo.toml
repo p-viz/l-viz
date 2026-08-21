@@ -1,0 +1,14 @@
+[package]
+name = "glsl-to-wgsl"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "GLSL AST to naga-valid WGSL lowerer targeting the frozen render contract."
+
+[dependencies]
+thiserror.workspace = true
+glsl-frontend.workspace = true
+
+[dev-dependencies]
+naga.workspace = true
