@@ -1,0 +1,13 @@
+[package]
+name = "glsl-frontend"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "GLSL lexer/parser/AST for fragment shaders targeting WGSL transpilation."
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+insta.workspace = true

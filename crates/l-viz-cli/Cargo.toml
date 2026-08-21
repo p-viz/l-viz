@@ -15,6 +15,8 @@ serde_json.workspace = true
 naga.workspace = true
 isf-frontend.workspace = true
 isf-to-wgsl.workspace = true
+shadertoy-frontend.workspace = true
+shadertoy-to-wgsl.workspace = true
 rayon = "1"
 
 [dev-dependencies]

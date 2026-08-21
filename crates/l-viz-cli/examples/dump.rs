@@ -1,5 +1,5 @@
 //! Debug: dump a preset's block sources and per-block errors.
-//! Run: cargo run -p webgpu-milk-cli --example dump -- <file.milk> [warp|composite]
+//! Run: cargo run -p l-viz-cli --example dump -- <file.milk> [warp|composite]
 
 use l_viz::transpile;
 

@@ -1,0 +1,16 @@
+[package]
+name = "shadertoy-to-wgsl"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Code generation from Shadertoy GLSL AST to naga-valid WGSL targeting the frozen render contract."
+
+[dependencies]
+thiserror.workspace = true
+glsl-frontend.workspace = true
+shadertoy-frontend.workspace = true
+glsl-to-wgsl.workspace = true
+
+[dev-dependencies]
+naga.workspace = true

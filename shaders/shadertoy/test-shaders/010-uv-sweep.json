@@ -1,0 +1,14 @@
+{
+  "ver": "0.1",
+  "info": { "id": "010-uv-sweep", "name": "010-uv-sweep", "username": "l-viz" },
+  "renderpass": [
+    {
+      "name": "Image",
+      "type": "image",
+      "code": "void mainImage(out vec4 fragColor, in vec2 fragCoord){ vec2 uv = fragCoord / iResolution.xy; fragColor = vec4(uv, 0.0, 1.0); }",
+      "inputs": [],
+      "outputs": [{ "channel": 0, "id": "4dfGRr" }],
+      "description": "010: fragCoord normalized sweep"
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "ver": "0.1",
+  "info": { "id": "070-ichannel", "name": "070-ichannel", "username": "l-viz" },
+  "renderpass": [
+    {
+      "name": "Image",
+      "type": "image",
+      "code": "void mainImage(out vec4 fragColor, in vec2 fragCoord){ vec2 uv = fragCoord / iResolution.xy; vec4 c0 = texture(iChannel0, uv); vec4 c1 = texture(iChannel1, uv * 0.5); fragColor = mix(c0, c1, 0.5); }",
+      "inputs": [
+        { "channel": 0, "type": "texture", "id": "tex0", "filepath": "/presets/tex0.png" },
+        { "channel": 1, "type": "texture", "id": "tex1", "filepath": "/presets/tex1.png" }
+      ],
+      "outputs": [{ "channel": 0, "id": "4dfGRr" }],
+      "description": "070: iChannel texture sampling"
+    }
+  ]
+}

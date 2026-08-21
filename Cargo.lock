@@ -3,6 +3,15 @@
 version = 4
 
 [[package]]
+name = "aho-corasick"
+version = "1.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "anstream"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -252,6 +261,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "glsl-frontend"
+version = "0.1.0"
+dependencies = [
+ "insta",
+ "thiserror",
+]
+
+[[package]]
+name = "glsl-to-wgsl"
+version = "0.1.0"
+dependencies = [
+ "glsl-frontend",
+ "naga",
+ "thiserror",
+]
+
+[[package]]
 name = "half"
 version = "2.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -329,6 +355,7 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 name = "isf-frontend"
 version = "0.1.0"
 dependencies = [
+ "glsl-frontend",
  "naga",
  "serde",
  "serde_json",
@@ -339,6 +366,7 @@ dependencies = [
 name = "isf-to-wgsl"
 version = "0.1.0"
 dependencies = [
+ "glsl-to-wgsl",
  "isf-frontend",
  "naga",
  "thiserror",
@@ -354,6 +382,8 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 name = "l-viz"
 version = "0.1.0"
 dependencies = [
+ "glsl-frontend",
+ "glsl-to-wgsl",
  "hlsl-frontend",
  "hlsl-to-wgsl",
  "isf-frontend",
@@ -363,6 +393,8 @@ dependencies = [
  "naga",
  "nseel2",
  "nseel2-to-wgsl",
+ "shadertoy-frontend",
+ "shadertoy-to-wgsl",
  "thiserror",
 ]
 
@@ -382,6 +414,8 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "shadertoy-frontend",
+ "shadertoy-to-wgsl",
 ]
 
 [[package]]
@@ -560,6 +594,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "regex"
+version = "1.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f020237b6c8eed93db2e2cb53c00c60a8e1bc73da7d073199a1180401450218d"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
+name = "regex-automata"
+version = "0.4.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ad8553b9b26413251cbf30e620595c7a41b3887f03da04579c0e6b0d6a06b4b2"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-syntax",
+]
+
+[[package]]
+name = "regex-syntax"
+version = "0.8.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
+
+[[package]]
 name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -619,6 +682,29 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "shadertoy-frontend"
+version = "0.1.0"
+dependencies = [
+ "glsl-frontend",
+ "naga",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "shadertoy-to-wgsl"
+version = "0.1.0"
+dependencies = [
+ "glsl-frontend",
+ "glsl-to-wgsl",
+ "naga",
+ "shadertoy-frontend",
+ "thiserror",
 ]
 
 [[package]]

@@ -1,0 +1,14 @@
+{
+  "ver": "0.1",
+  "info": { "id": "013-sampler2d-forward", "name": "013-sampler2d-forward", "username": "l-viz" },
+  "renderpass": [
+    {
+      "name": "Image",
+      "type": "image",
+      "code": "vec4 helper(sampler2D tex, vec2 uv);\nvec4 helper(sampler2D tex, vec2 uv) { return texture(tex, uv * 2.0); }\nvoid mainImage(out vec4 fragColor, in vec2 fragCoord) { vec2 uv = fragCoord / iResolution.xy; fragColor = helper(iChannel0, uv); }",
+      "inputs": [{ "channel": 0, "type": "texture", "id": "tex0", "filepath": "/presets/tex0.png" }],
+      "outputs": [{ "channel": 0, "id": "4dfGRr" }],
+      "description": "013: sampler2D forward declaration stripped and param resolved"
+    }
+  ]
+}

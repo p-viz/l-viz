@@ -1,11 +1,4 @@
-//! Tokenizer for the GLSL subset used in ISF (Interactive Shader Format 2.x)
-//! shader bodies.
-//!
-//! ISF shaders are (a widely-used subset of) GLSL: `#version`/`#define`
-//! directives (resolved by [`preprocess`] before lexing), global
-//! declarations, user-defined functions, and a `main` (or `mainImage`) entry.
-//! The tokenizer here is intentionally syntax-compatible with the whole
-//! C-family surface ISF shaders actually use.
+//! Tokenizer for the GLSL subset used in fragment shaders.
 
 /// A single lexed token. `pos` is the byte offset in the source.
 #[derive(Debug, Clone, PartialEq)]
