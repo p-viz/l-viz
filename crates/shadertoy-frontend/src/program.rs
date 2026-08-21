@@ -120,7 +120,16 @@ fn synth_metadata_from_inputs(inputs: &[ShaderToyInput], _pass_index: usize) -> 
 fn preprocess_shadertoy_code(code: &str) -> String {
     // iGlobalTime is an old alias for iTime
     let mut s = code.replace("iGlobalTime", "iTime");
-    // iChannelTime[i] -> iTime (t-viz preamble fills iChannelTime with iTime)
+    // iChannelTime[i] -> iTime (t-viz preamble fills iChannelTime with iTime).
+    // Handle indexed form first so `iChannelTime[0]` does not become `iTime[0]` (scalar indexing).
+    {
+        use regex::Regex;
+        use std::sync::LazyLock;
+        static RE_ICHANNELTIME_INDEXED: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"iChannelTime\s*\[\s*\d+\s*\]").expect("RE_ICHANNELTIME_INDEXED valid")
+        });
+        s = RE_ICHANNELTIME_INDEXED.replace_all(&s, "iTime").to_string();
+    }
     s = s.replace("iChannelTime", "iTime");
     // texelFetch(iChannelN, ivec2, lod) -> texture(iChannelN, vec2(ivec2)/iResolution.xy)
     // Map to the isf-compatible `texture` so the existing codegen can emit

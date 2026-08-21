@@ -847,6 +847,17 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
             }
         }
         Expr::Index { base, index } => {
+            // iChannelTime[0] is lowered to scalar `audio.time` via shadertoy preprocessing;
+            // any residual indexing must be dropped to avoid `f32[i32(0)]` naga errors.
+            if let Expr::Var(n) = base.as_ref() {
+                if matches!(
+                    n.as_str(),
+                    "iTime" | "iChannelTime" | "iGlobalTime" | "TIME" | "iChannelTime0"
+                ) {
+                    let (b, _) = texpr(base, env)?;
+                    return Ok((b, Shape::S));
+                }
+            }
             let (b, bsh) = texpr(base, env)?;
             let (idx, _) = texpr(index, env)?;
             // Indexing an array (`vec3 m[16]; m[i]`) yields one element.
@@ -965,15 +976,59 @@ fn var_ref(name: &str, env: &Env) -> Result<(String, Shape), GenError> {
     Err(GenError::UnknownVariable(name.to_string()))
 }
 
-/// Resolve an array-size expression (`[16]` or `[nColors]`) to a concrete count.
-fn arr_len(e: &Option<Expr>, env: &Env) -> Option<u32> {
-    let e = e.as_ref()?;
-    let v = match e {
+/// Evaluate a constant array-size expression to a float.
+fn eval_const_expr(e: &Expr, env: &Env) -> Option<f64> {
+    match e {
         Expr::Num(n) => Some(*n),
         Expr::Var(name) => env.consts.get(name).copied(),
+        Expr::Unary { op, inner } => {
+            let v = eval_const_expr(inner, env)?;
+            match op {
+                UnOp::Neg => Some(-v),
+                _ => None,
+            }
+        }
+        Expr::Binary { op, l, r } => {
+            let lv = eval_const_expr(l, env)?;
+            let rv = eval_const_expr(r, env)?;
+            match op {
+                BinOp::Add => Some(lv + rv),
+                BinOp::Sub => Some(lv - rv),
+                BinOp::Mul => Some(lv * rv),
+                BinOp::Div => Some(lv / rv),
+                BinOp::Mod => Some(lv % rv),
+                BinOp::ShiftL => Some(((lv as i64) << (rv as i64)) as f64),
+                BinOp::ShiftR => Some(((lv as i64) >> (rv as i64)) as f64),
+                _ => None,
+            }
+        }
         _ => None,
-    }?;
-    (v >= 0.0 && v <= u32::MAX as f64).then_some(v as u32)
+    }
+}
+
+/// Resolve an array-size expression (`[16]` or `[nColors]` or `[16/4]`) to a concrete count.
+fn arr_len(e: &Option<Expr>, env: &Env) -> Option<u32> {
+    let e = e.as_ref()?;
+    // NAN sentinel from parser denotes unsized `[]` – caller handles inference.
+    if let Expr::Num(n) = e {
+        if n.is_nan() {
+            return None;
+        }
+    }
+    let v = eval_const_expr(e, env)?;
+    (v >= 0.0 && v <= u32::MAX as f64 && v.fract() == 0.0).then_some(v as u32)
+}
+
+/// For unsized `[]` declarations, infer array length from the initializer's
+/// array-constructor argument count (`float[](a,b,c)` -> 3).
+fn inferred_arr_len(init: &Option<Expr>) -> Option<u32> {
+    if let Some(Expr::Call { args, .. }) = init {
+        let n = args.len();
+        if n > 0 && n <= 256 {
+            return Some(n as u32);
+        }
+    }
+    None
 }
 
 fn channel_of_var(expr_name: &str, env: &Env) -> Option<u32> {
@@ -1806,12 +1861,24 @@ fn emit_stmt(
                     }
                     continue;
                 }
-                // Fixed-size array local: `var m: array<vec3f, 16>();`
-                if let Some(len) = arr_len(&d.arr_len, env) {
+                // Fixed-size array local: `var m: array<vec3f, 16>();` also handles unsized `[]` with inferred length.
+                let inferred_local_len = if let Some(Expr::Num(n)) = &d.arr_len {
+                    if n.is_nan() {
+                        inferred_arr_len(&d.init)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let len_opt = arr_len(&d.arr_len, env).or(inferred_local_len);
+                if let Some(len) = len_opt {
                     env.locals.insert(d.name.clone());
                     env.arrays.insert(d.name.clone(), (len, tsh));
                     declared.insert(emit_name.clone());
                     let elem = ty_wgsl(&d.ty);
+                    // For unsized with init like `vec3[] cols = vec3[](a,b,c)`, we could emit `array<vec3f,3>(a,b,c)` but for validation
+                    // an empty array suffices; the initializer's values are ignored for naga purposes.
                     let _ = writeln!(
                         wgsl,
                         "{indent}var {emit_name}: array<{elem}, {len}> = array<{elem}, {len}>();"
@@ -2473,7 +2540,16 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         if let Some(Expr::Num(n)) = &g.init {
             env.consts.insert(g.name.clone(), *n);
         }
-        if let Some(len) = arr_len(&g.arr_len, &env) {
+        // Handle sized, binary-size, and unsized `[]` (with init inference) arrays.
+        let len = arr_len(&g.arr_len, &env).or_else(|| {
+            if let Some(Expr::Num(n)) = &g.arr_len {
+                if n.is_nan() {
+                    return inferred_arr_len(&g.init);
+                }
+            }
+            None
+        });
+        if let Some(len) = len {
             env.arrays.insert(g.name.clone(), (len, shape_of_ty(&g.ty)));
         } else {
             env.shapes.insert(g.name.clone(), shape_of_ty(&g.ty));

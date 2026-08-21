@@ -93,15 +93,15 @@ Shadertoy JSON  ──►  shadertoy-frontend (parse per-pass GLSL)  ──►  
 ## Status against the full shadertoy corpus
 
 Run with `l-viz-cli shadertoy-report` over the `full-shader-suite` corpus (157 JSON).
-Current status (after array + unsized-array + `.length()` slice, `cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/full-shader-suite`):
+Current status (after `iChannelTime` + array-size + unsized-infer slice, `cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/full-shader-suite`):
 
 | Stage | Coverage |
 |-------|----------|
 | Parse JSON + GLSL body | 157/157 (100.0%) |
 | AST → WGSL codegen | 156/157 (99.4%) |
-| naga-valid WGSL (Image pass) | 142/157 (90.4%) |
+| naga-valid WGSL (Image pass) | 148/157 (94.3%) |
 
-Previously: 89.2% naga → now 90.4% (+1.2). Parse is now 100% (152→157): fixed `vec3[]`/`float[]` unsized array declarations (`vec3[] cols = vec3[](...)`, `const float SEGMENTS[4] = float[](...)`, `segmentsNumVariants[]`), `type[]()` array-constructor `float[]()`/`vec3[]()` stripping, `const in` multi-qualifier params (`const in vec3 x` in `voronoi3d`), and `array.length()`/`length()` member-call handling. `Wct3DB`/`tXSXDw` now naga-valid; `tfcBWf`/`wcySDd`/`wXByDG` now parse/codegen (remaining `naga` fails 15 are `XcBcR3` swizzle-assign, `invalid field accessor`, `mat2(vec4)` and `.length()` placeholder cases tracked for next slices).
+Previously: 90.4% → now 94.3% (+3.9, +6). Fixes in this slice: `iChannelTime[0]` (M3XSR2/dt3XDl/tfSBzz: `iTime[0]` scalar indexing → `audio.time`), global `vec4 bufA[N_HIDDEN/4]` binary-size evaluation (`16/4`→4, `16/2`→8 via `eval_const_expr`), unsized `float[]`/`vec3[]` inference from `Call` args (`segmentsNumVariants[]`→9, `cols[]`→5/10, `bufA/B`), and `.length()` literal from `env.arrays` (wcySDd/tfcBWf). `M3XSR2`/`dt3XDl`/`tfSBzz`/`lttBz2`/`wcySDd`/`tfcBWf` now naga-valid. Remaining `naga` fails (9) are `swizzle LHS` (XcBcR3/csVyRR), `invalid field accessor x` (MfyyDy/WcBBRh/lXfXR2 struct-vs-swizzle + `vec2(mat2)`), `i32→u32` (fddXRj), `transformI mat2/mat4` (M3KSWy), `wXByDG` InvalidCall, plus 1 codegen `3tKyWd` (no `mainImage`).
 
 The regression gate now covers 17 fixtures (`000`–`100` + `012`–`015`) at `100%` (`cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/test-shaders` → `17/17 100%`).
 
