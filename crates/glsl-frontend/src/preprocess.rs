@@ -255,10 +255,19 @@ pub fn preprocess(src: &str) -> (String, Option<i32>) {
         lines.push(buf);
     }
 
-    for raw in lines {
+    for (idx, raw) in lines.into_iter().enumerate() {
+        let line_no = idx + 1;
         let Some((kind, arg)) = split_directive(&raw).filter(|(k, _)| !k.is_empty()) else {
             if emit {
-                let line = substitute(&raw, &macros);
+                let mut line = substitute(&raw, &macros);
+                // Built-in macros: __LINE__ expands to current line number (expansion site)
+                // __FILE__ and __VERSION__ are stubbed.
+                if line.contains("__LINE__") {
+                    line = replace_word(&line, "__LINE__", &line_no.to_string());
+                }
+                if line.contains("__FILE__") {
+                    line = replace_word(&line, "__FILE__", "0");
+                }
                 out.push_str(&line);
                 out.push('\n');
             }

@@ -38,7 +38,8 @@ pub use crate::config::{
     CustomUniformBlock, CustomUniformField, EntryConvention, GlslConfig, Shape,
 };
 use glsl_frontend::ast::{
-    AssignOp, BinOp, Expr, Function, Global, GlslProgram, RetTy, Stmt, StructDef, Ty, UnOp,
+    AssignOp, BinOp, Expr, FuncParam, Function, Global, GlslProgram, RetTy, Stmt, StructDef, Ty,
+    UnOp,
 };
 
 /// Errors produced while lowering to WGSL.
@@ -488,13 +489,17 @@ fn mat_dim(sh: &Shape) -> u32 {
 }
 
 fn max_shape(a: Shape, b: Shape) -> Shape {
-    if is_matrix(&a) || is_matrix(&b) {
-        return Shape::Mat(4);
-    }
-    if a.rank() >= b.rank() {
-        a
-    } else {
-        b
+    match (&a, &b) {
+        (Shape::Mat(m1), Shape::Mat(m2)) => Shape::Mat(*m1.max(m2)),
+        (Shape::Mat(m), _) => Shape::Mat(*m),
+        (_, Shape::Mat(m)) => Shape::Mat(*m),
+        _ => {
+            if a.rank() >= b.rank() {
+                a
+            } else {
+                b
+            }
+        }
     }
 }
 
@@ -549,7 +554,7 @@ struct FuncSig {
     /// Whether the GLSL function returns `void` (used so statement-level
     /// calls emit a bare `f();` rather than an invalid `_ = f();`).
     is_void: bool,
-    params: Vec<(String, Ty, String)>,
+    params: Vec<FuncParam>,
     /// The unique WGSL function name this overload is emitted under.
     emit: String,
 }
@@ -578,6 +583,8 @@ struct Env {
     consts: BTreeMap<String, f64>,
     /// Local variables and function parameters currently in scope.
     locals: BTreeSet<String>,
+    /// User-declared private module variables.
+    private_globals: BTreeSet<String>,
     /// Pointer parameters (`ptr<function, T>`) for `out`/`inout` function arguments.
     ptrs: BTreeSet<String>,
     /// Active render pass index (for ISF multi-pass `PASSINDEX` evaluation).
@@ -636,6 +643,108 @@ fn swizzle_field(field: &str) -> String {
             other => other,
         })
         .collect()
+}
+
+fn is_swizzle(s: &str) -> bool {
+    if s.is_empty() || s.len() > 4 {
+        return false;
+    }
+    s.chars().all(|c| matches!(c, 'x' | 'y' | 'z' | 'w'))
+        || s.chars().all(|c| matches!(c, 'r' | 'g' | 'b' | 'a'))
+        || s.chars().all(|c| matches!(c, 's' | 't' | 'p' | 'q'))
+}
+
+fn expr_shape(e: &Expr, env: &Env) -> Shape {
+    match e {
+        Expr::Num(_) => Shape::S,
+        Expr::Bool(_) => Shape::S,
+        Expr::Var(n) => {
+            if matches!(n.as_str(), "gl_FragColor" | "fragColor" | "gl_FragCoord")
+                || env.entry_color.as_deref() == Some(n)
+            {
+                Shape::V4
+            } else if matches!(n.as_str(), "fragCoord") || env.entry_coord.as_deref() == Some(n) {
+                Shape::V2
+            } else if let Some(Input::Uniform { shape, .. }) = env.input(n) {
+                shape.clone()
+            } else {
+                env.get(n)
+            }
+        }
+        Expr::Member { base, field } => {
+            let bs = expr_shape(base, env);
+            member_shape(&bs, field, env)
+        }
+        Expr::Index { base, .. } => {
+            let bs = expr_shape(base, env);
+            match base.as_ref() {
+                Expr::Var(n) => env
+                    .arrays
+                    .get(n)
+                    .map(|(_, e)| e.clone())
+                    .unwrap_or(Shape::S),
+                _ => match bs {
+                    Shape::Mat(2) => Shape::V2,
+                    Shape::Mat(3) => Shape::V3,
+                    Shape::Mat(4) => Shape::V4,
+                    _ => Shape::S,
+                },
+            }
+        }
+        Expr::Call { name, .. } => {
+            if let Some(ty) = ctor_ty(name) {
+                shape_of_ty(&ty)
+            } else if let Some(sigs) = env.funcs.get(name) {
+                sigs.first().map(|s| s.ret.clone()).unwrap_or(Shape::S)
+            } else {
+                Shape::S
+            }
+        }
+        _ => Shape::S,
+    }
+}
+
+fn is_swizzle_expr(e: &Expr, env: &Env) -> bool {
+    match e {
+        Expr::Member {
+            base: inner_base,
+            field: inner_field,
+        } => {
+            let inner_sh = expr_shape(inner_base, env);
+            !matches!(inner_sh, Shape::Struct(_)) && is_swizzle(inner_field)
+        }
+        Expr::Var(n) => n == "fragCoord" || env.entry_coord.as_deref() == Some(n),
+        _ => false,
+    }
+}
+
+/// If `base` is a swizzle like `frag_coord.xy` and `field` is a swizzle like `x` or `yx`,
+/// merge them into a single swizzle on the ultimate base (e.g. `frag_coord.xy` + `x` -> `frag_coord.x`).
+/// Returns None if not a swizzle chain.
+fn merge_swizzle_chain(base_target: &str, field: &str) -> Option<String> {
+    let dot = base_target.rfind('.')?;
+    let base = &base_target[..dot];
+    let base_swizzle_raw = &base_target[dot + 1..];
+    if !is_swizzle(base_swizzle_raw) || !is_swizzle(field) {
+        return None;
+    }
+    let base_swizzle = swizzle_field(base_swizzle_raw);
+    let field_swizzle = swizzle_field(field);
+    let mut result = String::new();
+    for ch in field_swizzle.chars() {
+        let idx = match ch {
+            'x' => 0,
+            'y' => 1,
+            'z' => 2,
+            'w' => 3,
+            _ => return None,
+        };
+        if idx >= base_swizzle.len() {
+            return None;
+        }
+        result.push(base_swizzle.chars().nth(idx).unwrap());
+    }
+    Some(format!("{base}.{result}"))
 }
 
 fn member_shape(b: &Shape, field: &str, env: &Env) -> Shape {
@@ -717,7 +826,7 @@ fn audio_builtin(name: &str, env: &Env) -> Option<(String, Shape)> {
         "i_audio_level_l" | "iAudioLevelL" => Some(("audio.i_audio_level_l".to_string(), Shape::S)),
         "i_audio_level_r" | "iAudioLevelR" => Some(("audio.i_audio_level_r".to_string(), Shape::S)),
         "i_audio" | "iAudio" => Some(("audio.i_audio".to_string(), Shape::S)),
-        "FRAMEINDEX" | "iFrame" => Some(("i32(audio.time * 60.0)".to_string(), Shape::S)),
+        "FRAMEINDEX" | "iFrame" => Some(("floor(audio.time * 60.0)".to_string(), Shape::S)),
         "PASSINDEX" => Some((format!("{:.1}", env.pass_index), Shape::S)),
         "iSampleRate" => Some(("f32(audio.i_sample_rate)".to_string(), Shape::S)),
         "iMouse" => Some(("audio.i_mouse".to_string(), Shape::V4)),
@@ -781,7 +890,11 @@ fn global_to_skip(name: &str) -> bool {
 /// (e.g. `uniform vec2 mouse;`) is kept as a private module global instead of
 /// being silently dropped.
 fn skip_global(g: &Global, env: &Env) -> bool {
-    global_to_skip(&g.name) || (g.is_uniform && env.input(&g.name).is_some())
+    (g.is_uniform && (global_to_skip(&g.name) || env.input(&g.name).is_some()))
+        || matches!(
+            g.name.as_str(),
+            "gl_FragColor" | "fragColor" | "gl_FragCoord" | "fragCoord"
+        )
 }
 
 #[allow(clippy::too_many_lines)]
@@ -821,6 +934,11 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
                 ))
             } else {
                 let w = swizzle_field(field);
+                if is_swizzle_expr(base, env) {
+                    if let Some(merged) = merge_swizzle_chain(&b, &w) {
+                        return Ok((merged, sh));
+                    }
+                }
                 Ok((format!("{b}.{w}"), sh))
             }
         }
@@ -863,6 +981,46 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
             // expression's value is the assigned target's current value.
             let (target, tsh) = lvalue(lhs, env)?;
             let (rv, rsh) = texpr(rhs, env)?;
+            // Check if target is a swizzle assignment (WGSL forbids `a.xy += b`).
+            // Decompose into per-component assignments via a temporary.
+            if (is_swizzle_expr(lhs, env) || target.starts_with("frag_coord."))
+                && target.contains('.')
+            {
+                if let Some(dot) = target.rfind('.') {
+                    let field = &target[dot + 1..];
+                    if is_swizzle(field) && field.chars().count() >= 2 {
+                        let wgsl_field = swizzle_field(field);
+                        let base = &target[..dot];
+                        // Determine swizzle shape from field length
+                        let sw_shape = match wgsl_field.len() {
+                            2 => Shape::V2,
+                            3 => Shape::V3,
+                            4 => Shape::V4,
+                            _ => tsh.clone(),
+                        };
+                        let value = if matches!(op, AssignOp::Eq) {
+                            coerce(rv, rsh, sw_shape.clone())
+                        } else {
+                            let rv2 = if is_matrix(&rsh) {
+                                rv
+                            } else {
+                                coerce(rv, rsh, sw_shape.clone())
+                            };
+                            format!("({target} {} {rv2})", bin_sym(op))
+                        };
+                        let tmp = env.next_swizzle_tmp();
+                        env.hoist
+                            .borrow_mut()
+                            .push(format!("let {tmp}: {} = {value};", shape_wgsl(&sw_shape)));
+                        for (i, ch) in wgsl_field.chars().enumerate() {
+                            env.hoist
+                                .borrow_mut()
+                                .push(format!("{base}.{ch} = {tmp}[{i}];"));
+                        }
+                        return Ok((target, tsh));
+                    }
+                }
+            }
             let rv = coerce(rv, rsh, tsh.clone());
             let sym = assign_sym(op);
             let line = if *op == AssignOp::Eq {
@@ -921,6 +1079,12 @@ fn var_ref(name: &str, env: &Env) -> Result<(String, Shape), GenError> {
         return Ok((format!("(*p_{})", sanitize(name)), env.get(name)));
     }
     if env.locals.contains(name) {
+        if let Some((_, elem)) = env.arrays.get(name) {
+            return Ok((sanitize(name), elem.clone()));
+        }
+        return Ok((sanitize(name), env.get(name)));
+    }
+    if env.private_globals.contains(name) {
         if let Some((_, elem)) = env.arrays.get(name) {
             return Ok((sanitize(name), elem.clone()));
         }
@@ -1260,6 +1424,16 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
                 (Ty::Vec2, Shape::V4) => Some(format!("vec2f(({v}).rg)")),
                 (Ty::Vec2, Shape::V3) => Some(format!("vec2f(({v}).rg)")),
                 (Ty::Vec4, Shape::V3) => Some(format!("vec4f({v}, 1.0)")),
+                (Ty::Vec2, Shape::Mat(_)) => Some(format!("vec2f(({v})[0][0], ({v})[0][1])")),
+                (Ty::Vec3, Shape::Mat(_)) => {
+                    Some(format!("vec3f(({v})[0][0], ({v})[0][1], ({v})[0][2])"))
+                }
+                (Ty::Vec4, Shape::Mat(2)) => Some(format!(
+                    "vec4f(({v})[0][0], ({v})[0][1], ({v})[1][0], ({v})[1][1])"
+                )),
+                (Ty::Vec4, Shape::Mat(_)) => Some(format!(
+                    "vec4f(({v})[0][0], ({v})[0][1], ({v})[0][2], ({v})[0][3])"
+                )),
                 _ => None,
             };
             if let Some(o) = out {
@@ -1284,25 +1458,34 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
                 .iter()
                 .zip(&shapes)
                 .flat_map(|(p, sh)| {
-                    let n = match sh {
-                        Shape::S => 1,
-                        Shape::V2 => 2,
-                        Shape::V3 => 3,
-                        _ => 4,
-                    };
-                    let letters = match sh {
-                        Shape::S => "",
-                        Shape::V2 => "xy",
-                        Shape::V3 => "xyz",
-                        _ => "xyzw",
-                    };
-                    (0..n).map(move |i| {
-                        if letters.is_empty() {
-                            p.clone()
-                        } else {
-                            format!("({p}).{}", letters.chars().nth(i).unwrap())
+                    let mut comps = Vec::new();
+                    match sh {
+                        Shape::S => comps.push(p.clone()),
+                        Shape::V2 => {
+                            comps.push(format!("({p}).x"));
+                            comps.push(format!("({p}).y"));
                         }
-                    })
+                        Shape::V3 => {
+                            comps.push(format!("({p}).x"));
+                            comps.push(format!("({p}).y"));
+                            comps.push(format!("({p}).z"));
+                        }
+                        Shape::V4 => {
+                            comps.push(format!("({p}).x"));
+                            comps.push(format!("({p}).y"));
+                            comps.push(format!("({p}).z"));
+                            comps.push(format!("({p}).w"));
+                        }
+                        Shape::Mat(m) => {
+                            for c in 0..*m {
+                                for r in 0..*m {
+                                    comps.push(format!("({p})[{c}][{r}]"));
+                                }
+                            }
+                        }
+                        Shape::Struct(_) => comps.push(p.clone()),
+                    }
+                    comps
                 })
                 .collect();
             let mut comps: Vec<String> = comps_full.into_iter().take(target).collect();
@@ -1334,11 +1517,6 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
         parts.push(s);
     }
 
-    // Intrinsics.
-    if let Some(r) = intrinsic(lower.as_str(), args, env)? {
-        return Ok(r);
-    }
-
     // Struct constructor.
     if let Some(sdef) = env.structs.get(name).cloned() {
         let mut arg_exprs = Vec::new();
@@ -1366,7 +1544,7 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             let is_ptr = sig
                 .params
                 .get(i)
-                .map(|(qual, _, _)| qual == "out" || qual == "inout")
+                .map(|(qual, _, _, _)| qual == "out" || qual == "inout")
                 .unwrap_or(false);
             if is_ptr {
                 if let Some(Expr::Var(var_name)) = args.get(i) {
@@ -1380,7 +1558,7 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
                     let target_sh = sig
                         .params
                         .get(i)
-                        .map(|(_, ty, _)| shape_of_ty(ty))
+                        .map(|(_, ty, _, _)| shape_of_ty(ty))
                         .unwrap_or(arg_shapes[i].clone());
                     let p_coerced = coerce(p.clone(), arg_shapes[i].clone(), target_sh.clone());
                     env.hoist.borrow_mut().push(format!(
@@ -1390,18 +1568,32 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
                     coerced.push(format!("&{tmp}"));
                 }
             } else {
-                let target = sig
+                let is_array_param = sig
                     .params
                     .get(i)
-                    .map(|(_, ty, _)| shape_of_ty(ty))
-                    .unwrap_or(arg_shapes[i].clone());
-                coerced.push(coerce(p.clone(), arg_shapes[i].clone(), target));
+                    .map(|(_, _, _, a)| a.is_some())
+                    .unwrap_or(false);
+                if is_array_param {
+                    coerced.push(p.clone());
+                } else {
+                    let target = sig
+                        .params
+                        .get(i)
+                        .map(|(_, ty, _, _)| shape_of_ty(ty))
+                        .unwrap_or(arg_shapes[i].clone());
+                    coerced.push(coerce(p.clone(), arg_shapes[i].clone(), target));
+                }
             }
         }
         return Ok((
             format!("{}({})", sig.emit, coerced.join(", ")),
             sig.ret.clone(),
         ));
+    }
+
+    // Intrinsics.
+    if let Some(r) = intrinsic(lower.as_str(), args, env)? {
+        return Ok(r);
     }
 
     Err(GenError::UnknownFunction(name.to_string()))
@@ -1411,23 +1603,25 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
 /// use, from the argument shapes.
 fn resolve_overload<'a>(name: &str, arg_shapes: &[Shape], env: &'a Env) -> Option<&'a FuncSig> {
     let overloads = env.funcs.get(name)?;
-    Some(
-        overloads
-            .iter()
-            .find(|s| {
-                s.params.len() == arg_shapes.len()
-                    && s.params
-                        .iter()
-                        .zip(arg_shapes)
-                        .all(|((_, ty, _), sh)| shape_of_ty(ty) == *sh)
+    if let Some(sig) = overloads.iter().find(|s| {
+        s.params.len() == arg_shapes.len()
+            && s.params
+                .iter()
+                .zip(arg_shapes)
+                .all(|((_, ty, _, _), sh)| shape_of_ty(ty) == *sh)
+    }) {
+        return Some(sig);
+    }
+    if let Some(sig) = overloads.iter().find(|s| {
+        s.params.len() == arg_shapes.len()
+            && s.params.iter().zip(arg_shapes).all(|((_, ty, _, _), sh)| {
+                let psh = shape_of_ty(ty);
+                psh == *sh || (*sh == Shape::S && matches!(psh, Shape::V2 | Shape::V3 | Shape::V4))
             })
-            .or_else(|| {
-                overloads
-                    .iter()
-                    .find(|s| s.params.len() == arg_shapes.len())
-            })
-            .unwrap_or_else(|| overloads.first().unwrap()),
-    )
+    }) {
+        return Some(sig);
+    }
+    None
 }
 
 fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Shape)>, GenError> {
@@ -1559,7 +1753,11 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
         "normalize" => Some(one(format!("normalize({})", a[0]))),
         "radians" => Some(one(format!("({} * 0.017453292519943295)", a[0]))),
         "degrees" => Some(one(format!("({} * 57.29577951308232)", a[0]))),
-        "saturate" => Some(one(format!("clamp({}, 0.0, 1.0)", a[0]))),
+        "saturate" => {
+            let zero = coerce("0.0".to_string(), Shape::S, common.clone());
+            let one_val = coerce("1.0".to_string(), Shape::S, common.clone());
+            Some(one(format!("clamp({}, {}, {})", a[0], zero, one_val)))
+        }
         "faceforward" => Some(one(format!("faceForward({}, {}, {})", a[0], a[1], a[2]))),
         "reflect" => {
             if common == Shape::S {
@@ -1634,19 +1832,33 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
 fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
     use BinOp::*;
     match op {
-        BitAnd | BitOr | BitXor | ShiftL | ShiftR => {
+        BitAnd | BitOr | BitXor => {
             let (ls, lsh) = texpr(l, env)?;
             let (rs, rsh) = texpr(r, env)?;
             let sym = match op {
                 BitAnd => "&",
                 BitOr => "|",
                 BitXor => "^",
-                ShiftL => "<<",
-                ShiftR => ">>",
                 _ => unreachable!(),
             };
             let c = format!(
                 "f32(i32({}) {sym} i32({}))",
+                scalarize(ls, lsh),
+                scalarize(rs, rsh)
+            );
+            Ok((c, Shape::S))
+        }
+        ShiftL | ShiftR => {
+            let (ls, lsh) = texpr(l, env)?;
+            let (rs, rsh) = texpr(r, env)?;
+            let sym = match op {
+                ShiftL => "<<",
+                ShiftR => ">>",
+                _ => unreachable!(),
+            };
+            // WGSL requires shift amount to be u32
+            let c = format!(
+                "f32(i32({}) {sym} u32({}))",
                 scalarize(ls, lsh),
                 scalarize(rs, rsh)
             );
@@ -1754,7 +1966,13 @@ fn lvalue(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
                 let w = sanitize(field);
                 Ok((format!("{b}.{w}"), sh))
             } else {
-                Ok((format!("{b}.{}", swizzle_field(field)), sh))
+                let w = swizzle_field(field);
+                if is_swizzle_expr(base, env) {
+                    if let Some(merged) = merge_swizzle_chain(&b, &w) {
+                        return Ok((merged, sh));
+                    }
+                }
+                Ok((format!("{b}.{w}"), sh))
             }
         }
         Expr::Index { base, index } => {
@@ -1941,14 +2159,19 @@ fn emit_stmt(
                 let (bv, bs) = texpr(base, env)?;
                 let bv = paren_if_needed(base, bv);
                 let sw_shape = member_shape(&bs, field, env);
-                if !matches!(bs, Shape::Struct(_)) {
+                if !matches!(bs, Shape::Struct(_)) && is_swizzle(field) {
                     let wgsl_field = swizzle_field(field);
                     if wgsl_field.chars().count() >= 2 {
                         let (rv, rsh) = texpr(rhs, env)?;
+                        let cur_raw = format!("{bv}.{wgsl_field}");
+                        let cur = if is_swizzle_expr(base, env) {
+                            merge_swizzle_chain(&bv, &wgsl_field).unwrap_or(cur_raw)
+                        } else {
+                            cur_raw
+                        };
                         let value = if matches!(op, AssignOp::Eq) {
                             coerce(rv, rsh, sw_shape.clone())
                         } else {
-                            let cur = format!("{bv}.{wgsl_field}");
                             let rv2 = if is_matrix(&rsh) {
                                 rv
                             } else {
@@ -1964,7 +2187,13 @@ fn emit_stmt(
                             shape_wgsl(&sw_shape)
                         );
                         for (i, ch) in wgsl_field.chars().enumerate() {
-                            let _ = writeln!(wgsl, "{indent}{bv}.{ch} = {tmp}[{i}];");
+                            let ch_str = ch.to_string();
+                            let target_ch = if is_swizzle_expr(base, env) {
+                                merge_swizzle_chain(&bv, &ch_str).unwrap_or(format!("{bv}.{ch}"))
+                            } else {
+                                format!("{bv}.{ch}")
+                            };
+                            let _ = writeln!(wgsl, "{indent}{target_ch} = {tmp}[{i}];");
                         }
                         return Ok(());
                     }
@@ -1975,30 +2204,13 @@ fn emit_stmt(
             // WGSL forbids `frag_coord.xy *= mat` directly, so decompose like the Member case.
             // Need to find the *last* dot that separates base from swizzle, and ensure the
             // suffix is a valid GLSL swizzle (xyzw/rgba/stpq), not a float dot like `1.0`.
-            if target.contains('.') {
+            if (is_swizzle_expr(lhs, env) || target.starts_with("frag_coord."))
+                && target.contains('.')
+            {
                 if let Some(dot) = target.rfind('.') {
                     let base = &target[..dot];
                     let field = &target[dot + 1..];
-                    // Valid swizzle must be 1-4 chars from the swizzle sets, and base must not be empty
-                    let is_valid_swizzle = !field.is_empty()
-                        && field.len() <= 4
-                        && field.chars().all(|c| {
-                            matches!(
-                                c,
-                                'x' | 'y'
-                                    | 'z'
-                                    | 'w'
-                                    | 'r'
-                                    | 'g'
-                                    | 'b'
-                                    | 'a'
-                                    | 's'
-                                    | 't'
-                                    | 'p'
-                                    | 'q'
-                            )
-                        });
-                    if is_valid_swizzle && field.chars().count() >= 2 {
+                    if is_swizzle(field) && field.chars().count() >= 2 {
                         let wgsl_field = swizzle_field(field);
                         let (rv, rsh) = texpr(rhs, env)?;
                         let value = if matches!(op, AssignOp::Eq) {
@@ -2173,11 +2385,13 @@ fn scoped<T>(
     let saved_locals = env.locals.clone();
     let saved_ptrs = env.ptrs.clone();
     let saved_arrays = env.arrays.clone();
+    let saved_private_globals = env.private_globals.clone();
     let r = f(env);
     env.shapes = saved_shapes;
     env.locals = saved_locals;
     env.ptrs = saved_ptrs;
     env.arrays = saved_arrays;
+    env.private_globals = saved_private_globals;
     r
 }
 
@@ -2257,7 +2471,7 @@ fn topo_order<'a>(funcs: &'a [Function], names: &BTreeSet<String>) -> Vec<&'a Fu
         let params: Vec<String> = f
             .params
             .iter()
-            .map(|(_, ty, _)| format!("{ty:?}"))
+            .map(|(_, ty, _, _)| format!("{ty:?}"))
             .collect();
         format!("{}({})", f.name, params.join(","))
     }
@@ -2300,11 +2514,18 @@ fn emit_function(f: &Function, wgsl: &mut String, env: &Env) -> Result<(), GenEr
     let sig: Vec<String> = f
         .params
         .iter()
-        .map(|(qual, ty, name)| {
-            if qual == "out" || qual == "inout" {
-                format!("p_{}: ptr<function, {}>", sanitize(name), ty_wgsl(ty))
+        .map(|(qual, ty, name, arr)| {
+            let elem = ty_wgsl(ty);
+            let len = arr_len(arr, env);
+            let full_ty = if let Some(l) = len {
+                format!("array<{elem}, {l}>")
             } else {
-                format!("arg_{}: {}", sanitize(name), ty_wgsl(ty))
+                elem
+            };
+            if qual == "out" || qual == "inout" {
+                format!("p_{}: ptr<function, {full_ty}>", sanitize(name))
+            } else {
+                format!("arg_{}: {full_ty}", sanitize(name))
             }
         })
         .collect();
@@ -2321,6 +2542,7 @@ fn emit_function(f: &Function, wgsl: &mut String, env: &Env) -> Result<(), GenEr
         arrays: env.arrays.clone(),
         consts: env.consts.clone(),
         locals: BTreeSet::new(),
+        private_globals: env.private_globals.clone(),
         ptrs: BTreeSet::new(),
         pass_index: env.pass_index,
         hoist: RefCell::new(Vec::new()),
@@ -2332,18 +2554,28 @@ fn emit_function(f: &Function, wgsl: &mut String, env: &Env) -> Result<(), GenEr
     };
     let mut declared = BTreeSet::new();
     let mut param_copy = String::new();
-    for (qual, ty, name) in &f.params {
+    for (qual, ty, name, arr) in &f.params {
         env_mut.locals.insert(name.clone());
-        env_mut.shapes.insert(name.clone(), shape_of_ty(ty));
+        let sh = shape_of_ty(ty);
+        env_mut.shapes.insert(name.clone(), sh.clone());
+        let len = arr_len(arr, env);
+        if let Some(l) = len {
+            env_mut.arrays.insert(name.clone(), (l, sh));
+        }
         declared.insert(name.clone());
         if qual == "out" || qual == "inout" {
             env_mut.ptrs.insert(name.clone());
         } else {
+            let elem = ty_wgsl(ty);
+            let full_ty = if let Some(l) = len {
+                format!("array<{elem}, {l}>")
+            } else {
+                elem
+            };
             let _ = writeln!(
                 param_copy,
-                "    var {}: {} = arg_{};",
+                "    var {}: {full_ty} = arg_{};",
                 sanitize(name),
-                ty_wgsl(ty),
                 sanitize(name)
             );
         }
@@ -2363,9 +2595,17 @@ fn emit_function(f: &Function, wgsl: &mut String, env: &Env) -> Result<(), GenEr
 /// matching its parameter types against the registered overloads.
 fn overload_emit(f: &Function, env: &Env) -> String {
     if let Some(overloads) = env.funcs.get(&f.name) {
-        let mine: Vec<Ty> = f.params.iter().map(|(_, ty, _)| ty.clone()).collect();
+        let mine: Vec<(Ty, Option<u32>)> = f
+            .params
+            .iter()
+            .map(|(_, ty, _, arr)| (ty.clone(), arr_len(arr, env)))
+            .collect();
         for o in overloads {
-            let theirs: Vec<Ty> = o.params.iter().map(|(_, ty, _)| ty.clone()).collect();
+            let theirs: Vec<(Ty, Option<u32>)> = o
+                .params
+                .iter()
+                .map(|(_, ty, _, arr)| (ty.clone(), arr_len(arr, env)))
+                .collect();
             if theirs == mine {
                 return o.emit.clone();
             }
@@ -2392,6 +2632,7 @@ pub fn render_wgsl(program: &GlslProgram, config: &GlslConfig) -> Result<String,
         arrays: BTreeMap::new(),
         consts: BTreeMap::new(),
         locals: BTreeSet::new(),
+        private_globals: BTreeSet::new(),
         ptrs: BTreeSet::new(),
         pass_index: config.pass_index,
         hoist: RefCell::new(Vec::new()),
@@ -2458,6 +2699,10 @@ pub fn render_wgsl(program: &GlslProgram, config: &GlslConfig) -> Result<String,
 
     // Globals: record shapes, constants, and fixed-size arrays.
     for g in &program.globals {
+        if skip_global(g, &env) {
+            continue;
+        }
+        env.private_globals.insert(g.name.clone());
         if let Some(Expr::Num(n)) = &g.init {
             env.consts.insert(g.name.clone(), *n);
         }
@@ -2505,7 +2750,7 @@ pub fn render_wgsl(program: &GlslProgram, config: &GlslConfig) -> Result<String,
         // `mainImage(out vec4 fragColor, in vec2 fragCoord)` and renamed
         // variants (`outCol` / `uv0`, `O` / `I`) both work: the `out vec4` param is the
         // fragment output, the `vec2` param (with or without `in`) is the position.
-        for (qual, ty, pname) in &entry_fn.params {
+        for (qual, ty, pname, _) in &entry_fn.params {
             match (qual.as_str(), ty) {
                 ("out", Ty::Vec4) => env.entry_color = Some(pname.clone()),
                 ("in", Ty::Vec2) => env.entry_coord = Some(pname.clone()),
@@ -2520,7 +2765,7 @@ pub fn render_wgsl(program: &GlslProgram, config: &GlslConfig) -> Result<String,
         }
         // Fallback: if still missing, assume first vec4 is color, first vec2 is coord
         if env.entry_color.is_none() {
-            for (_, ty, pname) in &entry_fn.params {
+            for (_, ty, pname, _) in &entry_fn.params {
                 if matches!(ty, Ty::Vec4) {
                     env.entry_color = Some(pname.clone());
                     break;
@@ -2528,7 +2773,7 @@ pub fn render_wgsl(program: &GlslProgram, config: &GlslConfig) -> Result<String,
             }
         }
         if env.entry_coord.is_none() {
-            for (_, ty, pname) in &entry_fn.params {
+            for (_, ty, pname, _) in &entry_fn.params {
                 if matches!(ty, Ty::Vec2) {
                     env.entry_coord = Some(pname.clone());
                     break;

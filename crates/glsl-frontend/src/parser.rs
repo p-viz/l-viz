@@ -4,7 +4,7 @@
 //! (including the `main` / `mainImage` entry points), and statement bodies.
 
 use crate::ast::{
-    AssignOp, BinOp, Decl, Expr, Function, Global, GlslProgram, RetTy, Stmt, Ty, UnOp,
+    AssignOp, BinOp, Decl, Expr, FuncParam, Function, Global, GlslProgram, RetTy, Stmt, Ty, UnOp,
 };
 use crate::token::{Sym, TokKind, Token};
 
@@ -305,7 +305,7 @@ impl Parser {
 
     /// Parse a `(params)` list, consuming the closing `)`. A lone `void`
     /// parameter (`f(void)`) reads as "no parameters".
-    fn parse_params(&mut self) -> Result<Vec<(String, Ty, String)>> {
+    fn parse_params(&mut self) -> Result<Vec<FuncParam>> {
         self.expect(Sym::LParen)?;
         let mut params = Vec::new();
         let lone_void = self.peek_ident() == Some("void") && self.param_void_only();
@@ -344,8 +344,8 @@ impl Parser {
                         })
                     }
                 };
-                // Optional array suffix after type (e.g. `vec3[] arr`) before name
-                let _type_arr = self.parse_arr_len();
+                // Optional array suffix after type (e.g. `vec3[] arr` or `float[9] k`) before name
+                let type_arr = self.parse_arr_len();
                 let pname = match self.peek_ident() {
                     Some(n) => {
                         let n = n.to_string();
@@ -359,9 +359,10 @@ impl Parser {
                         })
                     }
                 };
-                // Skip an optional array suffix `[N]` / `[]` after name.
-                let _ = self.parse_arr_len();
-                params.push((qual, pty, pname));
+                // Optional array suffix `[N]` / `[]` after name (e.g. `float k[9]`).
+                let name_arr = self.parse_arr_len();
+                let arr_len = type_arr.or(name_arr);
+                params.push((qual, pty, pname, arr_len));
                 if !self.eat(Sym::Comma) {
                     break;
                 }
@@ -811,9 +812,9 @@ impl Parser {
     fn ternary_with_bp(&mut self, min_bp: u8) -> Result<Expr> {
         let cond = self.binary(min_bp)?;
         if self.eat(Sym::Question) {
-            let t = self.ternary()?;
+            let t = self.assign_expr()?;
             self.expect(Sym::Colon)?;
-            let f = self.ternary_with_bp(min_bp)?;
+            let f = self.assign_with_bp(min_bp)?;
             Ok(Expr::Ternary {
                 cond: Box::new(cond),
                 t: Box::new(t),
@@ -824,6 +825,7 @@ impl Parser {
         }
     }
 
+    #[allow(dead_code)]
     fn ternary(&mut self) -> Result<Expr> {
         self.ternary_with_bp(0)
     }
