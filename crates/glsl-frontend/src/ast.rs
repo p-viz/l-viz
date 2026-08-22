@@ -48,6 +48,9 @@ pub struct Global {
     pub is_uniform: bool,
 }
 
+/// A function parameter `(qualifier, type, name, array_length)`.
+pub type FuncParam = (String, Ty, String, Option<Expr>);
+
 /// A user-defined GLSL function (including `main` / `mainImage`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Function {
@@ -55,7 +58,7 @@ pub struct Function {
     pub name: String,
     /// Parameter `(qualifier, type, name, arr_len)` 4-tuples. `qualifier` is `in`, `out`,
     /// `inout`, or `""` (a by-value parameter).
-    pub params: Vec<(String, Ty, String, Option<Expr>)>,
+    pub params: Vec<FuncParam>,
     pub body: Vec<Stmt>,
 }
 

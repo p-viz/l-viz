@@ -38,7 +38,8 @@ pub use crate::config::{
     CustomUniformBlock, CustomUniformField, EntryConvention, GlslConfig, Shape,
 };
 use glsl_frontend::ast::{
-    AssignOp, BinOp, Expr, Function, Global, GlslProgram, RetTy, Stmt, StructDef, Ty, UnOp,
+    AssignOp, BinOp, Expr, FuncParam, Function, Global, GlslProgram, RetTy, Stmt, StructDef, Ty,
+    UnOp,
 };
 
 /// Errors produced while lowering to WGSL.
@@ -553,7 +554,7 @@ struct FuncSig {
     /// Whether the GLSL function returns `void` (used so statement-level
     /// calls emit a bare `f();` rather than an invalid `_ = f();`).
     is_void: bool,
-    params: Vec<(String, Ty, String, Option<Expr>)>,
+    params: Vec<FuncParam>,
     /// The unique WGSL function name this overload is emitted under.
     emit: String,
 }
@@ -658,11 +659,9 @@ fn expr_shape(e: &Expr, env: &Env) -> Shape {
         Expr::Num(_) => Shape::S,
         Expr::Bool(_) => Shape::S,
         Expr::Var(n) => {
-            if matches!(n.as_str(), "gl_FragColor" | "fragColor")
+            if matches!(n.as_str(), "gl_FragColor" | "fragColor" | "gl_FragCoord")
                 || env.entry_color.as_deref() == Some(n)
             {
-                Shape::V4
-            } else if matches!(n.as_str(), "gl_FragCoord") {
                 Shape::V4
             } else if matches!(n.as_str(), "fragCoord") || env.entry_coord.as_deref() == Some(n) {
                 Shape::V2
@@ -679,7 +678,11 @@ fn expr_shape(e: &Expr, env: &Env) -> Shape {
         Expr::Index { base, .. } => {
             let bs = expr_shape(base, env);
             match base.as_ref() {
-                Expr::Var(n) => env.arrays.get(n).map(|(_, e)| e.clone()).unwrap_or(Shape::S),
+                Expr::Var(n) => env
+                    .arrays
+                    .get(n)
+                    .map(|(_, e)| e.clone())
+                    .unwrap_or(Shape::S),
                 _ => match bs {
                     Shape::Mat(2) => Shape::V2,
                     Shape::Mat(3) => Shape::V3,
@@ -980,7 +983,9 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
             let (rv, rsh) = texpr(rhs, env)?;
             // Check if target is a swizzle assignment (WGSL forbids `a.xy += b`).
             // Decompose into per-component assignments via a temporary.
-            if (is_swizzle_expr(lhs, env) || target.starts_with("frag_coord.")) && target.contains('.') {
+            if (is_swizzle_expr(lhs, env) || target.starts_with("frag_coord."))
+                && target.contains('.')
+            {
                 if let Some(dot) = target.rfind('.') {
                     let field = &target[dot + 1..];
                     if is_swizzle(field) && field.chars().count() >= 2 {
@@ -1004,10 +1009,9 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
                             format!("({target} {} {rv2})", bin_sym(op))
                         };
                         let tmp = env.next_swizzle_tmp();
-                        env.hoist.borrow_mut().push(format!(
-                            "let {tmp}: {} = {value};",
-                            shape_wgsl(&sw_shape)
-                        ));
+                        env.hoist
+                            .borrow_mut()
+                            .push(format!("let {tmp}: {} = {value};", shape_wgsl(&sw_shape)));
                         for (i, ch) in wgsl_field.chars().enumerate() {
                             env.hoist
                                 .borrow_mut()
@@ -1421,9 +1425,15 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
                 (Ty::Vec2, Shape::V3) => Some(format!("vec2f(({v}).rg)")),
                 (Ty::Vec4, Shape::V3) => Some(format!("vec4f({v}, 1.0)")),
                 (Ty::Vec2, Shape::Mat(_)) => Some(format!("vec2f(({v})[0][0], ({v})[0][1])")),
-                (Ty::Vec3, Shape::Mat(_)) => Some(format!("vec3f(({v})[0][0], ({v})[0][1], ({v})[0][2])")),
-                (Ty::Vec4, Shape::Mat(2)) => Some(format!("vec4f(({v})[0][0], ({v})[0][1], ({v})[1][0], ({v})[1][1])")),
-                (Ty::Vec4, Shape::Mat(_)) => Some(format!("vec4f(({v})[0][0], ({v})[0][1], ({v})[0][2], ({v})[0][3])")),
+                (Ty::Vec3, Shape::Mat(_)) => {
+                    Some(format!("vec3f(({v})[0][0], ({v})[0][1], ({v})[0][2])"))
+                }
+                (Ty::Vec4, Shape::Mat(2)) => Some(format!(
+                    "vec4f(({v})[0][0], ({v})[0][1], ({v})[1][0], ({v})[1][1])"
+                )),
+                (Ty::Vec4, Shape::Mat(_)) => Some(format!(
+                    "vec4f(({v})[0][0], ({v})[0][1], ({v})[0][2], ({v})[0][3])"
+                )),
                 _ => None,
             };
             if let Some(o) = out {
@@ -1604,13 +1614,10 @@ fn resolve_overload<'a>(name: &str, arg_shapes: &[Shape], env: &'a Env) -> Optio
     }
     if let Some(sig) = overloads.iter().find(|s| {
         s.params.len() == arg_shapes.len()
-            && s.params
-                .iter()
-                .zip(arg_shapes)
-                .all(|((_, ty, _, _), sh)| {
-                    let psh = shape_of_ty(ty);
-                    psh == *sh || (*sh == Shape::S && matches!(psh, Shape::V2 | Shape::V3 | Shape::V4))
-                })
+            && s.params.iter().zip(arg_shapes).all(|((_, ty, _, _), sh)| {
+                let psh = shape_of_ty(ty);
+                psh == *sh || (*sh == Shape::S && matches!(psh, Shape::V2 | Shape::V3 | Shape::V4))
+            })
     }) {
         return Some(sig);
     }
@@ -2182,8 +2189,7 @@ fn emit_stmt(
                         for (i, ch) in wgsl_field.chars().enumerate() {
                             let ch_str = ch.to_string();
                             let target_ch = if is_swizzle_expr(base, env) {
-                                merge_swizzle_chain(&bv, &ch_str)
-                                    .unwrap_or(format!("{bv}.{ch}"))
+                                merge_swizzle_chain(&bv, &ch_str).unwrap_or(format!("{bv}.{ch}"))
                             } else {
                                 format!("{bv}.{ch}")
                             };
@@ -2198,7 +2204,9 @@ fn emit_stmt(
             // WGSL forbids `frag_coord.xy *= mat` directly, so decompose like the Member case.
             // Need to find the *last* dot that separates base from swizzle, and ensure the
             // suffix is a valid GLSL swizzle (xyzw/rgba/stpq), not a float dot like `1.0`.
-            if (is_swizzle_expr(lhs, env) || target.starts_with("frag_coord.")) && target.contains('.') {
+            if (is_swizzle_expr(lhs, env) || target.starts_with("frag_coord."))
+                && target.contains('.')
+            {
                 if let Some(dot) = target.rfind('.') {
                     let base = &target[..dot];
                     let field = &target[dot + 1..];

@@ -4,7 +4,7 @@
 //! (including the `main` / `mainImage` entry points), and statement bodies.
 
 use crate::ast::{
-    AssignOp, BinOp, Decl, Expr, Function, Global, GlslProgram, RetTy, Stmt, Ty, UnOp,
+    AssignOp, BinOp, Decl, Expr, FuncParam, Function, Global, GlslProgram, RetTy, Stmt, Ty, UnOp,
 };
 use crate::token::{Sym, TokKind, Token};
 
@@ -305,7 +305,7 @@ impl Parser {
 
     /// Parse a `(params)` list, consuming the closing `)`. A lone `void`
     /// parameter (`f(void)`) reads as "no parameters".
-    fn parse_params(&mut self) -> Result<Vec<(String, Ty, String, Option<Expr>)>> {
+    fn parse_params(&mut self) -> Result<Vec<FuncParam>> {
         self.expect(Sym::LParen)?;
         let mut params = Vec::new();
         let lone_void = self.peek_ident() == Some("void") && self.param_void_only();
