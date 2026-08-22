@@ -1244,8 +1244,34 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
         ));
     }
 
-    // Texture sampling.
+    // Texture sampling and size queries.
     let lower = name.to_ascii_lowercase();
+    if lower == "texturesize" {
+        let img = match args.first().and_then(|a| match a {
+            Expr::Var(n) => Some(n.clone()),
+            _ => None,
+        }) {
+            Some(n) => n,
+            None => {
+                return Err(GenError::Internal(format!(
+                    "{name} first arg must be an image name"
+                )))
+            }
+        };
+        let ch = channel_of_var(&img, env)
+            .ok_or_else(|| GenError::UnknownVariable(format!("{img} (not an image input)")))?;
+        let lod = if args.len() >= 2 {
+            let (l, lsh) = texpr(&args[1], env)?;
+            let l = scalarize(l, lsh);
+            format!("u32(max(0.0, {l}))")
+        } else {
+            "0u".to_string()
+        };
+        return Ok((
+            format!("vec2f(textureDimensions(tex_iChannel{ch}, {lod}))"),
+            Shape::V2,
+        ));
+    }
     if matches!(
         lower.as_str(),
         "texture" | "texture2d" | "texture2dlod" | "texturelod" | "texture3d"

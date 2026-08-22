@@ -276,12 +276,14 @@ pub fn preprocess(src: &str) -> (String, Option<i32>) {
 
         match kind.as_str() {
             "if" => {
-                let taken = cond::eval(&arg, &macros);
+                let clean = strip_comment(&arg);
+                let taken = cond::eval(&clean, &macros);
                 stack.push((emit, taken));
                 emit = emit && taken;
             }
             "ifdef" | "ifndef" => {
-                let name = arg.trim();
+                let clean = strip_comment(&arg);
+                let name = clean.split_whitespace().next().unwrap_or("");
                 let defined = macros.contains_key(name);
                 let taken = if kind == "ifdef" { defined } else { !defined };
                 stack.push((emit, taken));
@@ -292,7 +294,8 @@ pub fn preprocess(src: &str) -> (String, Option<i32>) {
                     if *taken {
                         emit = false;
                     } else if *parent_emit {
-                        let c = cond::eval(&arg, &macros);
+                        let clean = strip_comment(&arg);
+                        let c = cond::eval(&clean, &macros);
                         emit = c;
                         *taken = c;
                     } else {
@@ -312,12 +315,18 @@ pub fn preprocess(src: &str) -> (String, Option<i32>) {
                 }
             }
             "define" => {
-                if let Some(m) = parse_define(&arg) {
-                    macros.insert(m.0, m.1);
+                if emit {
+                    if let Some(m) = parse_define(&arg) {
+                        macros.insert(m.0, m.1);
+                    }
                 }
             }
             "undef" => {
-                macros.remove(arg.trim());
+                if emit {
+                    let clean = strip_comment(&arg);
+                    let name = clean.split_whitespace().next().unwrap_or("");
+                    macros.remove(name);
+                }
             }
             "version" => {
                 // `#version 450 core` — record the number, drop the line.
