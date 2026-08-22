@@ -1032,19 +1032,49 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
             Ok((target, tsh))
         }
         Expr::Unary { op, inner } => {
-            let (v, vs) = texpr(inner, env)?;
             match op {
+                UnOp::PreInc => {
+                    let (target, tsh) = lvalue(inner, env)?;
+                    env.hoist.borrow_mut().push(format!("{target} += 1.0;"));
+                    Ok((target, tsh))
+                }
+                UnOp::PostInc => {
+                    let (target, tsh) = lvalue(inner, env)?;
+                    let tmp = env.next_swizzle_tmp();
+                    env.hoist
+                        .borrow_mut()
+                        .push(format!("let {tmp}: {} = {target};\n{target} += 1.0;", shape_wgsl(&tsh)));
+                    Ok((tmp, tsh))
+                }
+                UnOp::PreDec => {
+                    let (target, tsh) = lvalue(inner, env)?;
+                    env.hoist.borrow_mut().push(format!("{target} -= 1.0;"));
+                    Ok((target, tsh))
+                }
+                UnOp::PostDec => {
+                    let (target, tsh) = lvalue(inner, env)?;
+                    let tmp = env.next_swizzle_tmp();
+                    env.hoist
+                        .borrow_mut()
+                        .push(format!("let {tmp}: {} = {target};\n{target} -= 1.0;", shape_wgsl(&tsh)));
+                    Ok((tmp, tsh))
+                }
                 UnOp::Neg => {
+                    let (v, vs) = texpr(inner, env)?;
                     if is_matrix(&vs) {
                         Ok((format!("({v} * -1.0)"), vs))
                     } else {
                         Ok((format!("(-{v})"), vs))
                     }
                 }
-                UnOp::Not => Ok((bool_num(format!("{} == 0.0", scalarize(v, vs))), Shape::S)),
-                UnOp::BitNot => Ok((format!("f32(i32({}) ^ -1)", scalarize(v, vs)), Shape::S)),
-                UnOp::PostInc | UnOp::PreInc => Ok((format!("({v} + 1.0)"), vs)),
-                UnOp::PostDec | UnOp::PreDec => Ok((format!("({v} - 1.0)"), vs)),
+                UnOp::Not => {
+                    let (v, vs) = texpr(inner, env)?;
+                    Ok((bool_num(format!("{} == 0.0", scalarize(v, vs))), Shape::S))
+                }
+                UnOp::BitNot => {
+                    let (v, vs) = texpr(inner, env)?;
+                    Ok((format!("f32(i32({}) ^ -1)", scalarize(v, vs)), Shape::S))
+                }
             }
         }
         Expr::Call { name, args } => tcall(name, args, env),
