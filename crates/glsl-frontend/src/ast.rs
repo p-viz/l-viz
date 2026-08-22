@@ -53,9 +53,9 @@ pub struct Global {
 pub struct Function {
     pub ret: RetTy,
     pub name: String,
-    /// Parameter `(qualifier, type, name)` triples. `qualifier` is `in`, `out`,
+    /// Parameter `(qualifier, type, name, arr_len)` 4-tuples. `qualifier` is `in`, `out`,
     /// `inout`, or `""` (a by-value parameter).
-    pub params: Vec<(String, Ty, String)>,
+    pub params: Vec<(String, Ty, String, Option<Expr>)>,
     pub body: Vec<Stmt>,
 }
 
