@@ -668,7 +668,6 @@ impl Parser {
                     other => list.push(expr_to_stmt(other)),
                 }
             }
-            list.reverse();
             return Ok(Some(Stmt::Block(list)));
         }
         // A top-level assignment (`a = b = c;`) arrives as an `Expr::Assign`
@@ -948,6 +947,7 @@ impl Parser {
                         .is_some_and(|t| matches!(t.kind, TokKind::Sym(Sym::LParen)));
                     if is_empty_bracket && next_is_paren {
                         self.idx += 2; // consume '[' ']'
+                        e = Expr::Var(format!("{name}[]"));
                         continue;
                     }
                     // Also handle sized `type[N](` rarely used, consume `[expr]`

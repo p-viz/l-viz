@@ -1302,6 +1302,38 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             Shape::V2,
         ));
     }
+    if lower == "texelfetch" {
+        let img = match args.first().and_then(|a| match a {
+            Expr::Var(n) => Some(n.clone()),
+            _ => None,
+        }) {
+            Some(n) => n,
+            None => {
+                return Err(GenError::Internal(format!(
+                    "{name} first arg must be an image name"
+                )))
+            }
+        };
+        let ch = channel_of_var(&img, env)
+            .ok_or_else(|| GenError::UnknownVariable(format!("{img} (not an image input)")))?;
+        let coord = args
+            .get(1)
+            .ok_or_else(|| GenError::Internal(format!("{name} needs a coordinate argument")))?;
+        let (u, ush) = texpr(coord, env)?;
+        let u_vec = coerce(u, ush, Shape::V2);
+        let lod = if args.len() >= 3 {
+            let (l, lsh) = texpr(&args[2], env)?;
+            let l = scalarize(l, lsh);
+            format!("i32(max(0.0, {l}))")
+        } else {
+            "0i".to_string()
+        };
+        let y_coord = format!("select(i32(audio.resolution.y) - 1 - i32(({u_vec}).y), i32(({u_vec}).y), i32(({u_vec}).y) < 2)");
+        return Ok((
+            format!("textureLoad(tex_iChannel{ch}, vec2<i32>(i32(({u_vec}).x), {y_coord}), {lod})"),
+            Shape::V4,
+        ));
+    }
     if matches!(
         lower.as_str(),
         "texture" | "texture2d" | "texture2dlod" | "texturelod" | "texture3d"
@@ -1336,6 +1368,22 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             format!("textureSample(tex_iChannel{ch}, samp_iChannel{ch}, {u})"),
             Shape::V4,
         ));
+    }
+
+    // Array constructor: `vec3[](a, b, c)` -> `array<vec3f, 3>(a, b, c)`
+    if let Some(elem_name) = name.strip_suffix("[]") {
+        if let Some(elem_ty) = ctor_ty(elem_name) {
+            let elem_wgsl = ty_wgsl(&elem_ty);
+            let n = args.len();
+            let mut parts = Vec::new();
+            for a in args {
+                let (s, sh) = texpr(a, env)?;
+                let coerced = coerce(s, sh, shape_of_ty(&elem_ty));
+                parts.push(coerced);
+            }
+            let body = parts.join(", ");
+            return Ok((format!("array<{elem_wgsl}, {n}>({body})"), shape_of_ty(&elem_ty)));
+        }
     }
 
     // Vector / matrix constructors.
@@ -2142,12 +2190,19 @@ fn emit_stmt(
                     env.arrays.insert(d.name.clone(), (len, tsh));
                     declared.insert(emit_name.clone());
                     let elem = ty_wgsl(&d.ty);
-                    // For unsized with init like `vec3[] cols = vec3[](a,b,c)`, we could emit `array<vec3f,3>(a,b,c)` but for validation
-                    // an empty array suffices; the initializer's values are ignored for naga purposes.
-                    let _ = writeln!(
-                        wgsl,
-                        "{indent}var {emit_name}: array<{elem}, {len}> = array<{elem}, {len}>();"
-                    );
+                    if let Some(init) = &d.init {
+                        let (v, _) = texpr(init, env)?;
+                        flush_hoist(env, wgsl, &indent);
+                        let _ = writeln!(
+                            wgsl,
+                            "{indent}var {emit_name}: array<{elem}, {len}> = {v};"
+                        );
+                    } else {
+                        let _ = writeln!(
+                            wgsl,
+                            "{indent}var {emit_name}: array<{elem}, {len}> = array<{elem}, {len}>();"
+                        );
+                    }
                     continue;
                 }
                 match &d.init {

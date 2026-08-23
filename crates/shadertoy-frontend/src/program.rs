@@ -97,9 +97,6 @@ fn preprocess_shadertoy_code(code: &str) -> String {
         });
         s = RE_ICHANNELTIME_INDEXED.replace_all(&s, "iTime").to_string();
     }
-    s = s.replace("iChannelTime", "iTime");
-    // texelFetch(iChannelN, ivec2, lod) -> texture(iChannelN, vec2(ivec2)/iResolution.xy)
-    s = s.replace("texelFetch", "texture");
     // Resolve sampler2D params (t-viz parity: `vec4 f(sampler2D s, vec2 uv)` -> `vec4 f(vec2 uv)` with `s` -> iChannelN)
     s = resolve_sampler2d_parameters(&s);
     s
