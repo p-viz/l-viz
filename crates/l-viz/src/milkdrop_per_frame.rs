@@ -34,6 +34,20 @@ pub fn render_milkdrop_per_frame_wgsl(
     if program.0.is_empty() {
         return Ok(String::new());
     }
-    render_per_frame_contract_wgsl(&program, &seed_params)
-        .map_err(|e| format!("per-frame WGSL emission failed: {e}"))
+    let wgsl = render_per_frame_contract_wgsl(&program, &seed_params)
+        .map_err(|e| format!("per-frame WGSL emission failed: {e}"))?;
+
+    // Validate before handing the module to a host: a broken preset must
+    // surface as an Err here (hosts log-and-skip), not as a GPU panic later.
+    let module = naga::front::wgsl::parse_str(&wgsl)
+        .map_err(|e| format!("per-frame WGSL parse failed: {e:?}"))?;
+    let mut validator = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    );
+    validator
+        .validate(&module)
+        .map_err(|e| format!("per-frame WGSL validation failed: {e:?}"))?;
+
+    Ok(wgsl)
 }

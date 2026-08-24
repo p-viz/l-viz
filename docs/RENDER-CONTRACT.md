@@ -56,8 +56,19 @@ The first compute migration step exists end-to-end:
 - Known deviations (documented in the emitter): `rand()` → 0.0,
   `loop()/while()` bodies evaluate once, megabuf inert, non-standard user
   variables do not persist across frames on the GPU path.
-- Next: host flag to route live rendering through the compute pass (CPU stays
-  fallback), then P2/P3 (builtin wave / custom waves+shapes codegen).
+- Host wiring landed (`t-viz/src/vis/milkdrop_effect.rs`): the loader
+  generates the per-frame compute module alongside `transpile_contract`
+  output (cached as `ShaderSource::cached_per_frame_wgsl`), and
+  `MilkDropEffect` builds a dedicated compute BGL/pipeline/bind group over
+  the SAME uniform + Q buffers when `T_VIZ_GPU_PER_FRAME=1` is set at init.
+  Each frame's update() then submits one dispatch after the CPU writes —
+  the Q storage ends the frame holding the GPU result while the CPU engine
+  remains authoritative for geometry/waves/shapes. Gate:
+  `t-viz/tests/milkdrop_p1_gate.rs` (flag on → pipeline active + dispatch
+  smoke; flag off → inactive).
+- Next: P2/P3 (builtin wave / custom waves+shapes codegen), nseel2
+  consolidation (megabuf/loops/rand parity), then flip the CPU engine to
+  fallback-only behind the same flag.
 
 ## 3. Part A — Input Uniforms (`Uniforms`)
 
