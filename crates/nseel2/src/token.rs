@@ -166,15 +166,16 @@ impl<'a> Lexer<'a> {
 
     fn lex_ident(&mut self) -> String {
         let start = self.pos;
+        // `$` is part of the identifier charset so the legacy `$pi`-style
+        // constants lex as one token.
         while self
             .peek()
-            .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'$')
         {
             self.bump();
         }
         String::from_utf8_lossy(&self.src[start..self.pos]).into_owned()
     }
-
     /// Emit the next token, or `None` at end of input.
     pub fn next_token(&mut self) -> Result<Option<(Tok, usize)>, LexError> {
         self.skip_trivia()?;
@@ -206,7 +207,8 @@ impl<'a> Lexer<'a> {
                     });
                 }
             }
-            b'A'..=b'Z' | b'a'..=b'z' | b'_' => Tok::Ident(self.lex_ident()),
+            // `$name` is the legacy EEL constant spelling ($pi / $e / $phi).
+            b'A'..=b'Z' | b'a'..=b'z' | b'_' | b'$' => Tok::Ident(self.lex_ident()),
             b'=' if self.peek2() == Some(b'=') => {
                 self.bump();
                 self.bump();

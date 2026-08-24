@@ -9,3 +9,6 @@ rand = "0.8"
 regex = "1"
 bytemuck = { version = "1.19", features = ["derive"] }
 tracing = "0.1"
+
+[dev-dependencies]
+nseel2 = { path = "../nseel2" }

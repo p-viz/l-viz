@@ -1,8 +1,69 @@
 //! Reference interpreter for the NS-EEL2 AST.
+//!
+//! Semantics are aligned with the production MilkDrop equation engine
+//! (`milkdrop-engine`'s evalexpr walker) so both evaluators can be
+//! golden-diffed against each other and against the WGSL codegen:
+//!
+//! * `loop(count, body)` / `while(cond, body)` really iterate, capped at
+//!   [`MAX_LOOP_ITERATIONS`]; a non-finite/negative count runs the body once.
+//! * `megabuf` / `gmegabuf` (and the `read_*` / `assign_*` spellings produced
+//!   by bracket-syntax rewriters) hit real shared buffers.
+//! * Truthiness for `if` is `> 0` (matching the engine), booleans from
+//!   comparisons are 0/1, and the builtin set mirrors the engine's
+//!   (including `band/shr/shl/b2n/inv/mod` and bitwise `bor`).
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use crate::ast::{BinOp, Expr, Program, Stmt, UnOp};
+
+/// Hard cap on `loop()` / `while()` iterations per evaluation site (parity
+/// with the production engine's guard against runaway presets).
+pub const MAX_LOOP_ITERATIONS: usize = 500_000;
+
+/// A shared megabuffer: sparse index -> value storage behind a mutex so
+/// clones of a [`SharedBuf`] observe each other's writes (the global buffer
+/// is shared across engines; the per-instance one survives preset reinit).
+#[derive(Debug, Clone, Default)]
+pub struct SharedBuf(Arc<Mutex<HashMap<usize, f64>>>);
+
+impl SharedBuf {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn read(&self, idx: usize) -> f64 {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&idx)
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    pub fn write(&self, idx: usize, value: f64) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(idx, value);
+    }
+
+    /// Number of populated slots (test/diagnostics helper).
+    pub fn len(&self) -> usize {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// EEL-style index coercion used by the engine: round-half-away-from-zero,
+/// negatives saturate to 0 (Rust's `as usize` float cast saturates).
+fn mb_index(v: f64) -> usize {
+    v.round() as usize
+}
 
 /// A runtime error during evaluation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +137,11 @@ impl From<HashMap<String, f64>> for Scope {
 pub struct Interpreter {
     /// xorshift64* state; `0` is forbidden, so seed 0 becomes a fixed seed.
     rng: u64,
+    /// Per-instance megabuffer (`megabuf[...]`).
+    megabuf: SharedBuf,
+    /// Global megabuffer (`gmem[...]` / `gmegabuf(...)`) — shared across
+    /// engines by the host passing the same handle.
+    gmegabuf: SharedBuf,
 }
 
 impl Default for Interpreter {
@@ -91,7 +157,31 @@ impl Interpreter {
 
     /// Seed the internal RNG for `rand()` reproducibility.
     pub fn with_seed(seed: u64) -> Self {
-        Self { rng: seed }
+        Self {
+            rng: seed,
+            megabuf: SharedBuf::new(),
+            gmegabuf: SharedBuf::new(),
+        }
+    }
+
+    /// Construct an interpreter bound to specific megabuffer handles (the
+    /// global one typically shared process-wide, the local one per engine).
+    pub fn with_buffers(seed: u64, megabuf: SharedBuf, gmegabuf: SharedBuf) -> Self {
+        Self {
+            rng: seed,
+            megabuf,
+            gmegabuf,
+        }
+    }
+
+    /// Read-only view of the per-instance buffer (test/diagnostics).
+    pub fn megabuf(&self) -> &SharedBuf {
+        &self.megabuf
+    }
+
+    /// Read-only view of the global buffer (test/diagnostics).
+    pub fn gmegabuf(&self) -> &SharedBuf {
+        &self.gmegabuf
     }
 
     fn next_rand(&mut self) -> u64 {
@@ -106,7 +196,23 @@ impl Interpreter {
     /// Evaluate a whole program against a scope, mutating it in place.
     ///
     /// Returns the value of the final statement, or `0.0` for an empty program.
+    /// Standard EEL constants (`pi/$pi`, `e/$e`, `phi/$phi`) are seeded when
+    /// not already present, mirroring the production context factory.
     pub fn eval_program(&mut self, program: &Program, scope: &mut Scope) -> Result<f64, EvalError> {
+        const PI: f64 = std::f64::consts::PI;
+        for &(name, value) in [
+            ("pi", PI),
+            ("$pi", PI),
+            ("e", std::f64::consts::E),
+            ("$e", std::f64::consts::E),
+            ("phi", 1.618_033_988_749_895),
+            ("$phi", 1.618_033_988_749_895),
+        ]
+        .iter()
+        {
+            scope.vars.entry(name.to_string()).or_insert(value);
+        }
+
         let mut last = 0.0;
         for stmt in &program.0 {
             last = self.eval_stmt(stmt, scope)?;
@@ -117,11 +223,21 @@ impl Interpreter {
     fn eval_stmt(&mut self, stmt: &Stmt, scope: &mut Scope) -> Result<f64, EvalError> {
         match stmt {
             Stmt::Expr(e) => self.eval(e, scope),
-            Stmt::Loop { body, .. } => {
-                // Stub: megabuf storage isn't wired, so run the body once.
+            Stmt::Loop { count, body } => {
+                // loop(count, stmt; ...) — real iteration with a cap. A
+                // non-finite or negative count degrades to a single pass
+                // (production-engine parity).
+                let count_f = self.eval(count, scope)?;
+                let iterations = if !count_f.is_finite() || count_f < 0.0 {
+                    1
+                } else {
+                    (count_f as usize).min(MAX_LOOP_ITERATIONS)
+                };
                 let mut last = 0.0;
-                for s in body {
-                    last = self.eval_stmt(s, scope)?;
+                for _ in 0..iterations {
+                    for s in body {
+                        last = self.eval_stmt(s, scope)?;
+                    }
                 }
                 Ok(last)
             }
@@ -137,9 +253,19 @@ impl Interpreter {
                 scope.set(name, v);
                 Ok(v)
             }
-            Expr::MegabufWrite { value, .. } => {
-                // Megabuf storage isn't wired; evaluate (and discard) the value.
-                self.eval(value, scope)
+            Expr::MegabufWrite {
+                buffer,
+                index,
+                value,
+            } => {
+                let idx = mb_index(self.eval(index, scope)?);
+                let v = self.eval(value, scope)?;
+                if buffer.eq_ignore_ascii_case("gmegabuf") || buffer.eq_ignore_ascii_case("gmem") {
+                    self.gmegabuf.write(idx, v);
+                } else {
+                    self.megabuf.write(idx, v);
+                }
+                Ok(v)
             }
             Expr::Unary(op, inner) => {
                 let v = self.eval(inner, scope)?;
@@ -227,6 +353,68 @@ impl Interpreter {
         args: &[Expr],
         scope: &mut Scope,
     ) -> Result<f64, EvalError> {
+        // Lazy control-flow forms: `if(cond, t [, f])`, `loop(count, body)`,
+        // `while(cond, body)` evaluate only the arguments their semantics
+        // require (production-engine parity).
+        match name.to_ascii_lowercase().as_str() {
+            "if" => {
+                if args.len() != 2 && args.len() != 3 {
+                    return Err(EvalError::Arity {
+                        name: name.to_string(),
+                        expected: "2 or 3".into(),
+                        actual: args.len(),
+                    });
+                }
+                let cond = self.eval(&args[0], scope)?;
+                if cond > 0.0 {
+                    return self.eval(&args[1], scope);
+                }
+                if args.len() == 3 {
+                    return self.eval(&args[2], scope);
+                }
+                return Ok(0.0);
+            }
+            "loop" => {
+                if args.len() != 2 {
+                    return Err(EvalError::Arity {
+                        name: name.to_string(),
+                        expected: "2".into(),
+                        actual: args.len(),
+                    });
+                }
+                let count_f = self.eval(&args[0], scope)?;
+                let iterations = if !count_f.is_finite() || count_f < 0.0 {
+                    1
+                } else {
+                    (count_f as usize).min(MAX_LOOP_ITERATIONS)
+                };
+                let mut last = 0.0;
+                for _ in 0..iterations {
+                    last = self.eval(&args[1], scope)?;
+                }
+                return Ok(last);
+            }
+            "while" => {
+                if args.len() != 2 {
+                    return Err(EvalError::Arity {
+                        name: name.to_string(),
+                        expected: "2".into(),
+                        actual: args.len(),
+                    });
+                }
+                let mut last = 0.0;
+                for _ in 0..MAX_LOOP_ITERATIONS {
+                    let cond = self.eval(&args[0], scope)?;
+                    if cond <= 0.0 {
+                        break;
+                    }
+                    last = self.eval(&args[1], scope)?;
+                }
+                return Ok(last);
+            }
+            _ => {}
+        }
+
         macro_rules! arg {
             ($i:literal) => {
                 self.eval(&args[$i], scope)?
@@ -332,27 +520,80 @@ impl Interpreter {
             }
             "sigmoid" => {
                 arity!(2);
-                // x / (y + |x|); matches projectm-eval's sigmoid.
+                // 1 / (1 + e^(-x*y)); production-engine parity (the earlier
+                // x/(y+|x|) form was a projectm-eval detail, not MilkDrop's).
                 let x = arg!(0);
                 let y = arg!(1);
-                x / (y + x.abs())
+                1.0 / (1.0 + (-x * y).exp())
             }
             "bor" => {
                 arity!(2);
                 let a = arg!(0);
                 let b = arg!(1);
-                ((a != 0.0) || (b != 0.0)) as u8 as f64
+                ((a.round() as i64) | (b.round() as i64)) as f64
+            }
+            "band" => {
+                arity!(2);
+                let a = arg!(0);
+                let b = arg!(1);
+                ((a.round() as i64) & (b.round() as i64)) as f64
+            }
+            "bxor" => {
+                arity!(2);
+                let a = arg!(0);
+                let b = arg!(1);
+                ((a.round() as i64) ^ (b.round() as i64)) as f64
+            }
+            "shr" => {
+                arity!(2);
+                let x = arg!(0);
+                let n = arg!(1);
+                ((x.round() as i64) >> (n.round() as i64).max(0)) as f64
+            }
+            "shl" => {
+                arity!(2);
+                let x = arg!(0);
+                let n = arg!(1);
+                ((x.round() as i64) << (n.round() as i64).max(0)) as f64
             }
             "bnot" => {
                 arity!(1);
                 let a = arg!(0);
+                // LOGICAL not: presets universally use it that way despite
+                // the historical `b` prefix (production-engine parity).
                 (a == 0.0) as u8 as f64
+            }
+            "b2n" => {
+                arity!(1);
+                let a = arg!(0);
+                (a > 0.0) as u8 as f64
+            }
+            "inv" => {
+                arity!(1);
+                let a = arg!(0);
+                if a.abs() < 1e-12 {
+                    0.0
+                } else {
+                    1.0 / a
+                }
+            }
+            "mod" => {
+                arity!(2);
+                // Integer-rounded modulo with zero-guard (production parity).
+                let a = arg!(0);
+                let b = arg!(1);
+                let b_int = b.round() as i64;
+                if b_int == 0 {
+                    0.0
+                } else {
+                    (a.round() as i64 % b_int) as f64
+                }
             }
             "equal" => {
                 arity!(2);
                 let a = arg!(0);
                 let b = arg!(1);
-                (a == b) as u8 as f64
+                ((a - b).abs() < 1e-9) as u8 as f64
             }
             "above" => {
                 arity!(2);
@@ -366,25 +607,10 @@ impl Interpreter {
                 let b = arg!(1);
                 (a < b) as u8 as f64
             }
-            // Conditional `if(cond, tval)` / `if(cond, tval, fval)`.
-            "if" => {
-                if args.len() != 2 && args.len() != 3 {
-                    return Err(EvalError::Arity {
-                        name: name.to_string(),
-                        expected: "2 or 3".into(),
-                        actual: args.len(),
-                    });
-                }
-                let cond = arg!(0);
-                if cond != 0.0 {
-                    arg!(1)
-                } else if args.len() == 3 {
-                    arg!(2)
-                } else {
-                    0.0
-                }
-            }
-            // `rand(x)` -> random integer in `[0, x)` (xorshift-scaled).
+            // Conditional `if` is handled lazily above.
+            // `rand(x)` -> continuous value in `[0, x)` (xorshift-scaled);
+            // production runtime uses the thread RNG, deterministic hosts
+            // seed via [`Interpreter::with_seed`].
             "rand" => {
                 arity!(1);
                 let n = arg!(0);
@@ -392,11 +618,34 @@ impl Interpreter {
                     0.0
                 } else {
                     let r = (self.next_rand() >> 11) as f64 / (1u64 << 53) as f64;
-                    (r * n).floor()
+                    r * n
                 }
             }
-            // Global megabuffer reads; storage isn't wired so resolve to 0.0.
-            "gmegabuf" | "megabuf" => 0.0,
+            // ---- megabuffers: call-form reads + rewriter spellings ----
+            "megabuf" | "read_megabuf" => {
+                arity!(1);
+                let idx = arg!(0);
+                self.megabuf.read(mb_index(idx))
+            }
+            "gmegabuf" | "read_gmegabuf" => {
+                arity!(1);
+                let idx = arg!(0);
+                self.gmegabuf.read(mb_index(idx))
+            }
+            "assign_megabuf" => {
+                arity!(2);
+                let idx = mb_index(arg!(0));
+                let v = arg!(1);
+                self.megabuf.write(idx, v);
+                v
+            }
+            "assign_gmegabuf" => {
+                arity!(2);
+                let idx = mb_index(arg!(0));
+                let v = arg!(1);
+                self.gmegabuf.write(idx, v);
+                v
+            }
             _ => {
                 return Err(EvalError::UnknownFunction(name.to_string()));
             }
@@ -481,5 +730,65 @@ mod tests {
     fn modulus_and_negation() {
         assert_var("x=-5.5;", "x", -5.5);
         assert_var("x=7%3;", "x", 1.0);
+    }
+
+    // ---- consolidation parity behaviors ----
+
+    #[test]
+    fn loop_iterates_and_caps() {
+        assert_var("n=0; loop(5, n=n+1;);", "n", 5.0);
+        assert_var("acc=0; loop(3, acc=acc+2;); x=acc;", "x", 6.0);
+        // Negative / non-finite count -> single body pass.
+        assert_var("n=0; loop(-2, n=n+1;);", "n", 1.0);
+    }
+
+    #[test]
+    fn while_call_iterates_until_cond_falsy() {
+        assert_var("i=0; while(i<4, i=i+1;);", "i", 4.0);
+    }
+
+    #[test]
+    fn if_truthiness_is_positive() {
+        // Production parity: cond must be > 0 (negative is falsy).
+        assert_var("x=if(-1, 10, 20);", "x", 20.0);
+        assert_var("x=if(0.5, 10, 20);", "x", 10.0);
+    }
+
+    #[test]
+    fn megabuf_roundtrip_local_and_global() {
+        assert_var("megabuf(3) = 7.5; x = megabuf(3);", "x", 7.5);
+        assert_var("gmegabuf(9) = 2.25; x = gmegabuf(9);", "x", 2.25);
+        assert_var("megabuf[1] = 4; x = read_megabuf(1);", "x", 4.0);
+        assert_var("assign_gmegabuf(2, 8); x = read_gmegabuf(2);", "x", 8.0);
+        // Unwritten slots read zero.
+        assert_var("x = megabuf(1000);", "x", 0.0);
+    }
+
+    #[test]
+    fn megabuf_compound_assign() {
+        assert_var("megabuf(5)=10; megabuf(5)+=5; x=megabuf(5);", "x", 15.0);
+    }
+
+    #[test]
+    fn builtin_set_matches_engine() {
+        assert_var("x=band(6,3);", "x", 2.0);
+        assert_var("x=bor(4,1);", "x", 5.0);
+        assert_var("x=bxor(6,3);", "x", 5.0);
+        assert_var("x=shr(8,2);", "x", 2.0);
+        assert_var("x=shl(1,3);", "x", 8.0);
+        assert_var("x=bnot(0);", "x", 1.0);
+        assert_var("x=bnot(3);", "x", 0.0);
+        assert_var("x=b2n(0.5);", "x", 1.0);
+        assert_var("x=b2n(-1);", "x", 0.0);
+        assert_var("x=inv(4);", "x", 0.25);
+        assert_var("x=inv(0);", "x", 0.0);
+        assert_var("x=mod(7,3);", "x", 1.0);
+        assert_var("x=mod(5,0);", "x", 0.0);
+        // sigmoid: 1/(1+e^(-x*y)) — sigmoid(0,y)==0.5 for any y.
+        assert_var("x=sigmoid(0, 5);", "x", 0.5);
+        // equal uses epsilon.
+        assert_var("x=equal(1.0000000001, 1);", "x", 1.0);
+        // constants seeded.
+        assert_var("x=pi>3.14 && e>2.71 && phi>1.61;", "x", 1.0);
     }
 }

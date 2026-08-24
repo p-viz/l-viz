@@ -56,6 +56,20 @@ The first compute migration step exists end-to-end:
 - Known deviations (documented in the emitter): `rand()` → 0.0,
   `loop()/while()` bodies evaluate once, megabuf inert, non-standard user
   variables do not persist across frames on the GPU path.
+- **Evaluator consolidation landed (2026-08-24):** `nseel2` now matches the
+  production engine's semantics — real `loop()`/`while()` iteration with a
+  500k cap, megabuf/gmem storage, the full builtin set (`band/bxor/shr/shl/
+  b2n/inv/mod`, bitwise `bor`, logical `bnot`, epsilon `equal`,
+  `sigmoid = 1/(1+e^(-xy))`), `$pi/$e/$phi` constants, and `>0` truthiness
+  for `if`. The cross-evaluator parity suite
+  (`crates/milkdrop-engine/tests/eel_parity.rs`) pins both evaluators to
+  identical results; parity also surfaced engine fixes (Boolean conditions
+  in `if`, `bxor`, call-form `megabuf()/gmegabuf()` reads).
+- Megabuffers are live on the GPU per-frame path: bindings 27 (`megabuf`,
+  per-instance) and 28 (`gmegabuf`, global), 16384 slots each, indexed with
+  the engine's round/clamp rule. `rand()` uses a PCG-style hash seeded from
+  `rand_frame` — deterministic per frame, but a different *sequence* than
+  the CPU RNG (golden-diff fixtures avoid `rand`).
 - Host wiring landed (`t-viz/src/vis/milkdrop_effect.rs`): the loader
   generates the per-frame compute module alongside `transpile_contract`
   output (cached as `ShaderSource::cached_per_frame_wgsl`), and
@@ -66,9 +80,12 @@ The first compute migration step exists end-to-end:
   remains authoritative for geometry/waves/shapes. Gate:
   `t-viz/tests/milkdrop_p1_gate.rs` (flag on → pipeline active + dispatch
   smoke; flag off → inactive).
-- Next: P2/P3 (builtin wave / custom waves+shapes codegen), nseel2
-  consolidation (megabuf/loops/rand parity), then flip the CPU engine to
-  fallback-only behind the same flag.
+- Remaining GPU deviations: emitted `loop()/while()` bodies evaluate once in
+  WGSL, non-standard user variables do not persist across frames, and
+  `rand()` sequences differ from the CPU by design.
+- Next: P2/P3 (builtin wave / custom waves+shapes codegen), then the
+  MathEngine→nseel2 internal swap (closing loop/while + user-var deviations),
+  then flip the CPU engine to fallback-only behind the same flag.
 
 ## 3. Part A — Input Uniforms (`Uniforms`)
 

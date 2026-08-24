@@ -593,19 +593,41 @@ fn call(name: &str, args: &[Expr]) -> Result<String, GenError> {
                 write!(out, "0.0").unwrap();
             }
         }
-        "sigmoid" => binary_builtin!(|a, b| format!("({a} / ({b} + abs({a})))")),
+        "sigmoid" => binary_builtin!(|a, b| format!("(1.0 / (1.0 + exp(-({a} * {b}))))")),
         "band" => binary_builtin!(|a, b| format!("f32(i32({a}) & i32({b}))")),
         "bxor" => binary_builtin!(|a, b| format!("f32(i32({a}) ^ i32({b}))")),
         "bor" => binary_builtin!(|a, b| format!("f32(i32({a}) | i32({b}))")),
-        "bnot" => {
+        "shr" => binary_builtin!(|a, b| format!("f32(i32({a}) >> max(i32({b}), 0))")),
+        "shl" => binary_builtin!(|a, b| format!("f32(i32({a}) << max(i32({b}), 0))")),
+        "b2n" => {
             if let Some(a0) = args.first() {
                 let a = expr(a0)?;
-                write!(out, "f32(i32({a}) ^ -1)").unwrap();
+                write!(out, "select(0.0, 1.0, {a} > 0.0)").unwrap();
             } else {
                 write!(out, "0.0").unwrap();
             }
         }
-        "equal" => binary_builtin!(|a, b| format!("select(0.0, 1.0, {a} == {b})")),
+        "inv" => {
+            if let Some(a0) = args.first() {
+                let a = expr(a0)?;
+                write!(out, "select(0.0, 1.0 / ({a}), abs({a}) >= 1e-12)").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
+        }
+        "mod" => binary_builtin!(|a, b| format!(
+            "f32(i32(round({a})) % select(1, i32(round({b})), i32(round({b})) == 0))"
+        )),
+        "bnot" => {
+            if let Some(a0) = args.first() {
+                let a = expr(a0)?;
+                // LOGICAL not (production parity despite the historical name).
+                write!(out, "select(0.0, 1.0, {a} == 0.0)").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
+        }
+        "equal" => binary_builtin!(|a, b| format!("select(0.0, 1.0, abs({a} - {b}) < 1e-9)")),
         "above" => binary_builtin!(|a, b| format!("select(0.0, 1.0, {a} > {b})")),
         "below" => binary_builtin!(|a, b| format!("select(0.0, 1.0, {a} < {b})")),
         "exec2" | "exec3" | "exec4" | "exec5" => {
@@ -639,13 +661,45 @@ fn call(name: &str, args: &[Expr]) -> Result<String, GenError> {
                 } else {
                     "0.0".to_string()
                 };
-                write!(out, "select({f}, {t}, {cond} != 0.0)").unwrap();
+                // Truthiness is > 0 (production parity).
+                write!(out, "select({f}, {t}, {cond} > 0.0)").unwrap();
             }
         }
         "rand" => {
-            write!(out, "0.0").unwrap();
+            if let Some(a0) = args.first() {
+                let n = expr(a0)?;
+                write!(out, "(_rand_next() * ({n}))").unwrap();
+            } else {
+                write!(out, "_rand_next()").unwrap();
+            }
         }
-        // Global megabuffer / custom buffer access / unknown calls fallback to 0.0.
+        // Megabuffer reads resolve through module-provided helpers; writes in
+        // expression position degrade to their value (statement forms store).
+        "megabuf" | "read_megabuf" => {
+            if let Some(a0) = args.first() {
+                let i = expr(a0)?;
+                write!(out, "_mb_read({i})").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
+        }
+        "gmegabuf" | "read_gmegabuf" => {
+            if let Some(a0) = args.first() {
+                let i = expr(a0)?;
+                write!(out, "_gm_read({i})").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
+        }
+        "assign_megabuf" | "assign_gmegabuf" => {
+            if let Some(v) = args.get(1) {
+                let val = expr(v)?;
+                write!(out, "{val}").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
+        }
+        // Unknown calls fallback to 0.0.
         _ => write!(out, "0.0").unwrap(),
     }
     Ok(out)
@@ -864,19 +918,41 @@ fn call_local(name: &str, args: &[Expr]) -> Result<String, GenError> {
                 write!(out, "0.0").unwrap();
             }
         }
-        "sigmoid" => binary_builtin!(|a, b| format!("({a} / ({b} + abs({a})))")),
+        "sigmoid" => binary_builtin!(|a, b| format!("(1.0 / (1.0 + exp(-({a} * {b}))))")),
         "band" => binary_builtin!(|a, b| format!("f32(i32({a}) & i32({b}))")),
         "bxor" => binary_builtin!(|a, b| format!("f32(i32({a}) ^ i32({b}))")),
         "bor" => binary_builtin!(|a, b| format!("f32(i32({a}) | i32({b}))")),
-        "bnot" => {
+        "shr" => binary_builtin!(|a, b| format!("f32(i32({a}) >> max(i32({b}), 0))")),
+        "shl" => binary_builtin!(|a, b| format!("f32(i32({a}) << max(i32({b}), 0))")),
+        "b2n" => {
             if let Some(a0) = args.first() {
                 let a = expr_local(a0)?;
-                write!(out, "f32(i32({a}) ^ -1)").unwrap();
+                write!(out, "select(0.0, 1.0, {a} > 0.0)").unwrap();
             } else {
                 write!(out, "0.0").unwrap();
             }
         }
-        "equal" => binary_builtin!(|a, b| format!("select(0.0, 1.0, {a} == {b})")),
+        "inv" => {
+            if let Some(a0) = args.first() {
+                let a = expr_local(a0)?;
+                write!(out, "select(0.0, 1.0 / ({a}), abs({a}) >= 1e-12)").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
+        }
+        "mod" => binary_builtin!(|a, b| format!(
+            "f32(i32(round({a})) % select(1, i32(round({b})), i32(round({b})) == 0))"
+        )),
+        "bnot" => {
+            if let Some(a0) = args.first() {
+                let a = expr_local(a0)?;
+                // LOGICAL not (production parity despite the historical name).
+                write!(out, "select(0.0, 1.0, {a} == 0.0)").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
+        }
+        "equal" => binary_builtin!(|a, b| format!("select(0.0, 1.0, abs({a} - {b}) < 1e-9)")),
         "above" => binary_builtin!(|a, b| format!("select(0.0, 1.0, {a} > {b})")),
         "below" => binary_builtin!(|a, b| format!("select(0.0, 1.0, {a} < {b})")),
         "exec2" | "exec3" | "exec4" | "exec5" => {
@@ -910,11 +986,43 @@ fn call_local(name: &str, args: &[Expr]) -> Result<String, GenError> {
                 } else {
                     "0.0".to_string()
                 };
-                write!(out, "select({f}, {t}, {cond} != 0.0)").unwrap();
+                // Truthiness is > 0 (production parity).
+                write!(out, "select({f}, {t}, {cond} > 0.0)").unwrap();
             }
         }
         "rand" => {
-            write!(out, "0.0").unwrap();
+            if let Some(a0) = args.first() {
+                let n = expr_local(a0)?;
+                write!(out, "(_rand_next() * ({n}))").unwrap();
+            } else {
+                write!(out, "_rand_next()").unwrap();
+            }
+        }
+        // Megabuffer reads resolve through module-provided helpers; writes in
+        // expression position degrade to their value (statement forms store).
+        "megabuf" | "read_megabuf" => {
+            if let Some(a0) = args.first() {
+                let i = expr_local(a0)?;
+                write!(out, "_mb_read({i})").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
+        }
+        "gmegabuf" | "read_gmegabuf" => {
+            if let Some(a0) = args.first() {
+                let i = expr_local(a0)?;
+                write!(out, "_gm_read({i})").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
+        }
+        "assign_megabuf" | "assign_gmegabuf" => {
+            if let Some(v) = args.get(1) {
+                let val = expr_local(v)?;
+                write!(out, "{val}").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
         }
         _ => write!(out, "0.0").unwrap(),
     }
@@ -943,15 +1051,56 @@ fn render_stmt_list_local(
     stmts: &[Stmt],
     out: &mut Vec<String>,
     counter: &mut usize,
+    megabuf_buffers: bool,
 ) -> Result<(), GenError> {
     for stmt in stmts {
         match stmt {
             Stmt::Expr(Expr::Assign(name, value)) => render_assign_stmt_local(name, value, out)?,
-            Stmt::Expr(Expr::MegabufWrite { value, .. }) => {
+            Stmt::Expr(Expr::MegabufWrite {
+                buffer,
+                index,
+                value,
+            }) => {
+                let i = expr_local(index)?;
                 let v = expr_local(value)?;
-                let k = *counter;
-                *counter += 1;
-                out.push(format!("let _mbuf_{k} = {v};"));
+                if megabuf_buffers {
+                    let buf = if buffer.eq_ignore_ascii_case("gmegabuf")
+                        || buffer.eq_ignore_ascii_case("gmem")
+                    {
+                        "_gm"
+                    } else {
+                        "_mb"
+                    };
+                    let idx_call = format!("_mb_idx({i})");
+                    out.push(format!("{buf}[{idx_call}] = {v};"));
+                } else {
+                    let k = *counter;
+                    *counter += 1;
+                    out.push(format!("let _mbuf_{k} = {v};"));
+                }
+            }
+            Stmt::Expr(Expr::Call(name, args))
+                if name.eq_ignore_ascii_case("assign_megabuf")
+                    || name.eq_ignore_ascii_case("assign_gmegabuf") =>
+            {
+                if megabuf_buffers && args.len() == 2 {
+                    let i = expr_local(&args[0])?;
+                    let v = expr_local(&args[1])?;
+                    let buf = if name.eq_ignore_ascii_case("assign_gmegabuf") {
+                        "_gm"
+                    } else {
+                        "_mb"
+                    };
+                    let idx_call = format!("_mb_idx({i})");
+                    out.push(format!("{buf}[{idx_call}] = {v};"));
+                } else if args.len() == 2 {
+                    let v = expr_local(&args[1])?;
+                    let k = *counter;
+                    *counter += 1;
+                    out.push(format!("let _mbuf_{k} = {v};"));
+                } else {
+                    return Err(GenError::UnknownFunction(name.clone()));
+                }
             }
             Stmt::Expr(other) => {
                 let v = expr_local(other)?;
@@ -959,7 +1108,7 @@ fn render_stmt_list_local(
                 *counter += 1;
                 out.push(format!("let _t{k} = {v};"));
             }
-            Stmt::Loop { body, .. } => render_stmt_list_local(body, out, counter)?,
+            Stmt::Loop { body, .. } => render_stmt_list_local(body, out, counter, megabuf_buffers)?,
         }
     }
     Ok(())
@@ -1000,6 +1149,21 @@ pub fn render_per_pixel_contract_wgsl(program: &Program) -> Result<String, GenEr
 };
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(25) var<storage, read_write> q_vars: array<f32, 44>;
+
+// RNG + megabuffer helpers. The per-pixel pass declares no buffer bindings,
+// so its reads are zero-stubs; writes degrade to value discards.
+var<private> _rng_state: u32 = 0u;
+fn _rand_next() -> f32 {
+    _rng_state = _rng_state * 747796405u + 2891336453u;
+    let w = ((_rng_state >> ((_rng_state >> 28u) + 4u)) ^ _rng_state);
+    return f32(w & 0xffffffu) / 16777216.0;
+}
+fn _mb_read(_i: f32) -> f32 {
+    return 0.0;
+}
+fn _gm_read(_i: f32) -> f32 {
+    return 0.0;
+}
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -1099,7 +1263,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let mut stmts = Vec::new();
     let mut counter = 0usize;
-    render_stmt_list_local(&program.0, &mut stmts, &mut counter)?;
+    // Per-pixel module: no megabuffer bindings, so writes degrade.
+    render_stmt_list_local(&program.0, &mut stmts, &mut counter, false)?;
     out.push('\n');
     for s in stmts {
         let _ = writeln!(out, "    {s}");
@@ -1144,12 +1309,17 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 /// once at preset load (CPU engine) and bake its results into the initial
 /// contents of the Q buffer.
 ///
-/// Documented deviations (same model as [`render_per_pixel_contract_wgsl`]):
-/// `rand()` returns 0.0, `loop()/while()` evaluate their body once, and
-/// `megabuf/gmegabuf` accesses are inert. Variables outside the standard
-/// parameter set are re-seeded from `seed_params` every dispatch — presets
-/// that rely on arbitrary user variables persisting across frames diverge
-/// from the CPU engine.
+/// Megabuffers are live here: bindings 27 (`megabuf`, per-instance) and 28
+/// (`gmegabuf`, global) expose 16384-slot storage each, with the same
+/// round/clamp indexing as the engine. `rand()` draws from a PCG-style hash
+/// seeded from `rand_frame` — deterministic per frame, but a *different*
+/// sequence than the CPU engine's RNG (golden-diff fixtures avoid `rand`).
+///
+/// Remaining deviations: `loop()/while()` bodies evaluate once in emitted
+/// WGSL (the CPU interpreter iterates for real), and non-standard user
+/// variables are re-seeded from `seed_params` every dispatch — presets that
+/// rely on arbitrary user variables persisting across frames diverge from
+/// the CPU engine.
 pub fn render_per_frame_contract_wgsl(
     per_frame: &Program,
     seed_params: &BTreeMap<String, f64>,
@@ -1187,9 +1357,30 @@ pub fn render_per_frame_contract_wgsl(
 };
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(25) var<storage, read_write> q_vars: array<f32, 44>;
+// Megabuffer storage (contract extension): per-instance @27, global @28.
+@group(0) @binding(27) var<storage, read_write> _mb: array<f32, 16384>;
+@group(0) @binding(28) var<storage, read_write> _gm: array<f32, 16384>;
+
+var<private> _rng_state: u32 = 0u;
+fn _rand_next() -> f32 {
+    _rng_state = _rng_state * 747796405u + 2891336453u;
+    let w = ((_rng_state >> ((_rng_state >> 28u) + 4u)) ^ _rng_state);
+    return f32(w & 0xffffffu) / 16777216.0;
+}
+fn _mb_read(i: f32) -> f32 {
+    return _mb[_mb_idx(i)];
+}
+fn _gm_read(i: f32) -> f32 {
+    return _gm[_mb_idx(i)];
+}
+fn _mb_idx(i: f32) -> u32 {
+    return u32(clamp(i32(floor(i + 0.5)), 0, 16383));
+}
 
 @compute @workgroup_size(1)
 fn cs_main() {
+    // Per-dispatch RNG state derived from the frame's random uniforms.
+    _rng_state = bitcast<u32>(uniforms.rand_frame.x) ^ bitcast<u32>(uniforms.rand_frame.y);
     let fps_i = select(60.0, 1.0 / max(uniforms.delta_time, 1e-4), uniforms.delta_time > 1e-6);
     var time = uniforms.time;
     var fps = fps_i;
@@ -1301,7 +1492,8 @@ fn cs_main() {
 
     let mut stmts = Vec::new();
     let mut counter = 0usize;
-    render_stmt_list_local(&per_frame.0, &mut stmts, &mut counter)?;
+    // Per-frame module: megabuffer bindings are live.
+    render_stmt_list_local(&per_frame.0, &mut stmts, &mut counter, true)?;
     out.push('\n');
     for s in stmts {
         let _ = writeln!(out, "    {s}");

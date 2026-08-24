@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use milkdrop_engine::defaults::MILKDROP_DEFAULTS;
+use milkdrop_engine::math_expr::rewrite_buffer_expressions;
 use nseel2_to_wgsl::render_per_frame_contract_wgsl;
 
 /// Compose the contract-shaped per-frame compute WGSL for one preset.
@@ -29,8 +30,8 @@ pub fn render_milkdrop_per_frame_wgsl(
         seed_params.insert(name.to_ascii_lowercase(), *value as f64);
     }
 
-    let program =
-        nseel2::parse(per_frame_src).map_err(|e| format!("nseel2 parse per_frame: {e}"))?;
+    let program = nseel2::parse(&rewrite_buffer_expressions(per_frame_src))
+        .map_err(|e| format!("nseel2 parse per_frame: {e}"))?;
     if program.0.is_empty() {
         return Ok(String::new());
     }

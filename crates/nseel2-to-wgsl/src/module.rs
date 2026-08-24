@@ -22,6 +22,19 @@ pub fn render_module(passes: &[Pass]) -> Result<String, GenError> {
         wgsl.push_str(&render_buffer(&all_vars));
         wgsl.push('\n');
     }
+    // Helper prelude: RNG + zero-stub megabuffer reads (the generic module
+    // declares no buffer bindings; the contract per-frame emitter provides
+    // real ones).
+    wgsl.push_str(
+        "var<private> _rng_state: u32 = 0u;\n\
+         fn _rand_next() -> f32 {\n\
+         \x20   _rng_state = _rng_state * 747796405u + 2891336453u;\n\
+         \x20   let w = ((_rng_state >> ((_rng_state >> 28u) + 4u)) ^ _rng_state);\n\
+         \x20   return f32(w & 0xffffffu) / 16777216.0;\n\
+         }\n\
+         fn _mb_read(_i: f32) -> f32 { return 0.0; }\n\
+         fn _gm_read(_i: f32) -> f32 { return 0.0; }\n\n",
+    );
     for (i, pass) in passes.iter().enumerate() {
         wgsl.push_str(&render_pass(i, pass)?);
         wgsl.push('\n');

@@ -12,6 +12,15 @@ struct Vars {
 @group(0) @binding(0)
 var<storage, read_write> vars: Vars;
 
+var<private> _rng_state: u32 = 0u;
+fn _rand_next() -> f32 {
+    _rng_state = _rng_state * 747796405u + 2891336453u;
+    let w = ((_rng_state >> ((_rng_state >> 28u) + 4u)) ^ _rng_state);
+    return f32(w & 0xffffffu) / 16777216.0;
+}
+fn _mb_read(_i: f32) -> f32 { return 0.0; }
+fn _gm_read(_i: f32) -> f32 { return 0.0; }
+
 fn pass_0_init() {
 }
 

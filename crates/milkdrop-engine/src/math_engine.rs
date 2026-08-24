@@ -102,78 +102,7 @@ impl MathEngine {
         };
 
         let megabuf = Arc::new(Mutex::new(HashMap::new()));
-
-        let megabuf_c1 = megabuf.clone();
-        let read_megabuf_func = Function::new(move |arg| {
-            let args = get_args(arg);
-            if args.len() != 1 {
-                return Err(EvalexprError::CustomMessage(
-                    "Expected 1 argument for read_megabuf".to_string(),
-                ));
-            }
-            let idx = val_to_f64(&args[0])?.round() as usize;
-            let val = megabuf_c1
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&idx)
-                .copied()
-                .unwrap_or(0.0);
-            Ok(Value::Float(val))
-        });
-        let _ = context.set_function("read_megabuf".into(), read_megabuf_func);
-
-        let megabuf_c2 = megabuf.clone();
-        let assign_megabuf_func = Function::new(move |arg| {
-            let args = get_args(arg);
-            if args.len() != 2 {
-                return Err(EvalexprError::CustomMessage(
-                    "Expected 2 arguments for assign_megabuf".to_string(),
-                ));
-            }
-            let idx = val_to_f64(&args[0])?.round() as usize;
-            let val = val_to_f64(&args[1])?;
-            megabuf_c2
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(idx, val);
-            Ok(Value::Float(val))
-        });
-        let _ = context.set_function("assign_megabuf".into(), assign_megabuf_func);
-
-        let read_gmegabuf_func = Function::new(|arg| {
-            let args = get_args(arg);
-            if args.len() != 1 {
-                return Err(EvalexprError::CustomMessage(
-                    "Expected 1 argument for read_gmegabuf".to_string(),
-                ));
-            }
-            let idx = val_to_f64(&args[0])?.round() as usize;
-            let val = get_gmegabuf()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&idx)
-                .copied()
-                .unwrap_or(0.0);
-            Ok(Value::Float(val))
-        });
-        let _ = context.set_function("read_gmegabuf".into(), read_gmegabuf_func);
-
-        let assign_gmegabuf_func = Function::new(|arg| {
-            let args = get_args(arg);
-            if args.len() != 2 {
-                return Err(EvalexprError::CustomMessage(
-                    "Expected 2 arguments for assign_gmegabuf".to_string(),
-                ));
-            }
-            let idx = val_to_f64(&args[0])?.round() as usize;
-            let val = val_to_f64(&args[1])?;
-            get_gmegabuf()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(idx, val);
-            Ok(Value::Float(val))
-        });
-        let _ = context.set_function("assign_gmegabuf".into(), assign_gmegabuf_func);
+        wire_megabuf_functions(&mut context, &megabuf);
 
         for (k, v) in initial_params {
             let _ = context.set_value(k.to_lowercase(), Value::Float(*v as f64));
@@ -792,6 +721,95 @@ impl MathEngine {
             out_draw_calls,
         );
     }
+}
+
+/// Register the megabuffer read/write builtins (`read_megabuf`,
+/// `assign_megabuf`, `read_gmegabuf`, `assign_gmegabuf`, plus the call-form
+/// read aliases `megabuf` / `gmegabuf`) against an evalexpr context.
+///
+/// `local` is the per-instance buffer; the global buffer is the
+/// process-shared [`get_gmegabuf`] store. Public so hosts and the parity
+/// suite can build fully-wired contexts without constructing a MathEngine.
+pub fn wire_megabuf_functions(
+    context: &mut evalexpr::HashMapContext,
+    local: &Arc<Mutex<HashMap<usize, f64>>>,
+) {
+    use evalexpr::Function;
+
+    let c1 = local.clone();
+    let read_local = Function::new(move |arg| {
+        let args = get_args(arg);
+        if args.len() != 1 {
+            return Err(EvalexprError::CustomMessage(
+                "Expected 1 argument for read_megabuf".to_string(),
+            ));
+        }
+        let idx = val_to_f64(&args[0])?.round() as usize;
+        let val = c1
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&idx)
+            .copied()
+            .unwrap_or(0.0);
+        Ok(Value::Float(val))
+    });
+    let _ = context.set_function("read_megabuf".into(), read_local.clone());
+    // Call-form read alias (`megabuf(idx)`) so nseel2-style sources and the
+    // bracket rewriter both resolve against the same storage.
+    let _ = context.set_function("megabuf".into(), read_local);
+
+    let c2 = local.clone();
+    let assign_local = Function::new(move |arg| {
+        let args = get_args(arg);
+        if args.len() != 2 {
+            return Err(EvalexprError::CustomMessage(
+                "Expected 2 arguments for assign_megabuf".to_string(),
+            ));
+        }
+        let idx = val_to_f64(&args[0])?.round() as usize;
+        let val = val_to_f64(&args[1])?;
+        c2.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(idx, val);
+        Ok(Value::Float(val))
+    });
+    let _ = context.set_function("assign_megabuf".into(), assign_local);
+
+    let read_global = Function::new(|arg| {
+        let args = get_args(arg);
+        if args.len() != 1 {
+            return Err(EvalexprError::CustomMessage(
+                "Expected 1 argument for read_gmegabuf".to_string(),
+            ));
+        }
+        let idx = val_to_f64(&args[0])?.round() as usize;
+        let val = get_gmegabuf()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&idx)
+            .copied()
+            .unwrap_or(0.0);
+        Ok(Value::Float(val))
+    });
+    let _ = context.set_function("read_gmegabuf".into(), read_global.clone());
+    let _ = context.set_function("gmegabuf".into(), read_global);
+
+    let assign_global = Function::new(|arg| {
+        let args = get_args(arg);
+        if args.len() != 2 {
+            return Err(EvalexprError::CustomMessage(
+                "Expected 2 arguments for assign_gmegabuf".to_string(),
+            ));
+        }
+        let idx = val_to_f64(&args[0])?.round() as usize;
+        let val = val_to_f64(&args[1])?;
+        get_gmegabuf()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(idx, val);
+        Ok(Value::Float(val))
+    });
+    let _ = context.set_function("assign_gmegabuf".into(), assign_global);
 }
 
 #[cfg(test)]

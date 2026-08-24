@@ -318,6 +318,11 @@ pub enum BinOpKind {
     Ge,
     And,
     Or,
+    /// Single-`&` bitwise and (EEL semantics; rendered as `band(...)` for
+    /// evalexpr, which has no bitwise operators).
+    BitAnd,
+    BitOr,
+    BitXor,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -397,6 +402,9 @@ impl Expr {
                     BinOpKind::Ge => ">=",
                     BinOpKind::And => "&&",
                     BinOpKind::Or => "||",
+                    BinOpKind::BitAnd => "&",
+                    BinOpKind::BitOr => "|",
+                    BinOpKind::BitXor => "^",
                 };
                 format!("(({}) {} ({}))", lhs.to_glsl(), op_str, rhs.to_glsl())
             }
@@ -438,6 +446,24 @@ impl Expr {
             Expr::Number(val, _) => format!("{}", val),
             Expr::Ident(name, _) => name.clone(),
             Expr::BinOp(kind, lhs, rhs, _) => {
+                // Bitwise EEL operators render as the engine's builtin calls:
+                // evalexpr has no bitwise operators of its own.
+                if matches!(
+                    kind,
+                    BinOpKind::BitAnd | BinOpKind::BitOr | BinOpKind::BitXor
+                ) {
+                    let func = match kind {
+                        BinOpKind::BitAnd => "band",
+                        BinOpKind::BitOr => "bor",
+                        _ => "bxor",
+                    };
+                    return format!(
+                        "{}({}, {})",
+                        func,
+                        lhs.to_evalexpr_string(),
+                        rhs.to_evalexpr_string()
+                    );
+                }
                 let op_str = match kind {
                     BinOpKind::Add => "+",
                     BinOpKind::Sub => "-",
@@ -452,6 +478,7 @@ impl Expr {
                     BinOpKind::Ge => ">=",
                     BinOpKind::And => "&&",
                     BinOpKind::Or => "||",
+                    BinOpKind::BitAnd | BinOpKind::BitOr | BinOpKind::BitXor => unreachable!(),
                 };
                 format!(
                     "(({}) {} ({}))",
@@ -461,11 +488,13 @@ impl Expr {
                 )
             }
             Expr::UnaryOp(kind, rhs, _) => {
-                let op_str = match kind {
-                    UnaryOpKind::Neg => "-",
-                    UnaryOpKind::Not => "!",
-                };
-                format!("({}({}))", op_str, rhs.to_evalexpr_string())
+                match kind {
+                    // evalexpr has no `!`; logical-not is the engine's bnot().
+                    UnaryOpKind::Not => {
+                        format!("bnot(({}))", rhs.to_evalexpr_string())
+                    }
+                    UnaryOpKind::Neg => format!("(-({}))", rhs.to_evalexpr_string()),
+                }
             }
             Expr::Call { name, args, .. } => {
                 let args_str: Vec<String> = args.iter().map(|a| a.to_evalexpr_string()).collect();
@@ -524,6 +553,9 @@ pub enum TokenKind {
     BarBar,
     Amp,
     Bar,
+    Caret,
+    PlusPlus,
+    MinusMinus,
     Bang,
     Comma,
     Semicolon,
@@ -652,6 +684,8 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, String> {
                 ('>', '=') => Some(TokenKind::Ge),
                 ('&', '&') => Some(TokenKind::AmpAmp),
                 ('|', '|') => Some(TokenKind::BarBar),
+                ('+', '+') => Some(TokenKind::PlusPlus),
+                ('-', '-') => Some(TokenKind::MinusMinus),
                 _ => None,
             };
             if let Some(k) = kind {
@@ -683,6 +717,7 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, String> {
             '>' => TokenKind::Gt,
             '&' => TokenKind::Amp,
             '|' => TokenKind::Bar,
+            '^' => TokenKind::Caret,
             '!' => TokenKind::Bang,
             ',' => TokenKind::Comma,
             ';' => TokenKind::Semicolon,
@@ -809,21 +844,42 @@ impl Parser {
                 TokenKind::MulEq => Some((BinOpKind::Mul, 1, true)),
                 TokenKind::DivEq => Some((BinOpKind::Div, 1, true)),
                 TokenKind::ModEq => Some((BinOpKind::Mod, 1, true)),
-                TokenKind::BarBar | TokenKind::Bar => Some((BinOpKind::Or, 2, false)),
-                TokenKind::AmpAmp | TokenKind::Amp => Some((BinOpKind::And, 3, false)),
-                TokenKind::EqEq => Some((BinOpKind::Eq, 4, false)),
-                TokenKind::Ne => Some((BinOpKind::Ne, 4, false)),
-                TokenKind::Lt => Some((BinOpKind::Lt, 5, false)),
-                TokenKind::Gt => Some((BinOpKind::Gt, 5, false)),
-                TokenKind::Le => Some((BinOpKind::Le, 5, false)),
-                TokenKind::Ge => Some((BinOpKind::Ge, 5, false)),
-                TokenKind::Plus => Some((BinOpKind::Add, 6, false)),
-                TokenKind::Minus => Some((BinOpKind::Sub, 6, false)),
-                TokenKind::Mul => Some((BinOpKind::Mul, 7, false)),
-                TokenKind::Div => Some((BinOpKind::Div, 7, false)),
-                TokenKind::Mod => Some((BinOpKind::Mod, 7, false)),
+                TokenKind::BarBar => Some((BinOpKind::Or, 2, false)),
+                TokenKind::AmpAmp => Some((BinOpKind::And, 3, false)),
+                TokenKind::Bar => Some((BinOpKind::BitOr, 4, false)),
+                TokenKind::Caret => Some((BinOpKind::BitXor, 5, false)),
+                TokenKind::Amp => Some((BinOpKind::BitAnd, 6, false)),
+                TokenKind::EqEq => Some((BinOpKind::Eq, 7, false)),
+                TokenKind::Ne => Some((BinOpKind::Ne, 7, false)),
+                TokenKind::Lt => Some((BinOpKind::Lt, 8, false)),
+                TokenKind::Gt => Some((BinOpKind::Gt, 8, false)),
+                TokenKind::Le => Some((BinOpKind::Le, 8, false)),
+                TokenKind::Ge => Some((BinOpKind::Ge, 8, false)),
+                TokenKind::Plus => Some((BinOpKind::Add, 9, false)),
+                TokenKind::Minus => Some((BinOpKind::Sub, 9, false)),
+                TokenKind::Mul => Some((BinOpKind::Mul, 10, false)),
+                TokenKind::Div => Some((BinOpKind::Div, 10, false)),
+                TokenKind::Mod => Some((BinOpKind::Mod, 10, false)),
                 _ => None,
             };
+            // Postfix `++` / `--` desugars to an immediate ±1 assignment.
+            if matches!(tok.kind, TokenKind::PlusPlus | TokenKind::MinusMinus)
+                && let Expr::Ident(name, name_span) = &lhs
+            {
+                let kind = if tok.kind == TokenKind::PlusPlus {
+                    BinOpKind::Add
+                } else {
+                    BinOpKind::Sub
+                };
+                let inc_tok = self.next_token().unwrap().clone();
+                lhs = Expr::Assign {
+                    lhs: name.clone(),
+                    op: Some(kind),
+                    rhs: Box::new(Expr::Number(1.0, inc_tok.span.clone())),
+                    span: name_span.clone(),
+                };
+                continue;
+            }
 
             if let Some((kind, prec, is_assign)) = op_kind {
                 if prec < min_prec {
@@ -927,6 +983,28 @@ impl Parser {
             TokenKind::Plus => {
                 self.next_token();
                 self.parse_primary()
+            }
+            TokenKind::PlusPlus | TokenKind::MinusMinus => {
+                // Prefix ++/-- desugars to an immediate ±1 assignment.
+                let kind = if tok.kind == TokenKind::PlusPlus {
+                    BinOpKind::Add
+                } else {
+                    BinOpKind::Sub
+                };
+                self.next_token();
+                let rhs = self.parse_primary()?;
+                match rhs {
+                    Expr::Ident(name, name_span) => Ok(Expr::Assign {
+                        lhs: name,
+                        op: Some(kind),
+                        rhs: Box::new(Expr::Number(1.0, tok.span)),
+                        span: name_span,
+                    }),
+                    other => Err(format!(
+                        "++/-- target must be an identifier, got {:?} at line {}",
+                        other, tok.span.line
+                    )),
+                }
             }
             TokenKind::Minus | TokenKind::Bang => {
                 self.next_token();

@@ -293,6 +293,10 @@ pub fn val_to_f64(v: &Value) -> Result<f64, EvalexprError> {
         Ok(f)
     } else if let Ok(i) = v.as_int() {
         Ok(i as f64)
+    } else if let Value::Boolean(b) = v {
+        // evalexpr comparison operators yield Booleans; without this arm a
+        // condition like `if(1<2, ...)` silently took the false branch.
+        Ok(if *b { 1.0 } else { 0.0 })
     } else {
         Err(EvalexprError::expected_number(v.clone()))
     }
@@ -462,6 +466,9 @@ fn create_math_context_inner(rand_seed: Option<u64>) -> HashMapContext {
     add_fn_1(&mut context, "bnot", |x| if x == 0.0 { 1.0 } else { 0.0 });
     add_fn_2(&mut context, "bor", |a, b| {
         ((a.round() as i64) | (b.round() as i64)) as f64
+    });
+    add_fn_2(&mut context, "bxor", |a, b| {
+        ((a.round() as i64) ^ (b.round() as i64)) as f64
     });
     add_fn_2(&mut context, "band", |a, b| {
         ((a.round() as i64) & (b.round() as i64)) as f64

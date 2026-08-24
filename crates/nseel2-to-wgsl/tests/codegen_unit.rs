@@ -27,14 +27,14 @@ fn lowers_if_with_above() {
     assert_eq!(
         s[0],
         "vars.x = select((vars.bass / 10.0), 0.95, \
-         select(0.0, 1.0, vars.bass > 9.5) != 0.0);"
+         select(0.0, 1.0, vars.bass > 9.5) > 0.0);"
     );
 }
 
 #[test]
 fn lowers_two_arg_if() {
     let s = stmts("x=if(a,5);");
-    assert_eq!(s[0], "vars.x = select(0.0, 5.0, vars.a != 0.0);");
+    assert_eq!(s[0], "vars.x = select(0.0, 5.0, vars.a > 0.0);");
 }
 
 #[test]
@@ -60,11 +60,11 @@ fn lowers_pow_log10_int() {
 }
 
 #[test]
-fn rand_is_stubbed_to_constant() {
+fn rand_uses_rng_helper() {
     let s = stmts("x=rand(10);");
-    assert_eq!(s[0], "vars.x = 0.0;");
-    assert_eq!(stmts("x=rand(1,2);")[0], "vars.x = 0.0;");
-    assert_eq!(stmts("x=rand();")[0], "vars.x = 0.0;");
+    assert_eq!(s[0], "vars.x = (_rand_next() * (10.0));");
+    assert_eq!(stmts("x=rand(1,2);")[0], "vars.x = (_rand_next() * (1.0));");
+    assert_eq!(stmts("x=rand();")[0], "vars.x = _rand_next();");
 }
 
 #[test]
@@ -76,8 +76,8 @@ fn comments_and_multiline_equations_emit() {
 #[test]
 fn megabuf_write_is_stubbed() {
     let s = stmts("gmegabuf(0)=0; megabuf(1) = n; x = gmegabuf(2);");
-    // Reads resolve to 0.0; writes are evaluated and discarded.
-    assert!(s.iter().any(|l| l == "vars.x = 0.0;"));
+    // Reads resolve through _gm_read/_mb_read helpers; writes are evaluated and discarded (no buffers in the generic module).
+    assert!(s.iter().any(|l| l == "vars.x = _gm_read(2.0);"));
 }
 
 #[test]
@@ -89,5 +89,5 @@ fn loop_body_is_emitted() {
 
 #[test]
 fn rand_variants() {
-    assert_eq!(stmts("x=rand(10);")[0], "vars.x = 0.0;");
+    assert_eq!(stmts("x=rand(10);")[0], "vars.x = (_rand_next() * (10.0));");
 }
