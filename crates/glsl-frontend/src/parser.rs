@@ -30,6 +30,7 @@ pub fn parse(src: &str) -> Result<GlslProgram> {
         toks,
         idx: 0,
         custom_types: std::collections::HashSet::new(),
+        switch_counter: 0,
     };
 
     let mut structs = Vec::new();
@@ -219,6 +220,8 @@ struct Parser {
     toks: Vec<Token>,
     idx: usize,
     custom_types: std::collections::HashSet<String>,
+    /// Counter for unique desugared-switch flag names.
+    switch_counter: usize,
 }
 
 impl Parser {
@@ -526,6 +529,56 @@ impl Parser {
         })
     }
 
+    /// `switch (scrutinee) { case E: ... default: ... }`, desugared at parse
+    /// time into flag-guarded `if` sections so C fallthrough and switch-level
+    /// `break` semantics are preserved without new AST forms:
+    ///
+    /// ```text
+    /// float _swdN = 0.0, _swmN = 0.0;
+    /// if (_swdN < 0.5 && (scrut) == (E1)) { _swmN = 1.0; }
+    /// if (_swdN < 0.5 && _swmN > 0.5) { S1... }
+    /// ...
+    /// ```
+    /// A switch-level `break` becomes `_swdN = 1.0;`; breaks inside nested
+    /// loops keep binding to their loop.
+    fn parse_switch(&mut self) -> Result<Stmt> {
+        self.idx += 1; // `switch`
+        self.expect(Sym::LParen)?;
+        let scrutinee = self.expr()?;
+        self.expect(Sym::RParen)?;
+        self.expect(Sym::LBrace)?;
+        let mut sections: Vec<(Option<Expr>, Vec<Stmt>)> = Vec::new();
+        while !self.at(Sym::RBrace) && self.peek().kind != TokKind::End {
+            let label = if self.eat_ident("case") {
+                let e = self.expr()?;
+                self.expect(Sym::Colon)?;
+                Some(e)
+            } else if self.eat_ident("default") {
+                self.expect(Sym::Colon)?;
+                None
+            } else {
+                return Err(ParseError::Unexpected {
+                    pos: self.peek().pos,
+                    expected: "`case` or `default` label",
+                });
+            };
+            let mut body = Vec::new();
+            while !self.at(Sym::RBrace)
+                && self.peek().kind != TokKind::End
+                && !matches!(self.peek_ident(), Some("case" | "default"))
+            {
+                if let Some(s) = self.statement()? {
+                    body.push(s);
+                }
+            }
+            sections.push((label, body));
+        }
+        self.expect(Sym::RBrace)?;
+        let id = self.switch_counter;
+        self.switch_counter += 1;
+        Ok(desugar_switch(scrutinee, sections, id))
+    }
+
     /// Parse a `{ ... }` statement block, leaving the tokens positioned just
     /// past the closing `}`.
     fn parse_block(&mut self) -> Result<Vec<Stmt>> {
@@ -584,6 +637,14 @@ impl Parser {
                 "while" => return Ok(Some(self.parse_while()?)),
                 "for" => return Ok(Some(self.parse_for()?)),
                 "do" => return Ok(Some(self.parse_do()?)),
+                "switch"
+                    if self
+                        .toks
+                        .get(self.idx + 1)
+                        .is_some_and(|t| matches!(t.kind, TokKind::Sym(Sym::LParen))) =>
+                {
+                    return Ok(Some(self.parse_switch()?));
+                }
                 "break" => {
                     self.idx += 1;
                     return Ok(Some(Stmt::Break));
@@ -811,7 +872,10 @@ impl Parser {
     fn ternary_with_bp(&mut self, min_bp: u8) -> Result<Expr> {
         let cond = self.binary(min_bp)?;
         if self.eat(Sym::Question) {
-            let t = self.assign_expr()?;
+            // GLSL grammar: the true branch is a full *expression*, so
+            // golfed comma-sequences of assignments are legal there:
+            // `cond ? a = 1., b = 2. : c` (Lava Planet-style golf).
+            let t = self.expr()?;
             self.expect(Sym::Colon)?;
             let f = self.assign_with_bp(min_bp)?;
             Ok(Expr::Ternary {
@@ -950,7 +1014,9 @@ impl Parser {
                         e = Expr::Var(format!("{name}[]"));
                         continue;
                     }
-                    // Also handle sized `type[N](` rarely used, consume `[expr]`
+                    // Sized `type[N](...)`: capture the bracket contents
+                    // into the callee name (`float[9]`) so codegen can emit
+                    // an array constructor instead of a scalar/vec one.
                     if !is_empty_bracket {
                         // Look ahead for matching ']' followed by '('
                         let mut j = self.idx + 1;
@@ -961,12 +1027,6 @@ impl Parser {
                                 TokKind::Sym(Sym::RBracket) => {
                                     depth -= 1;
                                     if depth == 0 {
-                                        if self.toks.get(j + 1).is_some_and(|t| {
-                                            matches!(t.kind, TokKind::Sym(Sym::LParen))
-                                        }) {
-                                            // consume up to and including ']'
-                                            self.idx = j + 1;
-                                        }
                                         break;
                                     }
                                 }
@@ -974,9 +1034,16 @@ impl Parser {
                             }
                             j += 1;
                         }
-                        if self.at(Sym::LParen) {
-                            // fall through to call handling below
-                        } else if j < self.toks.len() && depth == 0 {
+                        if depth == 0
+                            && self
+                                .toks
+                                .get(j + 1)
+                                .is_some_and(|t| matches!(t.kind, TokKind::Sym(Sym::LParen)))
+                        {
+                            let size = size_text(&self.toks[self.idx + 1..j]);
+                            // consume up to and including ']'
+                            self.idx = j + 1;
+                            e = Expr::Var(format!("{name}[{size}]"));
                             continue;
                         }
                     }
@@ -1111,6 +1178,122 @@ fn ty_of(name: &str) -> Option<Ty> {
     }
 }
 
+/// Render an array-constructor size expression (`float[N](...)`) back to
+/// compact source text so codegen can carry it through the callee name
+/// (`float[N]`).
+fn size_text(toks: &[Token]) -> String {
+    let mut s = String::new();
+    for t in toks {
+        match &t.kind {
+            TokKind::Ident(i) => s.push_str(i),
+            TokKind::Int(v) => s.push_str(&v.to_string()),
+            TokKind::Float(v) => s.push_str(&v.to_string()),
+            TokKind::Sym(sym) => s.push_str(sym.text()),
+            TokKind::End => {}
+        }
+    }
+    s
+}
+
+/// Lower a parsed `switch` into flag-guarded `if` sections (see
+/// [`Parser::parse_switch`]).
+fn desugar_switch(scrutinee: Expr, sections: Vec<(Option<Expr>, Vec<Stmt>)>, id: usize) -> Stmt {
+    let matched = format!("_swm{id}");
+    let done = format!("_swd{id}");
+    fn var(name: &str) -> Expr {
+        Expr::Var(name.to_string())
+    }
+    let half = || Expr::Num(0.5);
+    // `done < 0.5`
+    let not_done = |done: &str| Expr::Binary {
+        op: BinOp::Lt,
+        l: Box::new(var(done)),
+        r: Box::new(half()),
+    };
+    let mut out = vec![Stmt::Decls(vec![
+        Decl {
+            ty: Ty::Scalar,
+            name: matched.clone(),
+            arr_len: None,
+            init: Some(Expr::Num(0.0)),
+        },
+        Decl {
+            ty: Ty::Scalar,
+            name: done.clone(),
+            arr_len: None,
+            init: Some(Expr::Num(0.0)),
+        },
+    ])];
+    for (label, body) in sections {
+        // `if (!done [&& scrut == label]) matched = 1.0;`
+        let enter = match label {
+            Some(l) => Expr::Binary {
+                op: BinOp::And,
+                l: Box::new(not_done(&done)),
+                r: Box::new(Expr::Binary {
+                    op: BinOp::EqEq,
+                    l: Box::new(scrutinee.clone()),
+                    r: Box::new(l),
+                }),
+            },
+            None => not_done(&done),
+        };
+        out.push(Stmt::If {
+            cond: enter,
+            then: Box::new(Stmt::Assign {
+                lhs: var(&matched),
+                op: AssignOp::Eq,
+                rhs: Expr::Num(1.0),
+            }),
+            else_: None,
+        });
+        // `if (!done && matched) { body... }` with switch-level `break`
+        // rewritten to `done = 1.0`.
+        out.push(Stmt::If {
+            cond: Expr::Binary {
+                op: BinOp::And,
+                l: Box::new(not_done(&done)),
+                r: Box::new(Expr::Binary {
+                    op: BinOp::Gt,
+                    l: Box::new(var(&matched)),
+                    r: Box::new(half()),
+                }),
+            },
+            then: Box::new(Stmt::Block(rewrite_switch_breaks(body, &done))),
+            else_: None,
+        });
+    }
+    Stmt::Block(out)
+}
+
+/// Rewrite switch-level `break`s into `done = 1.0;` assignments. Breaks
+/// inside nested loops (or nested switches, already desugared by their own
+/// parse) keep their original meaning.
+fn rewrite_switch_breaks(stmts: Vec<Stmt>, done: &str) -> Vec<Stmt> {
+    stmts
+        .into_iter()
+        .map(|s| rewrite_switch_breaks_stmt(s, done))
+        .collect()
+}
+
+fn rewrite_switch_breaks_stmt(s: Stmt, done: &str) -> Stmt {
+    match s {
+        Stmt::Break => Stmt::Assign {
+            lhs: Expr::Var(done.to_string()),
+            op: AssignOp::Eq,
+            rhs: Expr::Num(1.0),
+        },
+        Stmt::If { cond, then, else_ } => Stmt::If {
+            cond,
+            then: Box::new(rewrite_switch_breaks_stmt(*then, done)),
+            else_: else_.map(|e| Box::new(rewrite_switch_breaks_stmt(*e, done))),
+        },
+        Stmt::Block(body) => Stmt::Block(rewrite_switch_breaks(body, done)),
+        // Loops own their internal breaks; do not descend.
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1175,6 +1358,89 @@ mod tests {
             "void main() { for (float z = 0.0; z < 1.0; z += 0.1) { gl_FragColor = vec4(z); } }",
         );
         assert!(matches!(p.funcs[0].body[0], Stmt::For { .. }));
+    }
+
+    #[test]
+    fn desugars_switch_with_break_and_fallthrough() {
+        // Corpus regressions (mrange "VDJ effects", xjorma "State of the
+        // art"): `switch` lowers to flag-guarded `if` sections at parse time.
+        let p = parse_ok(
+            "void main(int x) { \
+             switch (x) { \
+             case 1: gl_FragColor = vec4(1.0); break; \
+             case 2: \
+             default: gl_FragColor = vec4(0.0); \
+             } }",
+        );
+        let body = &p.funcs[0].body;
+        assert_eq!(body.len(), 1, "switch becomes one Block");
+        let Stmt::Block(stmts) = &body[0] else {
+            panic!("expected Block, got {:?}", body[0]);
+        };
+        // decls + (gate, section) per label
+        assert_eq!(stmts.len(), 1 + 3 * 2, "decl pair + 3 gated sections");
+        let Stmt::Decls(decls) = &stmts[0] else {
+            panic!("expected flag Decls first");
+        };
+        assert_eq!(decls.len(), 2);
+        // `break` inside the case body became an assignment to the done flag.
+        let Stmt::If { then, .. } = &stmts[2] else {
+            panic!("expected section if");
+        };
+        let Stmt::Block(case_body) = then.as_ref() else {
+            panic!("expected block body");
+        };
+        assert!(
+            case_body.iter().any(|s| matches!(s, Stmt::Assign { .. })),
+            "switch-level break rewritten to flag assignment: {case_body:?}"
+        );
+    }
+
+    #[test]
+    fn switch_loop_break_keeps_loop_meaning() {
+        // A `break` inside a loop nested in a case body still binds to its loop.
+        let p = parse_ok(
+            "void main(int x) { \
+             switch (x) { \
+             case 1: for (float i = 0.0; i < 2.0; i += 1.0) { break; } gl_FragColor = vec4(i); \
+             } }",
+        );
+        let Stmt::Block(stmts) = &p.funcs[0].body[0] else {
+            panic!("expected Block");
+        };
+        let mut found_loop_break = false;
+        fn walk(stmts: &[Stmt], found: &mut bool) {
+            for s in stmts {
+                match s {
+                    Stmt::For { body, .. } | Stmt::While { body, .. } => {
+                        if let Stmt::Block(b) = body.as_ref() {
+                            walk(b, found);
+                        }
+                    }
+                    Stmt::If { then, else_, .. } => {
+                        if let Stmt::Block(b) = then.as_ref() {
+                            walk(b, found);
+                        }
+                        if let Some(else_s) = else_ {
+                            if let Stmt::Block(b) = else_s.as_ref() {
+                                walk(b, found);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                if matches!(s, Stmt::Break) {
+                    *found = true;
+                }
+            }
+        }
+        let Stmt::If { then, .. } = &stmts[2] else {
+            panic!("expected section if");
+        };
+        if let Stmt::Block(case_body) = then.as_ref() {
+            walk(case_body, &mut found_loop_break);
+        }
+        assert!(found_loop_break, "loop-internal break survives");
     }
 
     #[test]

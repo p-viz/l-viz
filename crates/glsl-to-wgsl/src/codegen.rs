@@ -476,6 +476,18 @@ fn ty_zero(ty: &Ty) -> String {
     }
 }
 
+/// Zero literal for a [`Shape`] (initialiser for ternary result temporaries).
+fn shape_zero(sh: &Shape) -> String {
+    match sh {
+        Shape::S => "0.0".to_string(),
+        Shape::V2 => "vec2f(0.0)".to_string(),
+        Shape::V3 => "vec3f(0.0)".to_string(),
+        Shape::V4 => "vec4f(0.0)".to_string(),
+        Shape::Mat(n) => ty_zero(&Ty::Mat(*n)),
+        Shape::Struct(name) => ty_zero(&Ty::Struct(name.clone())),
+    }
+}
+
 fn is_matrix(sh: &Shape) -> bool {
     matches!(sh, Shape::Mat(_))
 }
@@ -1104,12 +1116,43 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
         Expr::Ternary { cond, t, f } => {
             let (ccv, ccsh) = texpr(cond, env)?;
             let c = scalarize(ccv, ccsh);
-            let (tv, ts) = texpr(t, env)?;
-            let (fv, fs) = texpr(f, env)?;
-            let to = max_shape(ts.clone(), fs.clone());
-            let tv = coerce(tv, ts, to.clone());
-            let fv = coerce(fv, fs, to.clone());
-            Ok((format!("select({fv}, {tv}, {c} != 0.0)"), to))
+            if !expr_has_side_effects(t) && !expr_has_side_effects(f) {
+                let (tv, ts) = texpr(t, env)?;
+                let (fv, fs) = texpr(f, env)?;
+                let to = max_shape(ts.clone(), fs.clone());
+                let tv = coerce(tv, ts, to.clone());
+                let fv = coerce(fv, fs, to.clone());
+                Ok((format!("select({fv}, {tv}, {c} != 0.0)"), to))
+            } else {
+                // Side-effecting branches (`cond ? a = x, b = y : z`) must
+                // keep GLSL's conditional execution: `select` evaluates both
+                // operands and hoisting alone would run every assignment
+                // unconditionally. Lower to an if/else statement sequence
+                // that stores the selected value into a fresh temporary.
+                let saved = std::mem::take(&mut *env.hoist.borrow_mut());
+                *env.hoist.borrow_mut() = Vec::new();
+                let (tv, ts) = texpr(t, env)?;
+                let mut t_lines = std::mem::take(&mut *env.hoist.borrow_mut());
+                let (fv, fs) = texpr(f, env)?;
+                let mut f_lines = std::mem::take(&mut *env.hoist.borrow_mut());
+                *env.hoist.borrow_mut() = saved;
+                let to = max_shape(ts.clone(), fs.clone());
+                let tv = coerce(tv, ts, to.clone());
+                let fv = coerce(fv, fs, to.clone());
+                let tmp = env.next_swizzle_tmp();
+                let mut lines = vec![
+                    format!("var {tmp}: {} = {};", shape_wgsl(&to), shape_zero(&to)),
+                    format!("if ({c} != 0.0) {{"),
+                ];
+                lines.append(&mut t_lines);
+                lines.push(format!("    {tmp} = {tv};"));
+                lines.push("} else {".to_string());
+                lines.append(&mut f_lines);
+                lines.push(format!("    {tmp} = {fv};"));
+                lines.push("}".to_string());
+                env.hoist.borrow_mut().extend(lines);
+                Ok((tmp, to))
+            }
         }
     }
 }
@@ -1268,6 +1311,23 @@ fn ctor_ty(name: &str) -> Option<Ty> {
     }
 }
 
+/// Split an array-constructor callee name into its element type and optional
+/// explicit length: `float[]` -> `(float, None, None)`, `float[9]` ->
+/// `(float, Some(9), None)`, `float[N]` -> `(float, None, Some("N"))`.
+/// Returns `None` for plain constructor names.
+fn split_array_ctor(name: &str) -> Option<(&str, Option<usize>, Option<&str>)> {
+    let (elem, inner) = name.split_once('[')?;
+    let inner = inner.strip_suffix(']')?;
+    let inner = inner.trim();
+    if inner.is_empty() {
+        return Some((elem, None, None));
+    }
+    match inner.parse::<usize>() {
+        Ok(n) => Some((elem, Some(n), None)),
+        Err(_) => Some((elem, None, Some(inner))),
+    }
+}
+
 fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenError> {
     // IMG_* ISF pixel-access macros.
     if let Some(which) = match name {
@@ -1400,15 +1460,25 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
         ));
     }
 
-    // Array constructor: `vec3[](a, b, c)` -> `array<vec3f, 3>(a, b, c)`
-    if let Some(elem_name) = name.strip_suffix("[]") {
+    // Array constructors: `vec3[](a, b, c)` / `float[9](1.0, ...)` /
+    // `vec3[2](a, b)` -> `array<elem, N>(...)`. The unsized `[]` form infers
+    // N from the argument count; the sized form carries its length through
+    // the callee name (literal or const ident).
+    if let Some((elem_name, explicit_len, len_ident)) = split_array_ctor(name) {
         if let Some(elem_ty) = ctor_ty(elem_name) {
             let elem_wgsl = ty_wgsl(&elem_ty);
-            let n = args.len();
+            let elem_sh = shape_of_ty(&elem_ty);
+            let n = explicit_len
+                .or_else(|| {
+                    len_ident
+                        .and_then(|id| env.consts.get(id).copied())
+                        .map(|v| v.max(0.0) as usize)
+                })
+                .unwrap_or(args.len());
             let mut parts = Vec::new();
             for a in args {
                 let (s, sh) = texpr(a, env)?;
-                let coerced = coerce(s, sh, shape_of_ty(&elem_ty));
+                let coerced = coerce(s, sh, elem_sh.clone());
                 parts.push(coerced);
             }
             let body = parts.join(", ");
@@ -1949,6 +2019,17 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
                 a[0]
             )))
         }
+        "not" => {
+            // GLSL boolean-vector negation under the float-truthiness model:
+            // non-zero components -> 0.0, zero components -> 1.0.
+            let one_v = coerce("1.0".to_string(), Shape::S, common.clone());
+            let zero_v = coerce("0.0".to_string(), Shape::S, common.clone());
+            let zero_cmp = coerce("0.0".to_string(), Shape::S, common.clone());
+            Some(one(format!(
+                "select({one_v}, {zero_v}, ({} != {zero_cmp}))",
+                a[0]
+            )))
+        }
         "dfdx" | "ddx" | "dfdxfine" | "dfdxcoarse" => Some(one(format!("dpdx({})", a[0]))),
         "dfdy" | "ddy" | "dfdyfine" | "dfdycoarse" => Some(one(format!("dpdy({})", a[0]))),
         "fwidth" | "fw" => Some(one(format!("(abs(dpdx({})) + abs(dpdy({})))", a[0], a[0]))),
@@ -1964,6 +2045,23 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
         _ => None,
     };
     Ok(res)
+}
+
+/// Whether evaluating `e` performs assignments or increments (so its GLSL
+/// execution must stay conditional inside ternary branches).
+fn expr_has_side_effects(e: &Expr) -> bool {
+    match e {
+        Expr::Assign { .. } => true,
+        Expr::Unary {
+            op: UnOp::PreInc | UnOp::PostInc | UnOp::PreDec | UnOp::PostDec,
+            ..
+        } => true,
+        Expr::Binary { l, r, .. } => expr_has_side_effects(l) || expr_has_side_effects(r),
+        Expr::Ternary { cond, t, f } => {
+            expr_has_side_effects(cond) || expr_has_side_effects(t) || expr_has_side_effects(f)
+        }
+        _ => false,
+    }
 }
 
 fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
@@ -2277,10 +2375,19 @@ fn emit_stmt(
             if let Expr::Call { name, args } = e {
                 let (call_str, _) = tcall(name, args, env)?;
                 flush_hoist(env, wgsl, &indent);
+                // Voidness must come from the *resolved overload* (matched
+                // by emitted callee name), not blindly the first registered
+                // signature — `sphere(v2)` vs `sphere(v2, f, out v3, out v3)`
+                // overloads differ in return type.
+                let callee = call_str.split('(').next().unwrap_or("");
                 let is_void = env
                     .funcs
                     .get(name)
-                    .and_then(|s| s.first())
+                    .and_then(|sigs| {
+                        sigs.iter()
+                            .find(|sig| sig.emit == callee)
+                            .or_else(|| sigs.first())
+                    })
                     .map(|sig| sig.is_void)
                     .unwrap_or(false);
                 if is_void {
@@ -3202,6 +3309,177 @@ void main() {
         );
         assert!(wgsl.contains("f32(isf.warp)"), "bool read coerced:\n{wgsl}");
         assert!(wgsl.contains("isf.strength"), "float read direct:\n{wgsl}");
+        assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
+    }
+
+    #[test]
+    fn sized_scalar_array_ctor_initializes_typed_array() {
+        // Corpus regression (ItsAlmostPG "Fork reactive m ItsAlmostP 927",
+        // sgoelzer "reactive mic"): `float weights[9] = float[9](...)`
+        // previously collapsed to `f32(1.0, ..., 1.0)`.
+        let src = r#"
+void main() {
+    float weights[9] = float[9](1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0);
+    gl_FragColor = vec4(vec3(weights[2]), 1.0);
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let wgsl = render_wgsl(&program, &GlslConfig::default()).unwrap();
+        assert!(
+            wgsl.contains("var weights: array<f32, 9> = array<f32, 9>("),
+            "sized scalar array ctor:\n{wgsl}"
+        );
+        assert!(!wgsl.contains("f32(1.0,"), "no collapsed ctor:\n{wgsl}");
+        assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
+    }
+
+    #[test]
+    fn sized_vec_array_ctor_keeps_array_type() {
+        // Corpus regressions (bottelini "It is alive...with music 2",
+        // ttoome Mandara, willwombell orthotope): `vec3[2](a, b)`-style
+        // constructors collapsed to the element shape.
+        let src = r#"
+void main() {
+    vec3 lightPos[2] = vec3[2](vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
+    vec2 offsets[4] = vec2[](vec2(0.0), vec2(1.0), vec2(2.0), vec2(3.0));
+    float s = lightPos[1].y + offsets[2].x;
+    gl_FragColor = vec4(s, s * 0.5, s * 0.25, 1.0);
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let wgsl = render_wgsl(&program, &GlslConfig::default()).unwrap();
+        assert!(
+            wgsl.contains("var lightPos: array<vec3f, 2> = array<vec3f, 2>("),
+            "sized vec3 array ctor:\n{wgsl}"
+        );
+        assert!(
+            wgsl.contains("var offsets: array<vec2f, 4> = array<vec2f, 4>("),
+            "unsized vec2 array ctor:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
+    }
+
+    #[test]
+    fn sized_array_ctor_with_const_ident_length() {
+        let src = r#"
+void main() {
+    const int N = 3;
+    vec2 pts[N] = vec2[N](vec2(0.0), vec2(1.0), vec2(2.0));
+    gl_FragColor = vec4(pts[N - 1].x + pts[0].y, 0.0, 0.0, 1.0);
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let wgsl = render_wgsl(&program, &GlslConfig::default()).unwrap();
+        assert!(
+            wgsl.contains("var pts: array<vec2f, 3> = array<vec2f, 3>("),
+            "const-ident sized array ctor:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
+    }
+
+    #[test]
+    fn ternary_with_comma_assignments_stays_conditional() {
+        // Corpus regression (P_Malin "Lava Planet"): golfed
+        // `f += o.y < T.x ? o = ..., c = ..., g = ... : g;` must keep the
+        // branch assignments conditional (WGSL select evaluates both sides).
+        let src = r#"
+void main() {
+    float f = 0.0;
+    float o = 1.0;
+    float c = 2.0;
+    float g = 3.0;
+    f += o < 4.0
+        ? o = 8.0, c = 9.0, g = g * 2.0
+        : g;
+    gl_FragColor = vec4(f, o, c, g);
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let wgsl = render_wgsl(&program, &GlslConfig::default()).unwrap();
+        let if_pos = wgsl.find("var _sw");
+        let assign_pos = wgsl.find("o = 8.0;");
+        let else_pos = wgsl.find("} else {");
+        assert!(
+            if_pos.is_some() && assign_pos.is_some() && else_pos.is_some(),
+            "side-effecting ternary lowers to hoisted if/else:\n{wgsl}"
+        );
+        assert!(
+            if_pos.unwrap() < assign_pos.unwrap() && assign_pos.unwrap() < else_pos.unwrap(),
+            "branch assignments live inside the if arm:\n{wgsl}"
+        );
+        assert!(
+            !wgsl.contains("f += select("),
+            "no select for the ternary value:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
+    }
+
+    #[test]
+    fn plain_ternary_still_emits_select() {
+        let src = r#"
+void main() {
+    float x = 1.0;
+    float y = x > 0.5 ? 2.0 : 3.0;
+    gl_FragColor = vec4(y);
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let wgsl = render_wgsl(&program, &GlslConfig::default()).unwrap();
+        assert!(
+            wgsl.contains("select(3.0, 2.0,"),
+            "plain ternary -> select:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
+    }
+
+    #[test]
+    fn bool_vector_not_intrinsic() {
+        // Corpus regression (xjorma "State of the art"): `all(not(cond))`.
+        let src = r#"
+void main() {
+    vec2 a = vec2(1.0, 0.0);
+    vec3 cond = vec3(a.x, a.y, 1.0);
+    float s = 1.0;
+    if (all(cond) || all(not(cond))) { s = -1.0; }
+    gl_FragColor = vec4(s, not(cond).x, cond.z, 1.0);
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let wgsl = render_wgsl(&program, &GlslConfig::default()).unwrap();
+        assert!(
+            wgsl.contains("select(vec3f(1.0), vec3f(0.0), (cond != vec3f(0.0)))"),
+            "not() lowers to component-wise negation:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
+    }
+
+    #[test]
+    fn void_overload_statement_call_is_bare() {
+        // Corpus regression (mrange "VDJ effects"): statement-level call of
+        // a void overload (`sphere(vec2, float)` vs
+        // `sphere(vec2, float, out vec3, out vec3)`) must not emit `_ = ...`.
+        let src = r#"
+float sphere(vec2 p, float r) {
+    return length(p) - r;
+}
+void sphere(vec2 p, float r, out vec3 sp, out vec3 sn) {
+    sp = vec3(p, 0.0);
+    sn = vec3(0.0, 1.0, 0.0);
+}
+void main() {
+    vec2 p = vec2(0.5);
+    vec3 sp = vec3(0.0);
+    vec3 sn = vec3(0.0);
+    sphere(p, 0.25, sp, sn);
+    gl_FragColor = vec4(sphere(p, 1.0), sp.xy, sn.x);
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let wgsl = render_wgsl(&program, &GlslConfig::default()).unwrap();
+        assert!(
+            !wgsl.contains("_ = sphere_o1("),
+            "void overload called as a statement emits no `_ =`:\n{wgsl}"
+        );
         assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
     }
 

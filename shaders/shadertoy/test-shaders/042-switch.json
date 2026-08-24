@@ -1,0 +1,14 @@
+{
+  "ver": "0.1",
+  "info": { "id": "042-switch", "name": "042-switch", "username": "l-viz" },
+  "renderpass": [
+    {
+      "name": "Image",
+      "type": "image",
+      "code": "#define EFFECT0 0\n#define EFFECT1 1\n#define EFFECT2 2\nfloat shape(vec2 p, int kind) {\n    switch (kind) {\n    case EFFECT0:\n        return length(p) - 0.3;\n    case EFFECT1:\n        return max(abs(p.x) - 0.3, abs(p.y) - 0.2);\n    case EFFECT2:\n    default:\n        return length(max(abs(p) - 0.25, 0.0)) - 0.05;\n    }\n}\nvoid mainImage(out vec4 fragColor, in vec2 fragCoord) {\n    vec2 uv = fragCoord / iResolution.xy * 2.0 - 1.0;\n    float d = shape(uv, int(floor((uv.x + 1.0) * 1.5)))\n            + shape(uv, 1) * 0.001;\n    fragColor = vec4(vec3(smoothstep(0.02, 0.0, abs(d))), 1.0);\n}",
+      "inputs": [],
+      "outputs": [{ "channel": 0, "id": "4dfGRr" }],
+      "description": "042: GLSL switch/case with macro case labels, break, default and fallthrough (VDJ effects, State of the art)"
+    }
+  ]
+}

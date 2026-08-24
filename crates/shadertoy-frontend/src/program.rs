@@ -253,14 +253,25 @@ fn resolve_sampler2d_parameters(glsl: &str) -> String {
                         }
                         if j < chars.len() && chars[j] == '(' {
                             if let Some(close) = find_matching_paren(&chars, j) {
+                                // Skip definition heads (`)` followed by `{`)
+                                // and different-overload arities: only
+                                // same-signature call sites lose the
+                                // sampler parameter.
+                                let mut k = close + 1;
+                                while k < chars.len() && chars[k].is_whitespace() {
+                                    k += 1;
+                                }
+                                let is_def_head = k < chars.len() && chars[k] == '{';
                                 let call_args_str: String = chars[j + 1..close].iter().collect();
                                 let call_args = split_args_balanced(&call_args_str);
-                                if let Some(arg) = call_args.get(idx) {
-                                    if arg.starts_with("iChannel") {
-                                        channel_name = arg.clone();
+                                if !is_def_head && call_args.len() == parts.len() {
+                                    if let Some(arg) = call_args.get(idx) {
+                                        if arg.starts_with("iChannel") {
+                                            channel_name = arg.clone();
+                                        }
                                     }
+                                    call_positions.push((scan, close + 1));
                                 }
-                                call_positions.push((scan, close + 1));
                                 scan = close + 1;
                                 continue;
                             }
@@ -388,9 +399,10 @@ pub fn parse_json(src: &str) -> Result<ShadertoyProgram, ParseError> {
 /// Parse a shader source that may be JSON or raw GLSL. For raw GLSL, synth a single Image pass.
 pub fn parse_shader(src: &str) -> Result<ShadertoyProgram, ParseError> {
     if src.trim_start().starts_with('{') && src.contains("\"renderpass\"") {
-        if let Ok(p) = parse_shadertoy_json(src) {
-            return Ok(p);
-        }
+        // Detected as Shadertoy JSON: propagate the real per-pass parse
+        // error instead of silently retrying the whole JSON blob as raw
+        // GLSL (which reports a misleading offset-0 lex failure).
+        return parse_shadertoy_json(src);
     }
     let ichannels = detect_ichannels(src);
     let inputs: Vec<ShaderToyInput> = ichannels

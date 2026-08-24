@@ -1,0 +1,14 @@
+{
+  "ver": "0.1",
+  "info": { "id": "016-array-ctor", "name": "016-array-ctor", "username": "l-viz" },
+  "renderpass": [
+    {
+      "name": "Image",
+      "type": "image",
+      "code": "void mainImage(out vec4 fragColor, in vec2 fragCoord) {\n    vec2 uv = fragCoord / iResolution.xy;\n    float weights[9] = float[9](1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0);\n    vec3 lightPos[2] = vec3[2](vec3(1.0, 0.0, 0.5), vec3(0.0, 1.0, 0.25));\n    vec2 offsets[] = vec2[](vec2(0.0), vec2(1.0), vec2(2.0), vec2(3.0));\n    const int N = 3;\n    vec2 pts[N] = vec2[N](vec2(0.0), uv, vec2(1.0));\n    float w = weights[2] + lightPos[1].z + offsets[3].y + pts[N - 1].x;\n    fragColor = vec4(vec3(w * 0.1), 1.0);\n}",
+      "inputs": [],
+      "outputs": [{ "channel": 0, "id": "4dfGRr" }],
+      "description": "016: sized/unsized/const-sized array constructors (float[9], vec3[2], vec2[], vec2[N]) keep array shape"
+    }
+  ]
+}
