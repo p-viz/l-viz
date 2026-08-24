@@ -99,7 +99,27 @@ fn preprocess_shadertoy_code(code: &str) -> String {
     }
     // Resolve sampler2D params (t-viz parity: `vec4 f(sampler2D s, vec2 uv)` -> `vec4 f(vec2 uv)` with `s` -> iChannelN)
     s = resolve_sampler2d_parameters(&s);
+    // Strip explicit sampler declarations (`uniform samplerCube iChannel1;`,
+    // `uniform sampler3D iChannel0;`). Shadertoy pre-declares iChannels
+    // implicitly; locally-compilable shaders often carry explicit uniforms
+    // that neither our AST nor WGSL can represent (the host binds real
+    // texture of the JSON-declared kind instead).
+    s = strip_sampler_declarations(&s);
     s
+}
+
+/// Remove global `uniform sampler* name;` / `uniform sampler* name;`-style
+/// declaration lines for sampler types we model implicitly (samplerCube,
+/// sampler3D, sampler2D). Mirrors the trailing-statement filter applied to
+/// leftover sampler2D lines at the end of `resolve_sampler2d_parameters`.
+fn strip_sampler_declarations(glsl: &str) -> String {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static RE_UNIFORM_SAMPLER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?im)^[ \t]*(?:uniform[ \t]+)?(?:lowp[ \t]+|mediump[ \t]+|highp[ \t]+)?sampler(?:2D|3D|Cube)[ \t]+\w+[ \t]*;[ \t]*$")
+            .expect("RE_UNIFORM_SAMPLER valid")
+    });
+    RE_UNIFORM_SAMPLER.replace_all(glsl, "").to_string()
 }
 
 /// Resolve `sampler2D` function parameters (Shadertoy helper texture params).
@@ -488,5 +508,30 @@ mod tests {
             .funcs
             .iter()
             .any(|f| f.name == "mainImage"));
+    }
+
+    #[test]
+    fn musicstream_input_is_preserved() {
+        // SoundCloud shaders declare `type: "musicstream"` with a numeric
+        // track id and a SoundCloud URL filepath. The host pipes its own
+        // audio into that channel; the frontend must keep the input
+        // metadata intact and treat it exactly like `mic`/`music`.
+        let json = r#"{"ver":"0.1","renderpass":[{"name":"Image","type":"image","code":"void mainImage(out vec4 fragColor, in vec2 fragCoord){ fragColor = vec4(texture(iChannel0, fragCoord / iResolution.xy).xyz, 1.0); }","inputs":[{"channel":0,"type":"musicstream","id":123456,"filepath":"https://soundcloud.com/example/some-track"}],"outputs":[{"channel":0,"id":"4dfGRr"}]}]}"#;
+        let prog = parse_shadertoy_json(json).unwrap();
+        let inputs = &prog.passes[0].inputs;
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(
+            inputs[0].type_, "musicstream",
+            "input type preserved verbatim"
+        );
+        assert_eq!(inputs[0].channel, 0);
+        assert!(
+            inputs[0].id.is_some(),
+            "numeric SoundCloud id must not break parsing"
+        );
+        assert_eq!(
+            prog.passes[0].ty, "image",
+            "the image pass itself is never skipped"
+        );
     }
 }

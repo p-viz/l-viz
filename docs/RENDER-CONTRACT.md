@@ -93,6 +93,15 @@ Single bind group for one render target. Indexes are global constants
 | 25      | storage (rw) | MilkDrop Q: `q1..q32` + `dx,dy,cx,cy,sx,sy,warp,zoom,rot` (D-02/D-03 block) |
 | 26      | uniform      | composite hue tint `vec4f` |
 
+> **Amendment (Shadertoy media phase):** channel binding *indices* stay
+> frozen, but a channel's **view dimension follows the preset's JSON input
+> type**: `"texture"` → `texture_2d<f32>` (default), `"cubemap"` →
+> `texture_cube<f32>` (vec3 direction sampling), `"volume"` →
+> `texture_3d<f32>` (vec3 position sampling). Hosts derive the per-channel
+> dimension from the union of every pass's declarations for that channel;
+> conflicting declarations degrade to D2. Frontends emit matching WGSL
+> declaration types via `GlslConfig::channel_kinds`.
+
 Channel mapping (MilkDrop, mirrors t-viz preamble):
 - `sampler_main` / feedback → binding 3 (+ 24 sampler)
 - noise LQ/MQ/HQ → iChannel1/2/3 (bindings 6/7, 8/9, 10/11)

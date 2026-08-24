@@ -44,6 +44,37 @@ pub enum EntryConvention {
     MainImage,
 }
 
+/// Dimensionality of an iChannel texture binding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChannelKind {
+    /// 2D texture (`texture_2d<f32>`).
+    #[default]
+    D2,
+    /// Cubemap texture (`texture_cube<f32>`), sampled with a vec3 direction.
+    Cube,
+    /// 3D volume texture (`texture_3d<f32>`), sampled with a vec3 position.
+    D3,
+}
+
+impl ChannelKind {
+    /// The WGSL type emitted for a channel of this kind.
+    pub fn ty(self) -> &'static str {
+        match self {
+            ChannelKind::D2 => "texture_2d<f32>",
+            ChannelKind::Cube => "texture_cube<f32>",
+            ChannelKind::D3 => "texture_3d<f32>",
+        }
+    }
+
+    /// Shape of the coordinate accepted by `textureSample` on this kind.
+    pub fn coord_shape(self) -> Shape {
+        match self {
+            ChannelKind::D2 => Shape::V2,
+            ChannelKind::Cube | ChannelKind::D3 => Shape::V3,
+        }
+    }
+}
+
 /// A field within a custom uniform block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustomUniformField {
@@ -73,6 +104,9 @@ pub struct GlslConfig {
     pub custom_uniform_block: Option<CustomUniformBlock>,
     /// Pre-assigned texture channel bindings (name -> channel index 0..9).
     pub channel_bindings: BTreeMap<String, u32>,
+    /// Per-channel dimensionality override (channel index -> kind).
+    /// Channels absent from the map default to [`ChannelKind::D2`].
+    pub channel_kinds: BTreeMap<u32, ChannelKind>,
 }
 
 impl GlslConfig {
@@ -82,6 +116,7 @@ impl GlslConfig {
             pass_index: 0.0,
             custom_uniform_block: None,
             channel_bindings: BTreeMap::new(),
+            channel_kinds: BTreeMap::new(),
         }
     }
 
@@ -91,6 +126,7 @@ impl GlslConfig {
             pass_index: 0.0,
             custom_uniform_block: None,
             channel_bindings: BTreeMap::new(),
+            channel_kinds: BTreeMap::new(),
         }
     }
 }

@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 pub use crate::config::{
-    CustomUniformBlock, CustomUniformField, EntryConvention, GlslConfig, Shape,
+    ChannelKind, CustomUniformBlock, CustomUniformField, EntryConvention, GlslConfig, Shape,
 };
 use glsl_frontend::ast::{
     AssignOp, BinOp, Expr, FuncParam, Function, Global, GlslProgram, RetTy, Stmt, StructDef, Ty,
@@ -606,9 +606,15 @@ struct Env {
     entry_coord: Option<String>,
     /// Whether we are currently emitting inside the entry point (`fs_main`).
     is_entry: bool,
+    /// Per-channel dimensionality (channel index -> kind). Channels absent
+    /// from the map are plain 2D textures.
+    channel_kinds: BTreeMap<u32, ChannelKind>,
 }
 
 impl Env {
+    fn channel_kind(&self, ch: u32) -> ChannelKind {
+        self.channel_kinds.get(&ch).copied().unwrap_or_default()
+    }
     fn get(&self, name: &str) -> Shape {
         self.shapes.get(name).cloned().unwrap_or(Shape::S)
     }
@@ -780,10 +786,26 @@ fn fmt_f32(x: f64) -> String {
     if !x.is_finite() {
         return "0.0".to_string();
     }
+    // GLSL treats out-of-range float literals as (±)inf at runtime; WGSL
+    // rejects them outright. Clamp to the f32 limit preserving sign so
+    // downstream arithmetic still saturates the same way.
+    let max = f32::MAX as f64;
+    if x.abs() > max {
+        let clamped = (x.signum() * max) as f32;
+        return format!("{clamped:e}");
+    }
     if x == x.trunc() && x.abs() < 1e15 {
         format!("{x:.1}")
     } else {
-        format!("{x}")
+        // A decimal string without '.' or an exponent would parse as a WGSL
+        // abstract *integer* (and overflow i32/u32 for large magnitudes).
+        // Always keep a fractional marker on integral-valued floats.
+        let s = format!("{x}");
+        if s.contains('.') || s.contains('e') || s.contains("inf") || s.contains("NaN") {
+            s
+        } else {
+            format!("{s}.0")
+        }
     }
 }
 
@@ -1316,6 +1338,12 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
         };
         let ch = channel_of_var(&img, env)
             .ok_or_else(|| GenError::UnknownVariable(format!("{img} (not an image input)")))?;
+        if env.channel_kind(ch) != ChannelKind::D2 {
+            return Err(GenError::Internal(format!(
+                "texelFetch is only supported on 2D channels (iChannel{ch} is {})",
+                env.channel_kind(ch).ty()
+            )));
+        }
         let coord = args
             .get(1)
             .ok_or_else(|| GenError::Internal(format!("{name} needs a coordinate argument")))?;
@@ -1355,7 +1383,9 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             .get(1)
             .ok_or_else(|| GenError::Internal(format!("{name} needs a coordinate argument")))?;
         let (u, ush) = texpr(uv, env)?;
-        let u = coerce(u, ush, Shape::V2);
+        // Cube/volume channels sample with the vec3 direction/position as-is;
+        // 2D channels keep the historical vec2 coercion.
+        let u = coerce(u, ush, env.channel_kind(ch).coord_shape());
         if matches!(lower.as_str(), "texturelod" | "texture2dlod") && args.len() >= 3 {
             let (lod, lod_sh) = texpr(&args[2], env)?;
             let lod = scalarize(lod, lod_sh);
@@ -1382,7 +1412,10 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
                 parts.push(coerced);
             }
             let body = parts.join(", ");
-            return Ok((format!("array<{elem_wgsl}, {n}>({body})"), shape_of_ty(&elem_ty)));
+            return Ok((
+                format!("array<{elem_wgsl}, {n}>({body})"),
+                shape_of_ty(&elem_ty),
+            ));
         }
     }
 
@@ -2193,10 +2226,8 @@ fn emit_stmt(
                     if let Some(init) = &d.init {
                         let (v, _) = texpr(init, env)?;
                         flush_hoist(env, wgsl, &indent);
-                        let _ = writeln!(
-                            wgsl,
-                            "{indent}var {emit_name}: array<{elem}, {len}> = {v};"
-                        );
+                        let _ =
+                            writeln!(wgsl, "{indent}var {emit_name}: array<{elem}, {len}> = {v};");
                     } else {
                         let _ = writeln!(
                             wgsl,
@@ -2662,6 +2693,7 @@ fn emit_function(f: &Function, wgsl: &mut String, env: &Env) -> Result<(), GenEr
         entry_color: None,
         entry_coord: None,
         is_entry: false,
+        channel_kinds: env.channel_kinds.clone(),
     };
     let mut declared = BTreeSet::new();
     let mut param_copy = String::new();
@@ -2752,6 +2784,7 @@ pub fn render_wgsl(program: &GlslProgram, config: &GlslConfig) -> Result<String,
         entry_color: None,
         entry_coord: None,
         is_entry: false,
+        channel_kinds: config.channel_kinds.clone(),
     };
     for s in &program.structs {
         env.structs.insert(s.name.clone(), s.clone());
@@ -2934,10 +2967,12 @@ pub fn render_wgsl(program: &GlslProgram, config: &GlslConfig) -> Result<String,
         }
     }
     for n in &chan_used {
+        let kind = env.channel_kind(*n);
         let _ = writeln!(
             wgsl,
-            "@group(0) @binding({}) var tex_iChannel{n}: texture_2d<f32>;",
-            crate::contract::ichannel_texture(*n)
+            "@group(0) @binding({}) var tex_iChannel{n}: {};",
+            crate::contract::ichannel_texture(*n),
+            kind.ty()
         );
         let _ = writeln!(
             wgsl,
@@ -3107,6 +3142,7 @@ void main() {
                 }],
             }),
             channel_bindings: BTreeMap::new(),
+            ..Default::default()
         };
         let wgsl = render_wgsl(&program, &config).unwrap();
         assert!(wgsl.contains("@fragment"));
@@ -3154,6 +3190,7 @@ void main() {
                 ],
             }),
             channel_bindings: BTreeMap::new(),
+            ..Default::default()
         };
         let wgsl = render_wgsl(&program, &config).unwrap();
         assert!(wgsl.contains("    level: i32,"), "integer -> i32:\n{wgsl}");
@@ -3238,5 +3275,128 @@ void main() {
         let program = parse_shader(src).unwrap();
         let wgsl = render_wgsl(&program, &GlslConfig::default()).unwrap();
         assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
+    }
+
+    fn config_with_kind(name: &str, ch: u32, kind: ChannelKind) -> GlslConfig {
+        let mut channels = BTreeMap::new();
+        channels.insert(name.to_string(), ch);
+        let mut kinds = BTreeMap::new();
+        kinds.insert(ch, kind);
+        GlslConfig {
+            entry_convention: EntryConvention::MainImage,
+            channel_bindings: channels,
+            channel_kinds: kinds,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn cubemap_channel_emits_texture_cube_and_keeps_vec3_coord() {
+        let src = r#"
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec3 dir = normalize(vec3(fragCoord.xy, 1.0));
+    vec3 refl = dir * 2.0;
+    vec4 env = texture(iChannel0, dir);
+    vec4 lod = textureLod(iChannel0, refl, 2.0);
+    fragColor = env + lod;
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let config = config_with_kind("iChannel0", 0, ChannelKind::Cube);
+        let wgsl = render_wgsl(&program, &config).unwrap();
+        assert!(
+            wgsl.contains("var tex_iChannel0: texture_cube<f32>;"),
+            "cube declaration missing:\n{wgsl}"
+        );
+        assert!(
+            !wgsl.contains(".rg)"),
+            "vec3 cube coord must not be truncated to vec2:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl:\n{wgsl}");
+    }
+
+    #[test]
+    fn volume_channel_emits_texture_3d_and_samples_vec3() {
+        let src = r#"
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    vec4 v = texture(iChannel0, vec3(uv, fract(iTime)));
+    fragColor = v;
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let config = config_with_kind("iChannel0", 0, ChannelKind::D3);
+        let wgsl = render_wgsl(&program, &config).unwrap();
+        assert!(
+            wgsl.contains("var tex_iChannel0: texture_3d<f32>;"),
+            "3D declaration missing:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl:\n{wgsl}");
+    }
+
+    #[test]
+    fn default_channels_remain_texture_2d() {
+        let src = r#"
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    fragColor = texture(iChannel1, uv);
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let mut channels = BTreeMap::new();
+        channels.insert("iChannel1".to_string(), 1u32);
+        let config = GlslConfig {
+            entry_convention: EntryConvention::MainImage,
+            channel_bindings: channels,
+            ..Default::default()
+        };
+        let wgsl = render_wgsl(&program, &config).unwrap();
+        assert!(
+            wgsl.contains("var tex_iChannel1: texture_2d<f32>;"),
+            "default must stay 2D:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl:\n{wgsl}");
+    }
+
+    #[test]
+    fn texel_fetch_on_cube_or_volume_is_rejected() {
+        for kind in [ChannelKind::Cube, ChannelKind::D3] {
+            let src = r#"
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    fragColor = texelFetch(iChannel0, ivec2(1, 2), 0);
+}
+"#;
+            let program = parse_shader(src).unwrap();
+            let config = config_with_kind("iChannel0", 0, kind);
+            assert!(
+                render_wgsl(&program, &config).is_err(),
+                "texelFetch on {kind:?} channel must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn out_of_range_float_literals_are_clamped_to_f32_max() {
+        let src = r#"
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    float big = 100000000000000000000000000000000.0;
+    float small = -1.0e60;
+    fragColor = vec4(fract(big * 1e-30), fract(small * 1e-30), 0.0, 1.0);
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let wgsl = render_wgsl(&program, &GlslConfig::default()).unwrap();
+        // Large integral-valued floats must carry a fractional marker so
+        // naga parses them as floats, not abstract integers...
+        assert!(
+            wgsl.contains("100000000000000000000000000000000.0"),
+            "integral float literal must keep a '.0' suffix:\n{wgsl}"
+        );
+        // ...and magnitudes beyond f32 clamp to the limit.
+        assert!(
+            wgsl.contains("3.4028235e38"),
+            "oversized literal clamps:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl must naga-validate:\n{wgsl}");
     }
 }

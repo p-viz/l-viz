@@ -51,7 +51,11 @@ cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/full-shader-suite -
 | File | What It Tests | Status |
 |------|---------------|--------|
 | `060-audio-reactivity.json` | `texture(iChannel0, vec2)` mic/audio sampling + `smoothstep` | `WGSL emit + naga PASS` |
+| `061-musicstream.json` | SoundCloud `"type":"musicstream"` input (numeric id + sampler block) piped through iChannel0 FFT sampling | `WGSL emit + naga PASS` |
 | `070-ichannel.json` | `texture(iChannel0)` + `texture(iChannel1)` multi-channel mix | `WGSL emit + naga PASS` |
+| `071-cubemap.json` | `"type":"cubemap"` input → `texture_cube<f32>` binding, vec3-direction `texture`/`textureLod` preserved (no vec2 truncation) | `WGSL emit + naga PASS` |
+| `072-volume.json` | `"type":"volume"` input → `texture_3d<f32>` binding, vec3 sampling | `WGSL emit + naga PASS` |
+| `073-explicit-samplers.json` | explicit `uniform samplerCube/sampler3D iChannelN;` declaration lines stripped before AST parse | `WGSL emit + naga PASS` |
 
 ### Category 7: Preprocessor & Metadata
 | File | What It Tests | Status |
@@ -132,6 +136,26 @@ Validated 2026-08-22: `cargo run -p l-viz-cli -- shadertoy-report shaders/shader
 
 Previously: 90.4% → 94.3% slice fixed `iChannelTime[0]` (M3XSR2/dt3XDl/tfSBzz), global `vec4 bufA[N_HIDDEN/4]` binary-size eval, unsized `float[]/vec3[]` inference, and `.length()` literal. Remaining `naga` fails then (9) were `swizzle LHS` (XcBcR3/csVyRR), `invalid field accessor x` (MfyyDy/WcBBRh/lXfXR2), `i32→u32` (fddXRj), `transformI mat2/mat4` (M3KSWy), `wXByDG` InvalidCall, plus 1 codegen `3tKyWd`.
 
-The regression gate now covers 17 fixtures (`000`–`100` + `012`–`015`) at `100%` (`cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/test-shaders` → `17/17 100%`).
+### Media-phase additions (2026-08) & t-viz corpus follow-ups
+
+Shipped in the media phase: typed channel bindings (`cubemap` →
+`texture_cube<f32>`, `volume` → `texture_3d<f32>` via
+`GlslConfig::channel_kinds`, vec3 coords no longer truncated), explicit
+`samplerCube/sampler3D` declaration stripping, oversized-float-literal
+re-encoding (bare integral floats keep a `.0`; beyond-`f32::MAX` clamps with
+sign preserved — GLSL treats them as ±inf), fixtures `061`–`073`.
+
+Remaining t-viz 322-preset corpus init failures (13, all pre-existing,
+verified zero-regression via stash-diff; ordered by fix leverage):
+
+| # | Category | Count | Shaders | Root cause | Effort |
+|---|----------|-------|---------|------------|--------|
+| 1 | GPU init panic | 6 | ItsAlmostPG 927, TeXmExDeX 907, ingagard Planet Outer Space, nshelton audiotunnel, sgoelzer reactive mic, z0rg Acid tubes | Panic inside pipeline/bind-group creation (caught by `catch_unwind`) — needs individual triage with backtraces | M |
+| 2 | Golfed ternary-as-statement w/ comma bodies across lines | 3 | P_Malin Lava Planet, mrange VDJ effects, xjorma State of the art | Frontend ternary parser does not accept multiline `cond ? a=..., b=... : ...` comma sequences (earlier fix covered single-line simple forms only) | M |
+| 3 | Array-constructor inference | 3 | bottelini music 2 (`lightPos`), ttoome Mandara (`offsets`), willwombell orthotope (`vanishing_nodes`) | `vec3[2](a,b)`-style ctors collapse to element shape → naga sees `vecN` where `array<vecN,N>` declared | M |
+| 4 | Integer scalar subsystem | 1 | michael0884 Everflow (`floatBitsToUint`) | Codegen models all scalars as f32; uint arithmetic (`a % 65535u`) needs i32/u32 local typing + bitcast intrinsics | L |
+
+The regression gate now covers 22 fixtures at `100%`
+(`cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/test-shaders`).
 
 Each triage adds a new minimal fixture above rather than ad hoc fixes. The t-viz naive rewriter path remains the reference until the l-viz AST path reaches parity (narrow scope → AST migration).
