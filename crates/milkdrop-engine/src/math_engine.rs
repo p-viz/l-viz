@@ -1,43 +1,33 @@
-use evalexpr::*;
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
+
+use nseel2::{Interpreter, Program, Scope};
 
 use crate::builtin_waves;
 use crate::custom_shapes;
 use crate::custom_waves;
-use crate::math_context::{
-    create_math_context, create_math_context_with_seed, eval_node_with_fallback, get_args,
-    get_context_f64, val_to_f64,
-};
-use crate::math_expr::{get_gmegabuf, parse_equations, rewrite_buffer_expressions};
 use crate::motion_vectors;
-use crate::vertex_context::VertexContext;
+use crate::nseel2_bridge::{parse_program_block, scope_get_or};
 use crate::warp_mesh;
 
 pub use crate::vertex_types::{DynamicDrawCall, GeometryVertex, WarpVertex};
 
-// ── Static regex (compiled once per process lifetime) ──
-
-static RE_VAR: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"\b[a-zA-Z_][a-zA-Z0-9_]*\b").expect("RE_VAR: valid variable name pattern")
-});
-
 pub struct MathEngine {
-    per_frame_ast: Vec<Node>,
-    per_vertex_ast: Vec<Node>,
-    custom_wave_per_frame_ast: [Vec<Node>; 4],
-    custom_wave_per_point_ast: [Vec<Node>; 4],
-    custom_shape_per_frame_ast: [Vec<Node>; 4],
+    per_frame_prog: Program,
+    per_vertex_prog: Program,
+    custom_wave_per_frame_prog: [Program; 4],
+    custom_wave_per_point_prog: [Program; 4],
+    custom_shape_per_frame_prog: [Program; 4],
     custom_wave_t_vars: [[f64; 8]; 4],
-    pub context: HashMapContext,
+    context: Scope,
+    interpreter: Interpreter,
     params: HashMap<String, f32>,
     bass_att: f64,
     mid_att: f64,
     treble_att: f64,
     frame_count: f64,
-    custom_wave_states: [HashMap<String, Value>; 4],
-    custom_shape_init_states: Vec<HashMap<String, Value>>,
-    custom_shape_states: Vec<Vec<HashMap<String, Value>>>,
+    custom_wave_states: [Scope; 4],
+    custom_shape_init_states: Vec<Scope>,
+    custom_shape_states: Vec<Vec<Scope>>,
 }
 
 /// Holds the per-equation groups a preset supplies. Used by both
@@ -57,198 +47,97 @@ pub struct Equations<'a> {
 
 impl MathEngine {
     #[allow(clippy::type_complexity)]
-    fn build_asts(
+    fn build_programs(
         eq: &Equations<'_>,
         initial_params: &HashMap<String, f32>,
-        rand_seed: Option<u64>,
     ) -> (
-        Vec<Node>,
-        Vec<Node>,
-        [Vec<Node>; 4],
-        [Vec<Node>; 4],
-        [Vec<Node>; 4],
-        HashMapContext,
+        Program,
+        Program,
+        [Program; 4],
+        [Program; 4],
+        [Program; 4],
+        Scope,
         [[f64; 8]; 4],
-        [HashMap<String, Value>; 4],
-        Vec<HashMap<String, Value>>,
+        [Scope; 4],
+        Vec<Scope>,
     ) {
-        let per_frame_ast = parse_equations(eq.per_frame);
-        let per_vertex_ast = parse_equations(eq.per_vertex);
+        let per_frame_prog = parse_program_block(eq.per_frame);
+        let per_vertex_prog = parse_program_block(eq.per_vertex);
 
-        let custom_wave_per_frame_ast = [
-            parse_equations(&eq.custom_wave_per_frame[0]),
-            parse_equations(&eq.custom_wave_per_frame[1]),
-            parse_equations(&eq.custom_wave_per_frame[2]),
-            parse_equations(&eq.custom_wave_per_frame[3]),
+        let custom_wave_per_frame_prog = [
+            parse_program_block(&eq.custom_wave_per_frame[0]),
+            parse_program_block(&eq.custom_wave_per_frame[1]),
+            parse_program_block(&eq.custom_wave_per_frame[2]),
+            parse_program_block(&eq.custom_wave_per_frame[3]),
         ];
 
-        let custom_wave_per_point_ast = [
-            parse_equations(&eq.custom_wave_per_point[0]),
-            parse_equations(&eq.custom_wave_per_point[1]),
-            parse_equations(&eq.custom_wave_per_point[2]),
-            parse_equations(&eq.custom_wave_per_point[3]),
+        let custom_wave_per_point_prog = [
+            parse_program_block(&eq.custom_wave_per_point[0]),
+            parse_program_block(&eq.custom_wave_per_point[1]),
+            parse_program_block(&eq.custom_wave_per_point[2]),
+            parse_program_block(&eq.custom_wave_per_point[3]),
         ];
 
-        let custom_shape_per_frame_ast = [
-            parse_equations(&eq.custom_shape_per_frame[0]),
-            parse_equations(&eq.custom_shape_per_frame[1]),
-            parse_equations(&eq.custom_shape_per_frame[2]),
-            parse_equations(&eq.custom_shape_per_frame[3]),
+        let custom_shape_per_frame_prog = [
+            parse_program_block(&eq.custom_shape_per_frame[0]),
+            parse_program_block(&eq.custom_shape_per_frame[1]),
+            parse_program_block(&eq.custom_shape_per_frame[2]),
+            parse_program_block(&eq.custom_shape_per_frame[3]),
         ];
 
-        let mut context = match rand_seed {
-            Some(seed) => create_math_context_with_seed(seed),
-            None => create_math_context(),
-        };
+        let mut context = Scope::new();
 
-        let megabuf = Arc::new(Mutex::new(HashMap::new()));
-        wire_megabuf_functions(&mut context, &megabuf);
-
+        // Seed preset parameters + q-vars. Reads of anything else default to
+        // zero (nseel2 Scope semantics), replacing the old found-vars scan.
         for (k, v) in initial_params {
-            let _ = context.set_value(k.to_lowercase(), Value::Float(*v as f64));
+            context.set(&k.to_lowercase(), *v as f64);
         }
 
         if !initial_params.contains_key("wave_a") {
             let wave_a_val = initial_params.get("fwavealpha").copied().unwrap_or(1.0) as f64;
-            let _ = context.set_value("wave_a".to_string(), Value::Float(wave_a_val));
+            context.set("wave_a", wave_a_val);
         }
 
         for i in 1..=32 {
             let name = format!("q{}", i);
-            if context.get_value(&name).is_none() {
-                let _ = context.set_value(name, Value::Float(0.0));
+            if context.get_opt(&name).is_none() {
+                context.set(&name, 0.0);
             }
         }
 
-        let mut found_vars = std::collections::HashSet::new();
-
-        let all_eqs = eq
-            .per_frame_init
-            .iter()
-            .chain(eq.per_frame.iter())
-            .chain(eq.per_vertex.iter())
-            .chain(eq.custom_wave_init.iter().flatten())
-            .chain(eq.custom_wave_per_frame.iter().flatten())
-            .chain(eq.custom_wave_per_point.iter().flatten())
-            .chain(eq.custom_shape_init.iter().flatten())
-            .chain(eq.custom_shape_per_frame.iter().flatten());
-
-        for eq_str in all_eqs {
-            let eq_rewritten = rewrite_buffer_expressions(eq_str);
-            for cap in RE_VAR.captures_iter(&eq_rewritten) {
-                let var_name = cap[0].to_lowercase();
-                let is_fn = matches!(
-                    var_name.as_str(),
-                    "sin"
-                        | "cos"
-                        | "tan"
-                        | "asin"
-                        | "acos"
-                        | "atan"
-                        | "atan2"
-                        | "sqr"
-                        | "sqrt"
-                        | "pow"
-                        | "exp"
-                        | "log"
-                        | "log10"
-                        | "abs"
-                        | "sign"
-                        | "min"
-                        | "max"
-                        | "int"
-                        | "rand"
-                        | "equal"
-                        | "above"
-                        | "below"
-                        | "sigmoid"
-                        | "mod"
-                        | "if"
-                        | "loop"
-                        | "while"
-                        | "true"
-                        | "false"
-                        | "bnot"
-                        | "bor"
-                        | "band"
-                        | "shr"
-                        | "shl"
-                        | "b2n"
-                        | "inv"
-                        | "read_megabuf"
-                        | "assign_megabuf"
-                        | "read_gmegabuf"
-                        | "assign_gmegabuf"
-                );
-                if !is_fn {
-                    found_vars.insert(var_name);
-                }
-            }
-        }
-        for var in found_vars {
-            if context.get_value(&var).is_none() {
-                let _ = context.set_value(var, Value::Float(0.0));
-            }
-        }
-
-        let per_frame_init_ast = parse_equations(eq.per_frame_init);
-        for node in &per_frame_init_ast {
-            // D-04: use the AST walker so per_frame_init can include
-            // loop()/while() with the 32-iteration cap. The walker is
-            // transparent for non-loop/while statements (falls through to
-            // the standard eval).
-            let _ = eval_node_with_fallback(node, &mut context);
-        }
+        let per_frame_init_prog = parse_program_block(eq.per_frame_init);
+        Interpreter::new()
+            .eval_program(&per_frame_init_prog, &mut context)
+            .unwrap_or(0.0);
 
         let mut custom_wave_t_vars = [[0.0; 8]; 4];
-        let mut custom_wave_states = [
-            HashMap::new(),
-            HashMap::new(),
-            HashMap::new(),
-            HashMap::new(),
-        ];
-        let mut custom_shape_init_states = vec![HashMap::new(); 4];
+        let mut custom_wave_states = [Scope::new(), Scope::new(), Scope::new(), Scope::new()];
+        let mut custom_shape_init_states = vec![Scope::new(); 4];
 
         for w_idx in 0..4 {
-            let mut wave_ctx = VertexContext {
-                local_vars: &mut custom_wave_states[w_idx],
-                parent: &context,
-            };
-            let wave_init_ast = parse_equations(&eq.custom_wave_init[w_idx]);
-            for node in &wave_init_ast {
-                // D-04: AST walker handles loop()/while() inside custom_wave
-                // init expressions; transparent otherwise.
-                let _ = eval_node_with_fallback(node, &mut wave_ctx);
-            }
+            let wave_init_prog = parse_program_block(&eq.custom_wave_init[w_idx]);
+            Interpreter::new()
+                .eval_program_chained(&wave_init_prog, &mut custom_wave_states[w_idx], &context)
+                .unwrap_or(0.0);
             for i in 1..=8 {
                 let t_name = format!("t{}", i);
-                let t_val = wave_ctx
-                    .get_value(&t_name)
-                    .and_then(|v| val_to_f64(v).ok())
-                    .unwrap_or(0.0);
-                custom_wave_t_vars[w_idx][i - 1] = t_val;
+                custom_wave_t_vars[w_idx][i - 1] = custom_wave_states[w_idx].get(&t_name);
             }
         }
 
         for (s_idx, state) in custom_shape_init_states.iter_mut().enumerate().take(4) {
-            let mut shape_ctx = VertexContext {
-                local_vars: state,
-                parent: &context,
-            };
-            let shape_init_ast = parse_equations(&eq.custom_shape_init[s_idx]);
-            for node in &shape_init_ast {
-                // D-04: AST walker handles loop()/while() inside custom_shape
-                // init expressions; transparent otherwise.
-                let _ = eval_node_with_fallback(node, &mut shape_ctx);
-            }
+            let shape_init_prog = parse_program_block(&eq.custom_shape_init[s_idx]);
+            Interpreter::new()
+                .eval_program_chained(&shape_init_prog, state, &context)
+                .unwrap_or(0.0);
         }
 
         (
-            per_frame_ast,
-            per_vertex_ast,
-            custom_wave_per_frame_ast,
-            custom_wave_per_point_ast,
-            custom_shape_per_frame_ast,
+            per_frame_prog,
+            per_vertex_prog,
+            custom_wave_per_frame_prog,
+            custom_wave_per_point_prog,
+            custom_shape_per_frame_prog,
             context,
             custom_wave_t_vars,
             custom_wave_states,
@@ -337,27 +226,32 @@ impl MathEngine {
             custom_shape_per_frame: custom_shape_per_frame_eqs,
         };
         let (
-            per_frame_ast,
-            per_vertex_ast,
-            custom_wave_per_frame_ast,
-            custom_wave_per_point_ast,
-            custom_shape_per_frame_ast,
+            per_frame_prog,
+            per_vertex_prog,
+            custom_wave_per_frame_prog,
+            custom_wave_per_point_prog,
+            custom_shape_per_frame_prog,
             context,
             custom_wave_t_vars,
             custom_wave_states,
             custom_shape_init_states,
-        ) = Self::build_asts(&eqs, &initial_params, rand_seed);
+        ) = Self::build_programs(&eqs, &initial_params);
 
+        let interpreter = match rand_seed {
+            Some(seed) => Interpreter::with_seed(seed),
+            None => Interpreter::new(),
+        };
         let custom_shape_states = vec![Vec::new(); 4];
 
         Self {
-            per_frame_ast,
-            per_vertex_ast,
-            custom_wave_per_frame_ast,
-            custom_wave_per_point_ast,
-            custom_shape_per_frame_ast,
+            per_frame_prog,
+            per_vertex_prog,
+            custom_wave_per_frame_prog,
+            custom_wave_per_point_prog,
+            custom_shape_per_frame_prog,
             custom_wave_t_vars,
             context,
+            interpreter,
             params: initial_params,
             bass_att: 0.0,
             mid_att: 0.0,
@@ -399,22 +293,22 @@ impl MathEngine {
             custom_shape_per_frame: custom_shape_per_frame_eqs,
         };
         let (
-            per_frame_ast,
-            per_vertex_ast,
-            custom_wave_per_frame_ast,
-            custom_wave_per_point_ast,
-            custom_shape_per_frame_ast,
+            per_frame_prog,
+            per_vertex_prog,
+            custom_wave_per_frame_prog,
+            custom_wave_per_point_prog,
+            custom_shape_per_frame_prog,
             context,
             custom_wave_t_vars,
             custom_wave_states,
             custom_shape_init_states,
-        ) = Self::build_asts(&eqs, &initial_params, None);
+        ) = Self::build_programs(&eqs, &initial_params);
 
-        self.per_frame_ast = per_frame_ast;
-        self.per_vertex_ast = per_vertex_ast;
-        self.custom_wave_per_frame_ast = custom_wave_per_frame_ast;
-        self.custom_wave_per_point_ast = custom_wave_per_point_ast;
-        self.custom_shape_per_frame_ast = custom_shape_per_frame_ast;
+        self.per_frame_prog = per_frame_prog;
+        self.per_vertex_prog = per_vertex_prog;
+        self.custom_wave_per_frame_prog = custom_wave_per_frame_prog;
+        self.custom_wave_per_point_prog = custom_wave_per_point_prog;
+        self.custom_shape_per_frame_prog = custom_shape_per_frame_prog;
         self.context = context;
         self.custom_wave_t_vars = custom_wave_t_vars;
         self.custom_wave_states = custom_wave_states;
@@ -428,7 +322,7 @@ impl MathEngine {
     }
 
     pub fn has_per_vertex(&self) -> bool {
-        !self.per_vertex_ast.is_empty()
+        !self.per_vertex_prog.0.is_empty()
     }
 
     pub fn run_per_frame(
@@ -446,40 +340,18 @@ impl MathEngine {
         self.treble_att = features.treble_att as f64;
 
         // Set inputs
-        let _ = self
-            .context
-            .set_value("time".into(), Value::Float(time as f64));
-        let _ = self.context.set_value(
-            "fps".into(),
-            Value::Float(if dt > 0.0 { 1.0 / dt as f64 } else { 60.0 }),
-        );
-        let _ = self
-            .context
-            .set_value("frame".into(), Value::Float(self.frame_count));
-        let _ = self
-            .context
-            .set_value("bass".into(), Value::Float(features.bass_rel as f64));
-        let _ = self
-            .context
-            .set_value("mid".into(), Value::Float(features.mid_rel as f64));
-        let _ = self
-            .context
-            .set_value("treble".into(), Value::Float(features.treble_rel as f64));
-        let _ = self
-            .context
-            .set_value("treb".into(), Value::Float(features.treble_rel as f64));
-        let _ = self
-            .context
-            .set_value("bass_att".into(), Value::Float(self.bass_att));
-        let _ = self
-            .context
-            .set_value("mid_att".into(), Value::Float(self.mid_att));
-        let _ = self
-            .context
-            .set_value("treble_att".into(), Value::Float(self.treble_att));
-        let _ = self
-            .context
-            .set_value("treb_att".into(), Value::Float(self.treble_att));
+        self.context.set("time", time as f64);
+        self.context
+            .set("fps", if dt > 0.0 { 1.0 / dt as f64 } else { 60.0 });
+        self.context.set("frame", self.frame_count);
+        self.context.set("bass", features.bass_rel as f64);
+        self.context.set("mid", features.mid_rel as f64);
+        self.context.set("treble", features.treble_rel as f64);
+        self.context.set("treb", features.treble_rel as f64);
+        self.context.set("bass_att", self.bass_att);
+        self.context.set("mid_att", self.mid_att);
+        self.context.set("treble_att", self.treble_att);
+        self.context.set("treb_att", self.treble_att);
 
         // Set resolution/aspect ratio values
         let w = resolution.0 as f64;
@@ -494,27 +366,14 @@ impl MathEngine {
         } else {
             1.0
         };
-        let _ = self
-            .context
-            .set_value("aspectx".into(), Value::Float(aspectx));
-        let _ = self
-            .context
-            .set_value("aspecty".into(), Value::Float(aspecty));
+        self.context.set("aspectx", aspectx);
+        self.context.set("aspecty", aspecty);
         let scale = if h > 0.0 { 1080.0 / h } else { 1.0 };
-        let _ = self
-            .context
-            .set_value("pixelsx".into(), Value::Float(w * scale));
-        let _ = self
-            .context
-            .set_value("pixelsy".into(), Value::Float(h * scale));
-        let _ = self
-            .context
-            .set_value("resolution_w".into(), Value::Float(w));
-        let _ = self
-            .context
-            .set_value("resolution_h".into(), Value::Float(h));
+        self.context.set("pixelsx", w * scale);
+        self.context.set("pixelsy", h * scale);
+        self.context.set("resolution_w", w);
+        self.context.set("resolution_h", h);
 
-        // Reset standard parameters to default / preset initial values
         // Reset standard parameters to default / preset initial values
         for &(name, def) in crate::defaults::MILKDROP_DEFAULTS {
             let val = if name == "wave_a" {
@@ -532,31 +391,25 @@ impl MathEngine {
             } else {
                 self.params.get(name).copied().unwrap_or(def as f32) as f64
             };
-            let _ = self.context.set_value(name.to_string(), Value::Float(val));
+            self.context.set(name, val);
             if name == "fdecay" {
-                let _ = self
-                    .context
-                    .set_value("decay".to_string(), Value::Float(val));
+                self.context.set("decay", val);
             }
             if name == "wave_a" {
-                let _ = self
-                    .context
-                    .set_value("fwavealpha".to_string(), Value::Float(val));
+                self.context.set("fwavealpha", val);
             }
         }
 
         // meshx/meshy for per-vertex context
-        let _ = self.context.set_value("meshx".into(), Value::Float(32.0));
-        let _ = self.context.set_value("meshy".into(), Value::Float(24.0));
+        self.context.set("meshx", 32.0);
+        self.context.set("meshy", 24.0);
 
-        // Run per_frame equations
-        for node in &self.per_frame_ast {
-            // D-04: AST walker re-enters loop()/while() bodies against the
-            // shared mutable context. Cap is enforced inside the walker.
-            let _ = eval_node_with_fallback(node, &mut self.context);
-        }
+        // Run per_frame equations on the nseel2 substrate (real loop/while,
+        // megabuf storage, full builtin set).
+        let _ = self
+            .interpreter
+            .eval_program(&self.per_frame_prog, &mut self.context);
     }
-
     pub fn get_param_float(&self, name: &str, default: f64) -> f64 {
         let name_lower = name.to_lowercase();
         let lookup_names = match name_lower.as_str() {
@@ -567,9 +420,7 @@ impl MathEngine {
             other => vec![other],
         };
         for ln in lookup_names {
-            if let Some(val) = self.context.get_value(ln)
-                && let Ok(f) = val_to_f64(val)
-            {
+            if let Some(f) = self.context.get_opt(ln) {
                 return f;
             }
         }
@@ -580,7 +431,7 @@ impl MathEngine {
         let mut q_vals = [0.0f32; 32];
         for i in 1..=32 {
             let name = format!("q{}", i);
-            q_vals[i - 1] = get_context_f64(&self.context, &name, 0.0) as f32;
+            q_vals[i - 1] = scope_get_or(&self.context, &name, 0.0) as f32;
         }
         q_vals
     }
@@ -593,72 +444,72 @@ impl MathEngine {
         let mut vals = [0.0f32; 44];
         for (i, val) in vals.iter_mut().take(32).enumerate() {
             let name = format!("q{}", i + 1);
-            *val = get_context_f64(&self.context, &name, 0.0) as f32;
+            *val = scope_get_or(&self.context, &name, 0.0) as f32;
         }
         // Per-pixel system variables (offset 32..40) — read from the same
         // HashMapContext where per_frame / per_vertex equations wrote to
         // them. Defaults match project-m semantics.
-        vals[32] = get_context_f64(
+        vals[32] = scope_get_or(
             &self.context,
             "dx",
             crate::defaults::get_milkdrop_default("dx"),
         ) as f32;
-        vals[33] = get_context_f64(
+        vals[33] = scope_get_or(
             &self.context,
             "dy",
             crate::defaults::get_milkdrop_default("dy"),
         ) as f32;
-        vals[34] = get_context_f64(
+        vals[34] = scope_get_or(
             &self.context,
             "cx",
             crate::defaults::get_milkdrop_default("cx"),
         ) as f32;
-        vals[35] = get_context_f64(
+        vals[35] = scope_get_or(
             &self.context,
             "cy",
             crate::defaults::get_milkdrop_default("cy"),
         ) as f32;
-        vals[36] = get_context_f64(
+        vals[36] = scope_get_or(
             &self.context,
             "sx",
             crate::defaults::get_milkdrop_default("sx"),
         ) as f32;
-        vals[37] = get_context_f64(
+        vals[37] = scope_get_or(
             &self.context,
             "sy",
             crate::defaults::get_milkdrop_default("sy"),
         ) as f32;
-        vals[38] = get_context_f64(
+        vals[38] = scope_get_or(
             &self.context,
             "warp",
             crate::defaults::get_milkdrop_default("warp"),
         ) as f32;
-        vals[39] = get_context_f64(
+        vals[39] = scope_get_or(
             &self.context,
             "zoom",
             crate::defaults::get_milkdrop_default("zoom"),
         ) as f32;
-        vals[40] = get_context_f64(
+        vals[40] = scope_get_or(
             &self.context,
             "rot",
             crate::defaults::get_milkdrop_default("rot"),
         ) as f32;
 
         // Video echo variables
-        vals[41] = get_context_f64(
+        vals[41] = scope_get_or(
             &self.context,
             "fvideoechozoom",
             crate::defaults::get_milkdrop_default("fvideoechozoom"),
         ) as f32;
-        vals[42] = get_context_f64(
+        vals[42] = scope_get_or(
             &self.context,
             "fvideoechoalpha",
             crate::defaults::get_milkdrop_default("fvideoechoalpha"),
         ) as f32;
-        vals[43] = get_context_f64(
+        vals[43] = scope_get_or(
             &self.context,
             "nvideoechoorientation",
-            get_context_f64(
+            scope_get_or(
                 &self.context,
                 "nvideoorientation",
                 crate::defaults::get_milkdrop_default("nvideoorientation"),
@@ -667,8 +518,28 @@ impl MathEngine {
         vals
     }
 
+    /// Introspection (tests/diagnostics): read a slot from the engine's
+    /// per-instance megabuffer.
+    #[cfg(test)]
+    pub fn read_megabuf_slot(&self, idx: usize) -> f64 {
+        self.interpreter.megabuf().read(idx)
+    }
+
+    /// Introspection (tests/diagnostics): read a slot from the global
+    /// megabuffer.
+    #[cfg(test)]
+    pub fn read_gmegabuf_slot(&self, idx: usize) -> f64 {
+        self.interpreter.gmegabuf().read(idx)
+    }
+
+    /// Read-only introspection of the main scope (tests / diagnostics).
+    #[doc(hidden)]
+    pub fn context_scope(&self) -> &Scope {
+        &self.context
+    }
+
     pub fn generate_warp_mesh(&mut self, grid_w: u32, grid_h: u32) -> Vec<WarpVertex> {
-        warp_mesh::generate_warp_mesh(&self.per_vertex_ast, &mut self.context, grid_w, grid_h)
+        warp_mesh::generate_warp_mesh(&self.per_vertex_prog, &mut self.context, grid_w, grid_h)
     }
 
     pub fn evaluate_custom_geometry(
@@ -677,13 +548,14 @@ impl MathEngine {
         out_vertices: &mut Vec<GeometryVertex>,
         out_draw_calls: &mut Vec<DynamicDrawCall>,
     ) {
-        let aspectx = get_context_f64(&self.context, "aspectx", 1.0);
-        let aspecty = get_context_f64(&self.context, "aspecty", 1.0);
+        let aspectx = scope_get_or(&self.context, "aspectx", 1.0);
+        let aspecty = scope_get_or(&self.context, "aspecty", 1.0);
 
         // 1. Evaluate custom shapes
         custom_shapes::evaluate_shapes(
             &self.context,
-            &self.custom_shape_per_frame_ast,
+            &mut self.interpreter,
+            &self.custom_shape_per_frame_prog,
             &self.custom_shape_init_states,
             &mut self.custom_shape_states,
             out_vertices,
@@ -694,8 +566,9 @@ impl MathEngine {
         custom_waves::evaluate_waves(
             &self.context,
             features,
-            &self.custom_wave_per_frame_ast,
-            &self.custom_wave_per_point_ast,
+            &mut self.interpreter,
+            &self.custom_wave_per_frame_prog,
+            &self.custom_wave_per_point_prog,
             &mut self.custom_wave_states,
             &mut self.custom_wave_t_vars,
             out_vertices,
@@ -721,95 +594,6 @@ impl MathEngine {
             out_draw_calls,
         );
     }
-}
-
-/// Register the megabuffer read/write builtins (`read_megabuf`,
-/// `assign_megabuf`, `read_gmegabuf`, `assign_gmegabuf`, plus the call-form
-/// read aliases `megabuf` / `gmegabuf`) against an evalexpr context.
-///
-/// `local` is the per-instance buffer; the global buffer is the
-/// process-shared [`get_gmegabuf`] store. Public so hosts and the parity
-/// suite can build fully-wired contexts without constructing a MathEngine.
-pub fn wire_megabuf_functions(
-    context: &mut evalexpr::HashMapContext,
-    local: &Arc<Mutex<HashMap<usize, f64>>>,
-) {
-    use evalexpr::Function;
-
-    let c1 = local.clone();
-    let read_local = Function::new(move |arg| {
-        let args = get_args(arg);
-        if args.len() != 1 {
-            return Err(EvalexprError::CustomMessage(
-                "Expected 1 argument for read_megabuf".to_string(),
-            ));
-        }
-        let idx = val_to_f64(&args[0])?.round() as usize;
-        let val = c1
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&idx)
-            .copied()
-            .unwrap_or(0.0);
-        Ok(Value::Float(val))
-    });
-    let _ = context.set_function("read_megabuf".into(), read_local.clone());
-    // Call-form read alias (`megabuf(idx)`) so nseel2-style sources and the
-    // bracket rewriter both resolve against the same storage.
-    let _ = context.set_function("megabuf".into(), read_local);
-
-    let c2 = local.clone();
-    let assign_local = Function::new(move |arg| {
-        let args = get_args(arg);
-        if args.len() != 2 {
-            return Err(EvalexprError::CustomMessage(
-                "Expected 2 arguments for assign_megabuf".to_string(),
-            ));
-        }
-        let idx = val_to_f64(&args[0])?.round() as usize;
-        let val = val_to_f64(&args[1])?;
-        c2.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(idx, val);
-        Ok(Value::Float(val))
-    });
-    let _ = context.set_function("assign_megabuf".into(), assign_local);
-
-    let read_global = Function::new(|arg| {
-        let args = get_args(arg);
-        if args.len() != 1 {
-            return Err(EvalexprError::CustomMessage(
-                "Expected 1 argument for read_gmegabuf".to_string(),
-            ));
-        }
-        let idx = val_to_f64(&args[0])?.round() as usize;
-        let val = get_gmegabuf()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&idx)
-            .copied()
-            .unwrap_or(0.0);
-        Ok(Value::Float(val))
-    });
-    let _ = context.set_function("read_gmegabuf".into(), read_global.clone());
-    let _ = context.set_function("gmegabuf".into(), read_global);
-
-    let assign_global = Function::new(|arg| {
-        let args = get_args(arg);
-        if args.len() != 2 {
-            return Err(EvalexprError::CustomMessage(
-                "Expected 2 arguments for assign_gmegabuf".to_string(),
-            ));
-        }
-        let idx = val_to_f64(&args[0])?.round() as usize;
-        let val = val_to_f64(&args[1])?;
-        get_gmegabuf()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(idx, val);
-        Ok(Value::Float(val))
-    });
-    let _ = context.set_function("assign_gmegabuf".into(), assign_global);
 }
 
 #[cfg(test)]
@@ -845,12 +629,7 @@ mod tests {
         assert_eq!(q_vals[0], 5.0);
         assert_eq!(q_vals[1], 10.0);
 
-        let zoom_val = engine
-            .context
-            .get_value("zoom")
-            .unwrap()
-            .as_float()
-            .unwrap();
+        let zoom_val = engine.context.get_opt("zoom").unwrap();
         assert!((zoom_val - 1.05).abs() < 1e-6);
     }
 
@@ -876,33 +655,13 @@ mod tests {
         // With a resolution of 800x600, aspectx should be 0.75, aspecty 1.0.
         engine.run_per_frame(&features, 2.0, 0.016, (800, 600));
 
-        let aspectx = engine
-            .context
-            .get_value("aspectx")
-            .unwrap()
-            .as_float()
-            .unwrap();
-        let aspecty = engine
-            .context
-            .get_value("aspecty")
-            .unwrap()
-            .as_float()
-            .unwrap();
+        let aspectx = engine.context.get_opt("aspectx").unwrap();
+        let aspecty = engine.context.get_opt("aspecty").unwrap();
         assert!((aspectx - 0.75).abs() < 1e-6);
         assert!((aspecty - 1.0).abs() < 1e-6);
 
-        let pixelsx = engine
-            .context
-            .get_value("pixelsx")
-            .unwrap()
-            .as_float()
-            .unwrap();
-        let pixelsy = engine
-            .context
-            .get_value("pixelsy")
-            .unwrap()
-            .as_float()
-            .unwrap();
+        let pixelsx = engine.context.get_opt("pixelsx").unwrap();
+        let pixelsy = engine.context.get_opt("pixelsy").unwrap();
         assert!((pixelsx - 1440.0).abs() < 1e-6);
         assert!((pixelsy - 1080.0).abs() < 1e-6);
 
@@ -990,18 +749,9 @@ mod tests {
         let q1_val = engine.get_q_values()[0];
         assert_eq!(q1_val, 42.0);
 
-        // Test buffer read using context
-        let val_megabuf = engine
-            .context
-            .call_function("read_megabuf", &Value::Float(5.0))
-            .unwrap();
-        assert_eq!(val_megabuf.as_float().unwrap(), 84.0);
-
-        let val_gmegabuf = engine
-            .context
-            .call_function("read_gmegabuf", &Value::Float(10.0))
-            .unwrap();
-        assert_eq!(val_gmegabuf.as_float().unwrap(), 99.9);
+        // Test buffer read (megabuf builtins are interpreter-native now)
+        assert_eq!(engine.read_megabuf_slot(5), 84.0);
+        assert_eq!(engine.read_gmegabuf_slot(10), 99.9);
 
         // 2. Test persistent state in custom waves and shapes
         // We'll define a custom wave with state modification
@@ -1056,11 +806,7 @@ mod tests {
 
         // Shape state: init(100.0) + 20.0 = 120.0. x = 0.12
         assert_eq!(
-            engine_pers.custom_shape_states[0][0]
-                .get("my_shape_state")
-                .unwrap()
-                .as_float()
-                .unwrap(),
+            engine_pers.custom_shape_states[0][0].get("my_shape_state"),
             120.0
         );
 
@@ -1075,11 +821,7 @@ mod tests {
 
         // Shape state: 120.0 + 20.0 = 140.0. x = 0.14
         assert_eq!(
-            engine_pers.custom_shape_states[0][0]
-                .get("my_shape_state")
-                .unwrap()
-                .as_float()
-                .unwrap(),
+            engine_pers.custom_shape_states[0][0].get("my_shape_state"),
             140.0
         );
     }
@@ -1105,20 +847,10 @@ mod tests {
         let features = crate::EngineAudio::default();
         engine.run_per_frame(&features, 1.0, 0.016, (800, 600));
 
-        let wave_a = engine
-            .context
-            .get_value("wave_a")
-            .unwrap()
-            .as_float()
-            .unwrap();
+        let wave_a = engine.context.get_opt("wave_a").unwrap();
         assert!((wave_a - 0.001).abs() < 1e-6);
 
-        let fwavealpha = engine
-            .context
-            .get_value("fwavealpha")
-            .unwrap()
-            .as_float()
-            .unwrap();
+        let fwavealpha = engine.context.get_opt("fwavealpha").unwrap();
         assert!((fwavealpha - 0.001).abs() < 1e-6);
     }
 
@@ -1441,19 +1173,19 @@ mod tests {
 
         // Assert shape variables in state
         let shape0_vars = &engine.custom_shape_states[0][0];
-        assert_eq!(shape0_vars.get("x").unwrap().as_float().unwrap(), 1.0);
-        assert_eq!(shape0_vars.get("y").unwrap().as_float().unwrap(), 1.5);
-        assert_eq!(shape0_vars.get("r").unwrap().as_float().unwrap(), 2.0);
-        assert_eq!(shape0_vars.get("g").unwrap().as_float().unwrap(), 4.5);
+        assert_eq!(shape0_vars.get("x"), 1.0);
+        assert_eq!(shape0_vars.get("y"), 1.5);
+        assert_eq!(shape0_vars.get("r"), 2.0);
+        assert_eq!(shape0_vars.get("g"), 4.5);
 
         // Assert wave variables in t_vars and state
         assert_eq!(engine.custom_wave_t_vars[0][0], 1.0); // t1
         assert_eq!(engine.custom_wave_t_vars[0][1], 1.5); // t2
         let wave0_vars = &engine.custom_wave_states[0];
-        assert_eq!(wave0_vars.get("r").unwrap().as_float().unwrap(), 1.0);
-        assert_eq!(wave0_vars.get("g").unwrap().as_float().unwrap(), 1.5);
-        assert_eq!(wave0_vars.get("b").unwrap().as_float().unwrap(), 2.0);
-        assert_eq!(wave0_vars.get("a").unwrap().as_float().unwrap(), 4.5);
+        assert_eq!(wave0_vars.get("r"), 1.0);
+        assert_eq!(wave0_vars.get("g"), 1.5);
+        assert_eq!(wave0_vars.get("b"), 2.0);
+        assert_eq!(wave0_vars.get("a"), 4.5);
 
         // Frame 2: time = 2.0, bass = 0.5
         features.bass_rel = 0.5;
@@ -1465,18 +1197,18 @@ mod tests {
 
         // Assert shape variables update correctly on frame 2 (not frozen/shadowed)
         let shape0_vars_f2 = &engine.custom_shape_states[0][0];
-        assert_eq!(shape0_vars_f2.get("x").unwrap().as_float().unwrap(), 2.0);
-        assert_eq!(shape0_vars_f2.get("y").unwrap().as_float().unwrap(), 0.5);
-        assert_eq!(shape0_vars_f2.get("r").unwrap().as_float().unwrap(), 4.0);
-        assert_eq!(shape0_vars_f2.get("g").unwrap().as_float().unwrap(), 1.5);
+        assert_eq!(shape0_vars_f2.get("x"), 2.0);
+        assert_eq!(shape0_vars_f2.get("y"), 0.5);
+        assert_eq!(shape0_vars_f2.get("r"), 4.0);
+        assert_eq!(shape0_vars_f2.get("g"), 1.5);
 
         // Assert wave variables update correctly on frame 2 (not frozen/shadowed)
         assert_eq!(engine.custom_wave_t_vars[0][0], 2.0); // t1
         assert_eq!(engine.custom_wave_t_vars[0][1], 0.5); // t2
         let wave0_vars_f2 = &engine.custom_wave_states[0];
-        assert_eq!(wave0_vars_f2.get("r").unwrap().as_float().unwrap(), 2.0);
-        assert_eq!(wave0_vars_f2.get("g").unwrap().as_float().unwrap(), 0.5);
-        assert_eq!(wave0_vars_f2.get("b").unwrap().as_float().unwrap(), 4.0);
-        assert_eq!(wave0_vars_f2.get("a").unwrap().as_float().unwrap(), 1.5);
+        assert_eq!(wave0_vars_f2.get("r"), 2.0);
+        assert_eq!(wave0_vars_f2.get("g"), 0.5);
+        assert_eq!(wave0_vars_f2.get("b"), 4.0);
+        assert_eq!(wave0_vars_f2.get("a"), 1.5);
     }
 }

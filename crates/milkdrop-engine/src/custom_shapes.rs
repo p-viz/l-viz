@@ -1,64 +1,58 @@
-use std::collections::HashMap;
-
-use evalexpr::*;
-
-use crate::math_context::{eval_node_with_fallback, get_context_f64, get_map_f64, upsert};
-use crate::vertex_context::VertexContext;
+use crate::nseel2_bridge::{scope_get_or, scrub_readonly_inputs};
 use crate::vertex_types::{DynamicDrawCall, GeometryVertex};
 
 const T_VAR_NAMES: [&str; 8] = ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"];
 
 pub fn evaluate_shapes(
-    context: &HashMapContext,
-    shape_per_frame_ast: &[Vec<Node>; 4],
-    shape_init_states: &[HashMap<String, Value>],
-    shape_states: &mut [Vec<HashMap<String, Value>>],
+    context: &nseel2::Scope,
+    interp: &mut nseel2::Interpreter,
+    shape_per_frame_prog: &[nseel2::Program; 4],
+    shape_init_states: &[nseel2::Scope],
+    shape_states: &mut [Vec<nseel2::Scope>],
     out_vertices: &mut Vec<GeometryVertex>,
     out_draw_calls: &mut Vec<DynamicDrawCall>,
 ) {
-    let aspectx = get_context_f64(context, "aspectx", 1.0);
-    let aspecty = get_context_f64(context, "aspecty", 1.0);
+    let aspectx = scope_get_or(context, "aspectx", 1.0);
+    let aspecty = scope_get_or(context, "aspecty", 1.0);
 
     for s_idx in 0..4 {
         let enabled_key = format!("shapecode_{}_enabled", s_idx);
-        let enabled = get_context_f64(context, &enabled_key, 0.0) != 0.0;
+        let enabled = scope_get_or(context, &enabled_key, 0.0) != 0.0;
         if !enabled {
             continue;
         }
 
-        let s_x = get_context_f64(context, &format!("shapecode_{}_x", s_idx), 0.5);
-        let s_y = get_context_f64(context, &format!("shapecode_{}_y", s_idx), 0.5);
-        let s_rad = get_context_f64(context, &format!("shapecode_{}_rad", s_idx), 0.1);
-        let s_ang = get_context_f64(context, &format!("shapecode_{}_ang", s_idx), 0.0);
-        let s_r = get_context_f64(context, &format!("shapecode_{}_r", s_idx), 1.0);
-        let s_g = get_context_f64(context, &format!("shapecode_{}_g", s_idx), 1.0);
-        let s_b = get_context_f64(context, &format!("shapecode_{}_b", s_idx), 1.0);
-        let s_a = get_context_f64(context, &format!("shapecode_{}_a", s_idx), 1.0);
+        let s_x = scope_get_or(context, &format!("shapecode_{}_x", s_idx), 0.5);
+        let s_y = scope_get_or(context, &format!("shapecode_{}_y", s_idx), 0.5);
+        let s_rad = scope_get_or(context, &format!("shapecode_{}_rad", s_idx), 0.1);
+        let s_ang = scope_get_or(context, &format!("shapecode_{}_ang", s_idx), 0.0);
+        let s_r = scope_get_or(context, &format!("shapecode_{}_r", s_idx), 1.0);
+        let s_g = scope_get_or(context, &format!("shapecode_{}_g", s_idx), 1.0);
+        let s_b = scope_get_or(context, &format!("shapecode_{}_b", s_idx), 1.0);
+        let s_a = scope_get_or(context, &format!("shapecode_{}_a", s_idx), 1.0);
 
-        let s_r2 = get_context_f64(context, &format!("shapecode_{}_r2", s_idx), s_r);
-        let s_g2 = get_context_f64(context, &format!("shapecode_{}_g2", s_idx), s_g);
-        let s_b2 = get_context_f64(context, &format!("shapecode_{}_b2", s_idx), s_b);
-        let s_a2 = get_context_f64(context, &format!("shapecode_{}_a2", s_idx), s_a);
+        let s_r2 = scope_get_or(context, &format!("shapecode_{}_r2", s_idx), s_r);
+        let s_g2 = scope_get_or(context, &format!("shapecode_{}_g2", s_idx), s_g);
+        let s_b2 = scope_get_or(context, &format!("shapecode_{}_b2", s_idx), s_b);
+        let s_a2 = scope_get_or(context, &format!("shapecode_{}_a2", s_idx), s_a);
 
-        let s_border_r = get_context_f64(context, &format!("shapecode_{}_border_r", s_idx), 1.0);
-        let s_border_g = get_context_f64(context, &format!("shapecode_{}_border_g", s_idx), 1.0);
-        let s_border_b = get_context_f64(context, &format!("shapecode_{}_border_b", s_idx), 1.0);
-        let s_border_a = get_context_f64(context, &format!("shapecode_{}_border_a", s_idx), 0.0);
+        let s_border_r = scope_get_or(context, &format!("shapecode_{}_border_r", s_idx), 1.0);
+        let s_border_g = scope_get_or(context, &format!("shapecode_{}_border_g", s_idx), 1.0);
+        let s_border_b = scope_get_or(context, &format!("shapecode_{}_border_b", s_idx), 1.0);
+        let s_border_a = scope_get_or(context, &format!("shapecode_{}_border_a", s_idx), 0.0);
 
         let s_textured =
-            get_context_f64(context, &format!("shapecode_{}_textured", s_idx), 0.0) != 0.0;
-        let s_tex_ang = get_context_f64(context, &format!("shapecode_{}_tex_ang", s_idx), 0.0);
-        let s_tex_zoom = get_context_f64(context, &format!("shapecode_{}_tex_zoom", s_idx), 1.0);
-        let mut sides =
-            get_context_f64(context, &format!("shapecode_{}_sides", s_idx), 4.0) as usize;
+            scope_get_or(context, &format!("shapecode_{}_textured", s_idx), 0.0) != 0.0;
+        let s_tex_ang = scope_get_or(context, &format!("shapecode_{}_tex_ang", s_idx), 0.0);
+        let s_tex_zoom = scope_get_or(context, &format!("shapecode_{}_tex_zoom", s_idx), 1.0);
+        let mut sides = scope_get_or(context, &format!("shapecode_{}_sides", s_idx), 4.0) as usize;
         sides = sides.clamp(3, 100);
         let num_inst =
-            get_context_f64(context, &format!("shapecode_{}_num_inst", s_idx), 1.0) as usize;
+            scope_get_or(context, &format!("shapecode_{}_num_inst", s_idx), 1.0) as usize;
         let num_inst = num_inst.clamp(1, 1024);
-        let additive =
-            get_context_f64(context, &format!("shapecode_{}_additive", s_idx), 0.0) != 0.0;
+        let additive = scope_get_or(context, &format!("shapecode_{}_additive", s_idx), 0.0) != 0.0;
         let thick_outline =
-            get_context_f64(context, &format!("shapecode_{}_thickoutline", s_idx), 0.0) != 0.0;
+            scope_get_or(context, &format!("shapecode_{}_thickoutline", s_idx), 0.0) != 0.0;
 
         let states_len = shape_states[s_idx].len();
         if states_len < num_inst {
@@ -70,106 +64,63 @@ pub fn evaluate_shapes(
             let mut local_vars = shape_states[s_idx][inst].clone();
 
             // Clear standard read-only inputs so they don't shadow updates from parent context
-            local_vars.retain(|k, _| {
-                if k.len() > 1
-                    && k.as_bytes()[0] == b'q'
-                    && let Ok(n) = k[1..].parse::<u32>()
-                {
-                    return !(1..=32).contains(&n);
-                }
-                !matches!(
-                    k.as_str(),
-                    "time"
-                        | "fps"
-                        | "frame"
-                        | "bass"
-                        | "mid"
-                        | "treble"
-                        | "treb"
-                        | "bass_att"
-                        | "mid_att"
-                        | "treble_att"
-                        | "treb_att"
-                        | "aspectx"
-                        | "aspecty"
-                        | "pixelsx"
-                        | "pixelsy"
-                        | "resolution_w"
-                        | "resolution_h"
-                        | "meshx"
-                        | "meshy"
-                )
-            });
+            scrub_readonly_inputs(&mut local_vars);
 
-            upsert(&mut local_vars, "instance", Value::Float(inst as f64));
-            upsert(&mut local_vars, "num_inst", Value::Float(num_inst as f64));
-            upsert(&mut local_vars, "x", Value::Float(s_x));
-            upsert(&mut local_vars, "y", Value::Float(s_y));
-            upsert(&mut local_vars, "rad", Value::Float(s_rad));
-            upsert(&mut local_vars, "ang", Value::Float(s_ang));
-            upsert(&mut local_vars, "r", Value::Float(s_r));
-            upsert(&mut local_vars, "g", Value::Float(s_g));
-            upsert(&mut local_vars, "b", Value::Float(s_b));
-            upsert(&mut local_vars, "a", Value::Float(s_a));
-            upsert(&mut local_vars, "r2", Value::Float(s_r2));
-            upsert(&mut local_vars, "g2", Value::Float(s_g2));
-            upsert(&mut local_vars, "b2", Value::Float(s_b2));
-            upsert(&mut local_vars, "a2", Value::Float(s_a2));
-            upsert(&mut local_vars, "border_r", Value::Float(s_border_r));
-            upsert(&mut local_vars, "border_g", Value::Float(s_border_g));
-            upsert(&mut local_vars, "border_b", Value::Float(s_border_b));
-            upsert(&mut local_vars, "border_a", Value::Float(s_border_a));
-            upsert(&mut local_vars, "sides", Value::Float(sides as f64));
-            upsert(
-                &mut local_vars,
-                "textured",
-                Value::Float(if s_textured { 1.0 } else { 0.0 }),
-            );
-            upsert(&mut local_vars, "tex_ang", Value::Float(s_tex_ang));
-            upsert(&mut local_vars, "tex_zoom", Value::Float(s_tex_zoom));
+            local_vars.set("instance", inst as f64);
+            local_vars.set("num_inst", num_inst as f64);
+            local_vars.set("x", s_x);
+            local_vars.set("y", s_y);
+            local_vars.set("rad", s_rad);
+            local_vars.set("ang", s_ang);
+            local_vars.set("r", s_r);
+            local_vars.set("g", s_g);
+            local_vars.set("b", s_b);
+            local_vars.set("a", s_a);
+            local_vars.set("r2", s_r2);
+            local_vars.set("g2", s_g2);
+            local_vars.set("b2", s_b2);
+            local_vars.set("a2", s_a2);
+            local_vars.set("border_r", s_border_r);
+            local_vars.set("border_g", s_border_g);
+            local_vars.set("border_b", s_border_b);
+            local_vars.set("border_a", s_border_a);
+            local_vars.set("sides", sides as f64);
+            local_vars.set("textured", if s_textured { 1.0 } else { 0.0 });
+            local_vars.set("tex_ang", s_tex_ang);
+            local_vars.set("tex_zoom", s_tex_zoom);
 
             for t_key in T_VAR_NAMES {
-                let val = get_context_f64(context, t_key, 0.0);
-                upsert(&mut local_vars, t_key, Value::Float(val));
+                let val = scope_get_or(context, t_key, 0.0);
+                local_vars.set(t_key, val);
             }
 
-            {
-                let mut shape_ctx = VertexContext {
-                    local_vars: &mut local_vars,
-                    parent: context,
-                };
-
-                for node in &shape_per_frame_ast[s_idx] {
-                    // D-04: AST walker enables loop()/while() in custom_shape
-                    // per_frame expressions. Transparent for other statements.
-                    let _ = eval_node_with_fallback(node, &mut shape_ctx);
-                }
-            }
+            let _ =
+                interp.eval_program_chained(&shape_per_frame_prog[s_idx], &mut local_vars, context);
 
             shape_states[s_idx][inst] = local_vars.clone();
 
-            let fx = get_map_f64(&local_vars, "x", s_x);
-            let fy = get_map_f64(&local_vars, "y", s_y);
-            let frad = get_map_f64(&local_vars, "rad", s_rad);
-            let fang = get_map_f64(&local_vars, "ang", s_ang);
-            let fr = get_map_f64(&local_vars, "r", s_r);
-            let fg = get_map_f64(&local_vars, "g", s_g);
-            let fb = get_map_f64(&local_vars, "b", s_b);
-            let fa = get_map_f64(&local_vars, "a", s_a);
-            let fr2 = get_map_f64(&local_vars, "r2", s_r2);
-            let fg2 = get_map_f64(&local_vars, "g2", s_g2);
-            let fb2 = get_map_f64(&local_vars, "b2", s_b2);
-            let fa2 = get_map_f64(&local_vars, "a2", s_a2);
-            let fborder_r = get_map_f64(&local_vars, "border_r", s_border_r);
-            let fborder_g = get_map_f64(&local_vars, "border_g", s_border_g);
-            let fborder_b = get_map_f64(&local_vars, "border_b", s_border_b);
-            let fborder_a = get_map_f64(&local_vars, "border_a", s_border_a);
-            let fsides = get_map_f64(&local_vars, "sides", sides as f64) as usize;
+            let fx = scope_get_or(&local_vars, "x", s_x);
+            let fy = scope_get_or(&local_vars, "y", s_y);
+            let frad = scope_get_or(&local_vars, "rad", s_rad);
+            let fang = scope_get_or(&local_vars, "ang", s_ang);
+            let fr = scope_get_or(&local_vars, "r", s_r);
+            let fg = scope_get_or(&local_vars, "g", s_g);
+            let fb = scope_get_or(&local_vars, "b", s_b);
+            let fa = scope_get_or(&local_vars, "a", s_a);
+            let fr2 = scope_get_or(&local_vars, "r2", s_r2);
+            let fg2 = scope_get_or(&local_vars, "g2", s_g2);
+            let fb2 = scope_get_or(&local_vars, "b2", s_b2);
+            let fa2 = scope_get_or(&local_vars, "a2", s_a2);
+            let fborder_r = scope_get_or(&local_vars, "border_r", s_border_r);
+            let fborder_g = scope_get_or(&local_vars, "border_g", s_border_g);
+            let fborder_b = scope_get_or(&local_vars, "border_b", s_border_b);
+            let fborder_a = scope_get_or(&local_vars, "border_a", s_border_a);
+            let fsides = scope_get_or(&local_vars, "sides", sides as f64) as usize;
             let fsides = fsides.clamp(3, 100);
             let _ftextured =
-                get_map_f64(&local_vars, "textured", if s_textured { 1.0 } else { 0.0 }) != 0.0;
-            let _ftex_ang = get_map_f64(&local_vars, "tex_ang", s_tex_ang);
-            let _ftex_zoom = get_map_f64(&local_vars, "tex_zoom", s_tex_zoom);
+                scope_get_or(&local_vars, "textured", if s_textured { 1.0 } else { 0.0 }) != 0.0;
+            let _ftex_ang = scope_get_or(&local_vars, "tex_ang", s_tex_ang);
+            let _ftex_zoom = scope_get_or(&local_vars, "tex_zoom", s_tex_zoom);
 
             let cx = fx * 2.0 - 1.0;
             let cy = fy * 2.0 - 1.0;

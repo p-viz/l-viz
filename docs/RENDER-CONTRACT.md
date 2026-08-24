@@ -80,12 +80,21 @@ The first compute migration step exists end-to-end:
   remains authoritative for geometry/waves/shapes. Gate:
   `t-viz/tests/milkdrop_p1_gate.rs` (flag on → pipeline active + dispatch
   smoke; flag off → inactive).
+- **MathEngine→nseel2 swap complete (2026-08-24):** the production engine's
+  evaluation internals now run on the nseel2 AST/interpreter — one expression
+  substrate feeds the CPU engine, the parity harness, and the WGSL codegen.
+  `parse_program_block` preserves per-equation fault tolerance (a bad
+  equation is dropped with a warning, never poisoning its block), and
+  `eval_program_chained` reproduces the old child-over-parent scoping for
+  custom waves/shapes (reads fall through to shared inputs; writes stay
+  instance-local). Identifiers are lowercased at lex time (EEL
+  case-insensitivity), so mixed-case presets resolve correctly end-to-end.
 - Remaining GPU deviations: emitted `loop()/while()` bodies evaluate once in
-  WGSL, non-standard user variables do not persist across frames, and
-  `rand()` sequences differ from the CPU by design.
-- Next: P2/P3 (builtin wave / custom waves+shapes codegen), then the
-  MathEngine→nseel2 internal swap (closing loop/while + user-var deviations),
-  then flip the CPU engine to fallback-only behind the same flag.
+  WGSL (CPU now iterates for real — parity suite asserts it), non-standard
+  user variables do not persist across frames on the GPU path, and `rand()`
+  sequences differ from the CPU by design.
+- Next: P2/P3 (builtin wave / custom waves+shapes WGSL compute against the
+  same contract), then flip the CPU engine to fallback-only behind the flag.
 
 ## 3. Part A — Input Uniforms (`Uniforms`)
 

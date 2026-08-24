@@ -1,7 +1,5 @@
-use evalexpr::*;
-
 use crate::EngineAudio as AudioFeatures;
-use crate::math_context::get_context_f64;
+use crate::nseel2_bridge::scope_get_or;
 use crate::vertex_types::{DynamicDrawCall, GeometryVertex};
 
 fn normalize_mystery(val: f64) -> f64 {
@@ -135,59 +133,55 @@ fn clip_waveform_edges(
 // projectM parity values — do NOT replace them with `TAU` / `PI`.
 #[allow(clippy::approx_constant)]
 pub fn evaluate_builtin_wave(
-    context: &HashMapContext,
+    context: &nseel2::Scope,
     features: &AudioFeatures,
     aspectx: f64,
     aspecty: f64,
     out_vertices: &mut Vec<GeometryVertex>,
     out_draw_calls: &mut Vec<DynamicDrawCall>,
 ) {
-    let fshader = get_context_f64(context, "fshader", 0.0);
+    let fshader = scope_get_or(context, "fshader", 0.0);
     if fshader >= 1.0 {
         return;
     }
 
-    let wave_a = get_context_f64(
-        context,
-        "wave_a",
-        get_context_f64(context, "fwavealpha", 0.8),
-    );
+    let wave_a = scope_get_or(context, "wave_a", scope_get_or(context, "fwavealpha", 0.8));
     if wave_a <= 0.0 {
         return;
     }
 
-    let wave_mode = (get_context_f64(context, "nwavemode", 0.0) as usize) % 16;
-    let mut wave_r = get_context_f64(context, "wave_r", 1.0);
-    let mut wave_g = get_context_f64(context, "wave_g", 1.0);
-    let mut wave_b = get_context_f64(context, "wave_b", 1.0);
-    let wave_x = get_context_f64(context, "wave_x", 0.5);
-    let wave_y = get_context_f64(context, "wave_y", 0.5);
-    let wave_scale = get_context_f64(context, "fwavescale", 1.0);
-    let mut wave_mystery = get_context_f64(
+    let wave_mode = (scope_get_or(context, "nwavemode", 0.0) as usize) % 16;
+    let mut wave_r = scope_get_or(context, "wave_r", 1.0);
+    let mut wave_g = scope_get_or(context, "wave_g", 1.0);
+    let mut wave_b = scope_get_or(context, "wave_b", 1.0);
+    let wave_x = scope_get_or(context, "wave_x", 0.5);
+    let wave_y = scope_get_or(context, "wave_y", 0.5);
+    let wave_scale = scope_get_or(context, "fwavescale", 1.0);
+    let mut wave_mystery = scope_get_or(
         context,
         "fwavenwaveparam",
-        get_context_f64(context, "wave_mystery", 0.0),
+        scope_get_or(context, "wave_mystery", 0.0),
     );
-    let b_maximize = get_context_f64(context, "bmaximizewavecolor", 1.0) != 0.0;
-    let b_additive = get_context_f64(
+    let b_maximize = scope_get_or(context, "bmaximizewavecolor", 1.0) != 0.0;
+    let b_additive = scope_get_or(
         context,
         "badditivewaves",
-        get_context_f64(context, "badditivewave", 0.0),
+        scope_get_or(context, "badditivewave", 0.0),
     ) != 0.0;
-    let b_dots = get_context_f64(context, "bwaveusedots", 0.0) != 0.0;
-    let b_wave_thick = get_context_f64(context, "bwavethick", 0.0) != 0.0;
-    let b_mod_alpha = get_context_f64(context, "bmodwavealphabyvolume", 0.0) != 0.0;
-    let wave_smoothing = get_context_f64(context, "fwavesmoothing", 0.75).clamp(0.0, 1.0);
-    let time = get_context_f64(context, "time", 0.0);
+    let b_dots = scope_get_or(context, "bwaveusedots", 0.0) != 0.0;
+    let b_wave_thick = scope_get_or(context, "bwavethick", 0.0) != 0.0;
+    let b_mod_alpha = scope_get_or(context, "bmodwavealphabyvolume", 0.0) != 0.0;
+    let wave_smoothing = scope_get_or(context, "fwavesmoothing", 0.75).clamp(0.0, 1.0);
+    let time = scope_get_or(context, "time", 0.0);
 
     if b_maximize && wave_r == 0.0 && wave_g == 0.0 && wave_b == 0.0 {
-        wave_r = get_context_f64(context, "bass", 1.0);
-        wave_g = get_context_f64(context, "mid", 1.0);
-        wave_b = get_context_f64(context, "treble", 1.0);
+        wave_r = scope_get_or(context, "bass", 1.0);
+        wave_g = scope_get_or(context, "mid", 1.0);
+        wave_b = scope_get_or(context, "treble", 1.0);
     }
 
-    let resolution_w = get_context_f64(context, "resolution_w", 320.0);
-    let resolution_h = get_context_f64(context, "resolution_h", 240.0);
+    let resolution_w = scope_get_or(context, "resolution_w", 320.0);
+    let resolution_h = scope_get_or(context, "resolution_h", 240.0);
     let texsize = resolution_w.max(resolution_h);
 
     let mut final_alpha = wave_a;
@@ -216,18 +210,18 @@ pub fn evaluate_builtin_wave(
         } else {
             0.44
         };
-        let treb = get_context_f64(context, "treb", features.treble_rel as f64);
+        let treb = scope_get_or(context, "treb", features.treble_rel as f64);
         final_alpha *= alpha_mul * 1.3 * treb.powi(2);
     }
 
     if b_mod_alpha && wave_mode != 3 {
-        let vol = get_context_f64(
+        let vol = scope_get_or(
             context,
             "volume",
             (features.bass_rel + features.mid_rel + features.treble_rel) as f64 * 0.333,
         );
-        let start = get_context_f64(context, "modwavealphastart", 0.75);
-        let end = get_context_f64(context, "modwavealphaend", 0.95);
+        let start = scope_get_or(context, "modwavealphastart", 0.75);
+        let end = scope_get_or(context, "modwavealphaend", 0.95);
         if vol <= start {
             final_alpha = 0.0;
         } else if vol >= end {
@@ -238,10 +232,10 @@ pub fn evaluate_builtin_wave(
     }
     final_alpha = final_alpha.clamp(0.0, 1.0);
 
-    let wave_brighten = get_context_f64(
+    let wave_brighten = scope_get_or(
         context,
         "wave_brighten",
-        get_context_f64(context, "bmaximizewavecolor", 1.0),
+        scope_get_or(context, "bmaximizewavecolor", 1.0),
     );
     let (mut cr, mut cg, mut cb) = (wave_r, wave_g, wave_b);
     if wave_brighten > 0.0 {

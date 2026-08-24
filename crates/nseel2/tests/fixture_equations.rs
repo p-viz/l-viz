@@ -132,7 +132,7 @@ fn fixture_105_per_frame_init() {
     Interpreter::new()
         .eval_program(&parse(&init_src).unwrap(), &mut scope)
         .unwrap();
-    assert_close(scope.get("SPEED"), 10.0, "SPEED");
+    // Identifiers are lowercased by the lexer (EEL is case-insensitive).`n    assert_close(scope.get("speed"), 10.0, "SPEED");
 
     // Frame code reuses SPEED: ib_r=0.7+0.4*sin(time*SPEED).
     scope.bind("time", PI / 20.0); // time*10 = PI/2 -> sin = 1

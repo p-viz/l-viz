@@ -1,15 +1,14 @@
-use crate::math_context::get_context_f64;
+use crate::nseel2_bridge::scope_get_or;
 use crate::vertex_types::{DynamicDrawCall, GeometryVertex};
-use evalexpr::HashMapContext;
 
 pub fn evaluate_motion_vectors(
-    context: &HashMapContext,
+    context: &nseel2::Scope,
     aspectx: f64,
     aspecty: f64,
     out_vertices: &mut Vec<GeometryVertex>,
     out_draw_calls: &mut Vec<DynamicDrawCall>,
 ) {
-    let mv_a = get_context_f64(
+    let mv_a = scope_get_or(
         context,
         "mv_a",
         crate::defaults::get_milkdrop_default("mv_a"),
@@ -18,56 +17,56 @@ pub fn evaluate_motion_vectors(
         return;
     }
 
-    let mv_x = get_context_f64(
+    let mv_x = scope_get_or(
         context,
         "mv_x",
         crate::defaults::get_milkdrop_default("mv_x"),
     ) as usize;
-    let mv_y = get_context_f64(
+    let mv_y = scope_get_or(
         context,
         "mv_y",
         crate::defaults::get_milkdrop_default("mv_y"),
     ) as usize;
-    let mv_l = get_context_f64(
+    let mv_l = scope_get_or(
         context,
         "mv_l",
         crate::defaults::get_milkdrop_default("mv_l"),
     );
 
-    let mv_r = get_context_f64(
+    let mv_r = scope_get_or(
         context,
         "mv_r",
         crate::defaults::get_milkdrop_default("mv_r"),
     ) as f32;
-    let mv_g = get_context_f64(
+    let mv_g = scope_get_or(
         context,
         "mv_g",
         crate::defaults::get_milkdrop_default("mv_g"),
     ) as f32;
-    let mv_b = get_context_f64(
+    let mv_b = scope_get_or(
         context,
         "mv_b",
         crate::defaults::get_milkdrop_default("mv_b"),
     ) as f32;
     let mv_a = mv_a as f32;
 
-    let dx = get_context_f64(context, "dx", crate::defaults::get_milkdrop_default("dx"));
-    let dy = get_context_f64(context, "dy", crate::defaults::get_milkdrop_default("dy"));
-    let cx = get_context_f64(context, "cx", crate::defaults::get_milkdrop_default("cx"));
-    let cy = get_context_f64(context, "cy", crate::defaults::get_milkdrop_default("cy"));
-    let zoom = get_context_f64(
+    let dx = scope_get_or(context, "dx", crate::defaults::get_milkdrop_default("dx"));
+    let dy = scope_get_or(context, "dy", crate::defaults::get_milkdrop_default("dy"));
+    let cx = scope_get_or(context, "cx", crate::defaults::get_milkdrop_default("cx"));
+    let cy = scope_get_or(context, "cy", crate::defaults::get_milkdrop_default("cy"));
+    let zoom = scope_get_or(
         context,
         "zoom",
         crate::defaults::get_milkdrop_default("zoom"),
     );
-    let rot = get_context_f64(context, "rot", crate::defaults::get_milkdrop_default("rot"));
+    let rot = scope_get_or(context, "rot", crate::defaults::get_milkdrop_default("rot"));
 
-    let mv_dx = get_context_f64(
+    let mv_dx = scope_get_or(
         context,
         "mv_dx",
         crate::defaults::get_milkdrop_default("mv_dx"),
     );
-    let mv_dy = get_context_f64(
+    let mv_dy = scope_get_or(
         context,
         "mv_dy",
         crate::defaults::get_milkdrop_default("mv_dy"),

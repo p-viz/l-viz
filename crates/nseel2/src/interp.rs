@@ -115,6 +115,19 @@ impl Scope {
         self.vars.get(name).copied().unwrap_or(0.0)
     }
 
+    /// Read a variable, returning `None` when absent (as opposed to [`Self::get`],
+    /// which collapses absent and zero together). Lets hosts implement
+    /// default-value semantics exactly like the previous map-based context.
+    pub fn get_opt(&self, name: &str) -> Option<f64> {
+        self.vars.get(name).copied()
+    }
+
+    /// Retain only the variables matching `pred` (host-side scrubbing of
+    /// shadowing keys out of persistent child scopes).
+    pub fn retain(&mut self, pred: impl Fn(&str, f64) -> bool) {
+        self.vars.retain(|k, v| pred(k, *v));
+    }
+
     /// Write a variable (creating it if necessary).
     pub fn set(&mut self, name: &str, value: f64) {
         self.vars.insert(name.to_string(), value);
@@ -123,6 +136,27 @@ impl Scope {
     /// Seed a variable upfront (used for per-frame inputs like `time`).
     pub fn bind(&mut self, name: &str, value: f64) {
         self.vars.insert(name.to_string(), value);
+    }
+
+    /// Remove a variable, returning its previous value. Used by hosts that
+    /// scrub shadowing keys out of persistent child scopes.
+    pub fn remove(&mut self, name: &str) -> Option<f64> {
+        self.vars.remove(name)
+    }
+
+    /// Iterate the stored variables.
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &f64)> {
+        self.vars.iter()
+    }
+
+    /// Number of stored variables.
+    pub fn len(&self) -> usize {
+        self.vars.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.vars.is_empty()
     }
 }
 
@@ -199,6 +233,31 @@ impl Interpreter {
     /// Standard EEL constants (`pi/$pi`, `e/$e`, `phi/$phi`) are seeded when
     /// not already present, mirroring the production context factory.
     pub fn eval_program(&mut self, program: &Program, scope: &mut Scope) -> Result<f64, EvalError> {
+        self.eval_program_inner(program, scope, None)
+    }
+
+    /// Like [`Self::eval_program`], but variable READS fall back to
+    /// `fallback` when absent from `scope`; WRITES always land in `scope`.
+    ///
+    /// This is the child-scope chaining the MilkDrop engine needs for custom
+    /// waves/shapes: per-instance state lives in `scope`, shared inputs
+    /// (q-vars, audio, time) are read through `fallback`, and the parent is
+    /// never mutated.
+    pub fn eval_program_chained(
+        &mut self,
+        program: &Program,
+        scope: &mut Scope,
+        fallback: &Scope,
+    ) -> Result<f64, EvalError> {
+        self.eval_program_inner(program, scope, Some(fallback))
+    }
+
+    fn eval_program_inner(
+        &mut self,
+        program: &Program,
+        scope: &mut Scope,
+        fb: Option<&Scope>,
+    ) -> Result<f64, EvalError> {
         const PI: f64 = std::f64::consts::PI;
         for &(name, value) in [
             ("pi", PI),
@@ -215,19 +274,24 @@ impl Interpreter {
 
         let mut last = 0.0;
         for stmt in &program.0 {
-            last = self.eval_stmt(stmt, scope)?;
+            last = self.eval_stmt(stmt, scope, fb)?;
         }
         Ok(last)
     }
 
-    fn eval_stmt(&mut self, stmt: &Stmt, scope: &mut Scope) -> Result<f64, EvalError> {
+    fn eval_stmt(
+        &mut self,
+        stmt: &Stmt,
+        scope: &mut Scope,
+        fb: Option<&Scope>,
+    ) -> Result<f64, EvalError> {
         match stmt {
-            Stmt::Expr(e) => self.eval(e, scope),
+            Stmt::Expr(e) => self.eval(e, scope, fb),
             Stmt::Loop { count, body } => {
                 // loop(count, stmt; ...) — real iteration with a cap. A
                 // non-finite or negative count degrades to a single pass
                 // (production-engine parity).
-                let count_f = self.eval(count, scope)?;
+                let count_f = self.eval(count, scope, fb)?;
                 let iterations = if !count_f.is_finite() || count_f < 0.0 {
                     1
                 } else {
@@ -236,7 +300,7 @@ impl Interpreter {
                 let mut last = 0.0;
                 for _ in 0..iterations {
                     for s in body {
-                        last = self.eval_stmt(s, scope)?;
+                        last = self.eval_stmt(s, scope, fb)?;
                     }
                 }
                 Ok(last)
@@ -244,12 +308,20 @@ impl Interpreter {
         }
     }
 
-    fn eval(&mut self, expr: &Expr, scope: &mut Scope) -> Result<f64, EvalError> {
+    fn eval(
+        &mut self,
+        expr: &Expr,
+        scope: &mut Scope,
+        fb: Option<&Scope>,
+    ) -> Result<f64, EvalError> {
         match expr {
             Expr::Num(n) => Ok(*n),
-            Expr::Var(name) => Ok(scope.get(name)),
+            Expr::Var(name) => Ok(match scope.vars.get(name) {
+                Some(v) => *v,
+                None => fb.and_then(|f| f.vars.get(name)).copied().unwrap_or(0.0),
+            }),
             Expr::Assign(name, value) => {
-                let v = self.eval(value, scope)?;
+                let v = self.eval(value, scope, fb)?;
                 scope.set(name, v);
                 Ok(v)
             }
@@ -258,8 +330,8 @@ impl Interpreter {
                 index,
                 value,
             } => {
-                let idx = mb_index(self.eval(index, scope)?);
-                let v = self.eval(value, scope)?;
+                let idx = mb_index(self.eval(index, scope, fb)?);
+                let v = self.eval(value, scope, fb)?;
                 if buffer.eq_ignore_ascii_case("gmegabuf") || buffer.eq_ignore_ascii_case("gmem") {
                     self.gmegabuf.write(idx, v);
                 } else {
@@ -268,7 +340,7 @@ impl Interpreter {
                 Ok(v)
             }
             Expr::Unary(op, inner) => {
-                let v = self.eval(inner, scope)?;
+                let v = self.eval(inner, scope, fb)?;
                 Ok(match op {
                     UnOp::Neg => -v,
                     UnOp::Not => {
@@ -281,8 +353,8 @@ impl Interpreter {
                     UnOp::BitNot => ((v as i64) ^ -1) as f64,
                 })
             }
-            Expr::Binary(op, lhs, rhs) => self.eval_binary(*op, lhs, rhs, scope),
-            Expr::Call(name, args) => self.eval_call(name, args, scope),
+            Expr::Binary(op, lhs, rhs) => self.eval_binary(*op, lhs, rhs, scope, fb),
+            Expr::Call(name, args) => self.eval_call(name, args, scope, fb),
         }
     }
 
@@ -292,42 +364,43 @@ impl Interpreter {
         lhs: &Expr,
         rhs: &Expr,
         scope: &mut Scope,
+        fb: Option<&Scope>,
     ) -> Result<f64, EvalError> {
         // Short-circuit boolean operators: `&&` / `||`.
         if op == BinOp::BoolAnd {
-            let l = self.eval(lhs, scope)?;
+            let l = self.eval(lhs, scope, fb)?;
             if l == 0.0 {
                 return Ok(0.0);
             }
-            let r = self.eval(rhs, scope)?;
+            let r = self.eval(rhs, scope, fb)?;
             return Ok(if r == 0.0 { 0.0 } else { 1.0 });
         }
         if op == BinOp::BoolOr {
-            let l = self.eval(lhs, scope)?;
+            let l = self.eval(lhs, scope, fb)?;
             if l != 0.0 {
                 return Ok(1.0);
             }
-            let r = self.eval(rhs, scope)?;
+            let r = self.eval(rhs, scope, fb)?;
             return Ok(if r != 0.0 { 1.0 } else { 0.0 });
         }
         if op == BinOp::BitAnd {
-            let l = self.eval(lhs, scope)?;
-            let r = self.eval(rhs, scope)?;
+            let l = self.eval(lhs, scope, fb)?;
+            let r = self.eval(rhs, scope, fb)?;
             return Ok((l as i64 & r as i64) as f64);
         }
         if op == BinOp::BitOr {
-            let l = self.eval(lhs, scope)?;
-            let r = self.eval(rhs, scope)?;
+            let l = self.eval(lhs, scope, fb)?;
+            let r = self.eval(rhs, scope, fb)?;
             return Ok((l as i64 | r as i64) as f64);
         }
         if op == BinOp::BitXor {
-            let l = self.eval(lhs, scope)?;
-            let r = self.eval(rhs, scope)?;
+            let l = self.eval(lhs, scope, fb)?;
+            let r = self.eval(rhs, scope, fb)?;
             return Ok((l as i64 ^ r as i64) as f64);
         }
 
-        let l = self.eval(lhs, scope)?;
-        let r = self.eval(rhs, scope)?;
+        let l = self.eval(lhs, scope, fb)?;
+        let r = self.eval(rhs, scope, fb)?;
         Ok(match op {
             BinOp::Add => l + r,
             BinOp::Sub => l - r,
@@ -352,6 +425,7 @@ impl Interpreter {
         name: &str,
         args: &[Expr],
         scope: &mut Scope,
+        fb: Option<&Scope>,
     ) -> Result<f64, EvalError> {
         // Lazy control-flow forms: `if(cond, t [, f])`, `loop(count, body)`,
         // `while(cond, body)` evaluate only the arguments their semantics
@@ -365,12 +439,12 @@ impl Interpreter {
                         actual: args.len(),
                     });
                 }
-                let cond = self.eval(&args[0], scope)?;
+                let cond = self.eval(&args[0], scope, fb)?;
                 if cond > 0.0 {
-                    return self.eval(&args[1], scope);
+                    return self.eval(&args[1], scope, fb);
                 }
                 if args.len() == 3 {
-                    return self.eval(&args[2], scope);
+                    return self.eval(&args[2], scope, fb);
                 }
                 return Ok(0.0);
             }
@@ -382,7 +456,7 @@ impl Interpreter {
                         actual: args.len(),
                     });
                 }
-                let count_f = self.eval(&args[0], scope)?;
+                let count_f = self.eval(&args[0], scope, fb)?;
                 let iterations = if !count_f.is_finite() || count_f < 0.0 {
                     1
                 } else {
@@ -390,7 +464,7 @@ impl Interpreter {
                 };
                 let mut last = 0.0;
                 for _ in 0..iterations {
-                    last = self.eval(&args[1], scope)?;
+                    last = self.eval(&args[1], scope, fb)?;
                 }
                 return Ok(last);
             }
@@ -404,11 +478,11 @@ impl Interpreter {
                 }
                 let mut last = 0.0;
                 for _ in 0..MAX_LOOP_ITERATIONS {
-                    let cond = self.eval(&args[0], scope)?;
+                    let cond = self.eval(&args[0], scope, fb)?;
                     if cond <= 0.0 {
                         break;
                     }
-                    last = self.eval(&args[1], scope)?;
+                    last = self.eval(&args[1], scope, fb)?;
                 }
                 return Ok(last);
             }
@@ -417,7 +491,7 @@ impl Interpreter {
 
         macro_rules! arg {
             ($i:literal) => {
-                self.eval(&args[$i], scope)?
+                self.eval(&args[$i], scope, fb)?
             };
         }
         macro_rules! arity {

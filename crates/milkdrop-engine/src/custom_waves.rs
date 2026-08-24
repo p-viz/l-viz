@@ -1,127 +1,86 @@
-use std::collections::HashMap;
-
-use evalexpr::*;
-
 use crate::EngineAudio as AudioFeatures;
-use crate::math_context::{eval_node_with_fallback, get_context_f64, get_map_f64, upsert};
-use crate::vertex_context::VertexContext;
+use crate::nseel2_bridge::{scope_get_or, scrub_readonly_inputs};
 use crate::vertex_types::{DynamicDrawCall, GeometryVertex};
 
 const T_VAR_NAMES: [&str; 8] = ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"];
 
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_waves(
-    context: &HashMapContext,
+    context: &nseel2::Scope,
     features: &AudioFeatures,
-    custom_wave_per_frame_ast: &[Vec<Node>; 4],
-    custom_wave_per_point_ast: &[Vec<Node>; 4],
-    custom_wave_states: &mut [HashMap<String, Value>; 4],
+    interp: &mut nseel2::Interpreter,
+    custom_wave_per_frame_prog: &[nseel2::Program; 4],
+    custom_wave_per_point_prog: &[nseel2::Program; 4],
+    custom_wave_states: &mut [nseel2::Scope; 4],
     custom_wave_t_vars: &mut [[f64; 8]; 4],
     out_vertices: &mut Vec<GeometryVertex>,
     out_draw_calls: &mut Vec<DynamicDrawCall>,
 ) {
     for w_idx in 0..4 {
         let enabled_key = format!("wavecode_{}_enabled", w_idx);
-        let enabled = get_context_f64(context, &enabled_key, 0.0) != 0.0;
+        let enabled = scope_get_or(context, &enabled_key, 0.0) != 0.0;
         if !enabled {
             continue;
         }
 
-        let w_r = get_context_f64(context, &format!("wavecode_{}_r", w_idx), 1.0);
-        let w_g = get_context_f64(context, &format!("wavecode_{}_g", w_idx), 1.0);
-        let w_b = get_context_f64(context, &format!("wavecode_{}_b", w_idx), 1.0);
-        let w_a = get_context_f64(context, &format!("wavecode_{}_a", w_idx), 1.0);
-        let w_x = get_context_f64(context, &format!("wavecode_{}_x", w_idx), 0.5);
-        let w_y = get_context_f64(context, &format!("wavecode_{}_y", w_idx), 0.5);
-        let samples =
-            get_context_f64(context, &format!("wavecode_{}_samples", w_idx), 512.0) as usize;
+        let w_r = scope_get_or(context, &format!("wavecode_{}_r", w_idx), 1.0);
+        let w_g = scope_get_or(context, &format!("wavecode_{}_g", w_idx), 1.0);
+        let w_b = scope_get_or(context, &format!("wavecode_{}_b", w_idx), 1.0);
+        let w_a = scope_get_or(context, &format!("wavecode_{}_a", w_idx), 1.0);
+        let w_x = scope_get_or(context, &format!("wavecode_{}_x", w_idx), 0.5);
+        let w_y = scope_get_or(context, &format!("wavecode_{}_y", w_idx), 0.5);
+        let samples = scope_get_or(context, &format!("wavecode_{}_samples", w_idx), 512.0) as usize;
         let samples = samples.clamp(1, 1024);
         let b_spectrum =
-            get_context_f64(context, &format!("wavecode_{}_bspectrum", w_idx), 0.0) != 0.0;
-        let w_mode = get_context_f64(context, &format!("wavecode_{}_mode", w_idx), 1.0) as usize;
+            scope_get_or(context, &format!("wavecode_{}_bspectrum", w_idx), 0.0) != 0.0;
+        let w_mode = scope_get_or(context, &format!("wavecode_{}_mode", w_idx), 1.0) as usize;
         let b_use_dots = if w_mode == 0 {
             true
         } else {
-            get_context_f64(context, &format!("wavecode_{}_busedots", w_idx), 0.0) != 0.0
+            scope_get_or(context, &format!("wavecode_{}_busedots", w_idx), 0.0) != 0.0
         };
         let b_draw_thick =
-            get_context_f64(context, &format!("wavecode_{}_bdrawthick", w_idx), 0.0) != 0.0;
+            scope_get_or(context, &format!("wavecode_{}_bdrawthick", w_idx), 0.0) != 0.0;
         let b_additive =
-            get_context_f64(context, &format!("wavecode_{}_badditive", w_idx), 0.0) != 0.0;
-        let scaling = get_context_f64(context, &format!("wavecode_{}_scaling", w_idx), 1.0);
-        let smoothing = get_context_f64(context, &format!("wavecode_{}_smoothing", w_idx), 0.0);
-        let sep = get_context_f64(context, &format!("wavecode_{}_sep", w_idx), 1.0) as usize;
+            scope_get_or(context, &format!("wavecode_{}_badditive", w_idx), 0.0) != 0.0;
+        let scaling = scope_get_or(context, &format!("wavecode_{}_scaling", w_idx), 1.0);
+        let smoothing = scope_get_or(context, &format!("wavecode_{}_smoothing", w_idx), 0.0);
+        let sep = scope_get_or(context, &format!("wavecode_{}_sep", w_idx), 1.0) as usize;
 
+        // Persistent per-wave state shadowed over the parent scope: reads
+        // chain through, writes stay local.
         let mut wave_frame_vars = custom_wave_states[w_idx].clone();
+        scrub_readonly_inputs(&mut wave_frame_vars);
 
-        // Clear standard read-only inputs so they don't shadow updates from parent context
-        wave_frame_vars.retain(|k, _| {
-            if k.len() > 1
-                && k.as_bytes()[0] == b'q'
-                && let Ok(n) = k[1..].parse::<u32>()
-            {
-                return !(1..=32).contains(&n);
-            }
-            !matches!(
-                k.as_str(),
-                "time"
-                    | "fps"
-                    | "frame"
-                    | "bass"
-                    | "mid"
-                    | "treble"
-                    | "treb"
-                    | "bass_att"
-                    | "mid_att"
-                    | "treble_att"
-                    | "treb_att"
-                    | "aspectx"
-                    | "aspecty"
-                    | "pixelsx"
-                    | "pixelsy"
-                    | "resolution_w"
-                    | "resolution_h"
-                    | "meshx"
-                    | "meshy"
-            )
-        });
-
-        upsert(&mut wave_frame_vars, "r", Value::Float(w_r));
-        upsert(&mut wave_frame_vars, "g", Value::Float(w_g));
-        upsert(&mut wave_frame_vars, "b", Value::Float(w_b));
-        upsert(&mut wave_frame_vars, "a", Value::Float(w_a));
-        upsert(&mut wave_frame_vars, "x", Value::Float(w_x));
-        upsert(&mut wave_frame_vars, "y", Value::Float(w_y));
+        wave_frame_vars.set("r", w_r);
+        wave_frame_vars.set("g", w_g);
+        wave_frame_vars.set("b", w_b);
+        wave_frame_vars.set("a", w_a);
+        wave_frame_vars.set("x", w_x);
+        wave_frame_vars.set("y", w_y);
         for t_key in T_VAR_NAMES {
-            let val = get_context_f64(context, t_key, 0.0);
-            upsert(&mut wave_frame_vars, t_key, Value::Float(val));
+            let val = scope_get_or(context, t_key, 0.0);
+            wave_frame_vars.set(t_key, val);
         }
 
-        {
-            let mut wave_frame_ctx = VertexContext {
-                local_vars: &mut wave_frame_vars,
-                parent: context,
-            };
-
-            for node in &custom_wave_per_frame_ast[w_idx] {
-                // D-04: AST walker enables loop()/while() in custom_wave
-                // per_frame expressions. Transparent for other statements.
-                let _ = eval_node_with_fallback(node, &mut wave_frame_ctx);
-            }
-        }
+        let _ = interp.eval_program_chained(
+            &custom_wave_per_frame_prog[w_idx],
+            &mut wave_frame_vars,
+            context,
+        );
 
         custom_wave_states[w_idx] = wave_frame_vars.clone();
 
-        let f_r = get_map_f64(&wave_frame_vars, "r", w_r);
-        let f_g = get_map_f64(&wave_frame_vars, "g", w_g);
-        let f_b = get_map_f64(&wave_frame_vars, "b", w_b);
-        let f_a = get_map_f64(&wave_frame_vars, "a", w_a);
+        let f_r = scope_get_or(&wave_frame_vars, "r", w_r);
+        let f_g = scope_get_or(&wave_frame_vars, "g", w_g);
+        let f_b = scope_get_or(&wave_frame_vars, "b", w_b);
+        let f_a = scope_get_or(&wave_frame_vars, "a", w_a);
         for i in 1..=8 {
             custom_wave_t_vars[w_idx][i - 1] =
-                get_map_f64(&wave_frame_vars, T_VAR_NAMES[i - 1], 0.0);
+                scope_get_or(&wave_frame_vars, T_VAR_NAMES[i - 1], 0.0);
         }
 
-        let samples_val = get_map_f64(&wave_frame_vars, "samples", samples as f64);
+        let samples_val = scope_get_or(&wave_frame_vars, "samples", samples as f64);
         let sample_count = (samples_val as usize).clamp(1, 512);
 
         if (b_use_dots && sample_count < 1) || (!b_use_dots && sample_count < 2) {
@@ -194,7 +153,7 @@ pub fn evaluate_waves(
             }
         }
 
-        let wave_scale = get_context_f64(context, "fwavescale", 1.0);
+        let wave_scale = scope_get_or(context, "fwavescale", 1.0);
         // In projectM, PCM data is in [-128, 128] range and spectrum data is
         // FFT magnitude * equalization. The base multipliers (0.004 for PCM,
         // 0.15 for spectrum) are designed for projectM's ranges. Since our PCM
@@ -216,20 +175,17 @@ pub fn evaluate_waves(
         }
 
         let mut point_vars = wave_frame_vars.clone();
-        upsert(&mut point_vars, "r", Value::Float(f_r));
-        upsert(&mut point_vars, "g", Value::Float(f_g));
-        upsert(&mut point_vars, "b", Value::Float(f_b));
-        upsert(&mut point_vars, "a", Value::Float(f_a));
-        upsert(&mut point_vars, "x", Value::Float(w_x));
-        upsert(&mut point_vars, "y", Value::Float(w_y));
+        point_vars.set("r", f_r);
+        point_vars.set("g", f_g);
+        point_vars.set("b", f_b);
+        point_vars.set("a", f_a);
+        point_vars.set("x", w_x);
+        point_vars.set("y", w_y);
         for t_key in T_VAR_NAMES {
-            if !point_vars.contains_key(t_key) {
-                upsert(
-                    &mut point_vars,
+            if point_vars.get_opt(t_key).is_none() {
+                point_vars.set(
                     t_key,
-                    Value::Float(
-                        custom_wave_t_vars[w_idx][t_key[1..].parse::<usize>().unwrap() - 1],
-                    ),
+                    custom_wave_t_vars[w_idx][t_key[1..].parse::<usize>().unwrap() - 1],
                 );
             }
         }
@@ -239,32 +195,25 @@ pub fn evaluate_waves(
         for i in 0..sample_count {
             let sample_val = i as f64 / (sample_count.max(2) - 1) as f64;
 
-            upsert(&mut point_vars, "sample", Value::Float(sample_val));
-            upsert(&mut point_vars, "value1", Value::Float(smoothed_val_l[i]));
-            upsert(&mut point_vars, "value2", Value::Float(smoothed_val_r[i]));
+            point_vars.set("sample", sample_val);
+            point_vars.set("value1", smoothed_val_l[i]);
+            point_vars.set("value2", smoothed_val_r[i]);
 
-            upsert(&mut point_vars, "x", Value::Float(0.5 + smoothed_val_l[i]));
-            upsert(&mut point_vars, "y", Value::Float(0.5 + smoothed_val_r[i]));
+            point_vars.set("x", 0.5 + smoothed_val_l[i]);
+            point_vars.set("y", 0.5 + smoothed_val_r[i]);
 
-            {
-                let mut point_ctx = VertexContext {
-                    local_vars: &mut point_vars,
-                    parent: context,
-                };
+            let _ = interp.eval_program_chained(
+                &custom_wave_per_point_prog[w_idx],
+                &mut point_vars,
+                context,
+            );
 
-                for node in &custom_wave_per_point_ast[w_idx] {
-                    // D-04: AST walker enables loop()/while() in custom_wave
-                    // per_point expressions. Transparent for other statements.
-                    let _ = eval_node_with_fallback(node, &mut point_ctx);
-                }
-            }
-
-            let px = get_map_f64(&point_vars, "x", 0.5);
-            let py = get_map_f64(&point_vars, "y", 0.5);
-            let pr = get_map_f64(&point_vars, "r", f_r);
-            let pg = get_map_f64(&point_vars, "g", f_g);
-            let pb = get_map_f64(&point_vars, "b", f_b);
-            let pa = get_map_f64(&point_vars, "a", f_a);
+            let px = scope_get_or(&point_vars, "x", 0.5);
+            let py = scope_get_or(&point_vars, "y", 0.5);
+            let pr = scope_get_or(&point_vars, "r", f_r);
+            let pg = scope_get_or(&point_vars, "g", f_g);
+            let pb = scope_get_or(&point_vars, "b", f_b);
+            let pa = scope_get_or(&point_vars, "a", f_a);
 
             let position_x = (px * 2.0 - 1.0) as f32;
             let position_y = (py * 2.0 - 1.0) as f32;
@@ -313,8 +262,7 @@ mod tests {
     use super::*;
     use crate::EngineAudio as AudioFeatures;
     use crate::math_engine::MathEngine;
-    use crate::math_expr::parse_equations;
-    use std::collections::HashMap;
+    use nseel2::Interpreter;
 
     fn features_with_waveform(value: f32) -> AudioFeatures {
         AudioFeatures {
@@ -326,7 +274,7 @@ mod tests {
     }
 
     fn make_engine_with_smoothing(smoothing: f32) -> MathEngine {
-        let mut initial = HashMap::new();
+        let mut initial = std::collections::HashMap::new();
         initial.insert("wavecode_0_enabled".to_string(), 1.0);
         initial.insert("wavecode_0_smoothing".to_string(), smoothing);
         initial.insert("wavecode_0_samples".to_string(), 4.0);
@@ -350,26 +298,24 @@ mod tests {
         let features = features_with_waveform(0.7);
         let mut vertices = Vec::new();
         let mut draw_calls = Vec::new();
-        let mut states = [
-            HashMap::new(),
-            HashMap::new(),
-            HashMap::new(),
-            HashMap::new(),
-        ];
+        let mut states: [nseel2::Scope; 4] = std::array::from_fn(|_| nseel2::Scope::new());
         let mut t_vars = [[0.0; 8]; 4];
-        let per_frame_ast = [vec![], vec![], vec![], vec![]];
-        let per_point_ast = [
-            parse_equations(&["x = value1".to_string()]),
-            vec![],
-            vec![],
-            vec![],
+        let empty_prog = || nseel2::parse("").unwrap();
+        let per_frame_prog = [empty_prog(), empty_prog(), empty_prog(), empty_prog()];
+        let per_point_prog = [
+            nseel2::parse("x = value1").unwrap(),
+            nseel2::Program(vec![]),
+            nseel2::Program(vec![]),
+            nseel2::Program(vec![]),
         ];
+        let mut interp = Interpreter::new();
 
         evaluate_waves(
-            &engine.context,
+            &engine.context_scope(),
             &features,
-            &per_frame_ast,
-            &per_point_ast,
+            &mut interp,
+            &per_frame_prog,
+            &per_point_prog,
             &mut states,
             &mut t_vars,
             &mut vertices,
@@ -391,26 +337,24 @@ mod tests {
         let features = features_with_waveform(0.5);
         let mut vertices = Vec::new();
         let mut draw_calls = Vec::new();
-        let mut states = [
-            HashMap::new(),
-            HashMap::new(),
-            HashMap::new(),
-            HashMap::new(),
-        ];
+        let mut states: [nseel2::Scope; 4] = std::array::from_fn(|_| nseel2::Scope::new());
         let mut t_vars = [[0.0; 8]; 4];
-        let per_frame_ast = [vec![], vec![], vec![], vec![]];
-        let per_point_ast = [
-            parse_equations(&["x = value1".to_string()]),
-            vec![],
-            vec![],
-            vec![],
+        let empty_prog = || nseel2::parse("").unwrap();
+        let per_frame_prog = [empty_prog(), empty_prog(), empty_prog(), empty_prog()];
+        let per_point_prog = [
+            nseel2::parse("x = value1").unwrap(),
+            nseel2::Program(vec![]),
+            nseel2::Program(vec![]),
+            nseel2::Program(vec![]),
         ];
+        let mut interp = Interpreter::new();
 
         evaluate_waves(
-            &engine.context,
+            &engine.context_scope(),
             &features,
-            &per_frame_ast,
-            &per_point_ast,
+            &mut interp,
+            &per_frame_prog,
+            &per_point_prog,
             &mut states,
             &mut t_vars,
             &mut vertices,

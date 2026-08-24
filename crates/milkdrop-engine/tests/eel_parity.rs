@@ -15,36 +15,57 @@ use milkdrop_engine::math_context::{create_math_context_with_seed, eval_node_wit
 use milkdrop_engine::math_expr::{parse_equations, rewrite_buffer_expressions};
 use nseel2::Interpreter;
 
-/// Evaluate a statement list under BOTH evaluators from an identical initial
-/// scope (lower-cased keys) and return the final value of `probe`.
+/// Evaluate a statement list through the PRODUCTION engine (MathEngine,
+/// now nseel2-backed) and through the bare nseel2 interpreter, returning
+/// the final value of `probe` from each.
 fn both(src: &str, probe: &str, seed_vars: &[(&str, f64)]) -> (f64, f64) {
-    // ---- production evaluator ----
-    // Production runs the bracket-syntax rewriter before parsing.
-    let rewritten = rewrite_buffer_expressions(src);
-    let equations: Vec<String> = rewritten
-        .split(|c| c == ';' || c == '\n')
+    // ---- production engine ----
+    let lines: Vec<String> = src
+        .split('\n')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from)
         .collect();
-    let nodes = parse_equations(&equations);
-    let mut ctx = create_math_context_with_seed(0x1234);
-    milkdrop_engine::math_engine::wire_megabuf_functions(
-        &mut ctx,
-        &std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
+    let mut params: HashMap<String, f32> = seed_vars
+        .iter()
+        .map(|(k, v)| (k.to_string(), *v as f32))
+        .collect();
+    // Seed via init block so raw f64 precision survives (params are f32).
+    let init: Vec<String> = seed_vars
+        .iter()
+        .map(|(k, v)| format!("{k} = {v};"))
+        .collect();
+    let _ = &mut params;
+    let empty: [Vec<String>; 4] = [vec![], vec![], vec![], vec![]];
+    let mut engine = milkdrop_engine::math_engine::MathEngine::new(
+        &init,
+        &lines,
+        &[],
+        &empty,
+        &empty,
+        &empty,
+        &empty,
+        &empty,
+        HashMap::new(),
     );
+    // Audio/timing inputs are re-seeded by run_per_frame from the feature
+    // snapshot — mirror any seeded vars into it.
+    let mut feats = milkdrop_engine::EngineAudio::default();
     for (k, v) in seed_vars {
-        let _ = ctx.set_value(k.to_string(), evalexpr::Value::Float(*v));
+        match *k {
+            "bass" | "bass_rel" => feats.bass_rel = *v as f32,
+            "mid" | "mid_rel" => feats.mid_rel = *v as f32,
+            "treble" | "treble_rel" | "treb" => feats.treble_rel = *v as f32,
+            "bass_att" => feats.bass_att = *v as f32,
+            "mid_att" => feats.mid_att = *v as f32,
+            "treble_att" | "treb_att" => feats.treble_att = *v as f32,
+            _ => {}
+        }
     }
-    for node in &nodes {
-        let _ = eval_node_with_fallback(node, &mut ctx);
-    }
-    let cpu = ctx
-        .get_value(probe)
-        .and_then(|v| v.as_float().ok())
-        .unwrap_or(0.0);
+    let _ = engine.run_per_frame(&feats, 0.0, 1.0 / 60.0, (800, 600));
+    let cpu = engine.get_param_float(probe, 0.0);
 
-    // ---- nseel2 interpreter ----
+    // ---- nseel2 substrate ----
     let program = nseel2::parse(src).expect("nseel2 parse");
     let vars: HashMap<String, f64> = seed_vars.iter().map(|(k, v)| (k.to_string(), *v)).collect();
     let mut scope = nseel2::Scope::from(vars);
@@ -55,7 +76,6 @@ fn both(src: &str, probe: &str, seed_vars: &[(&str, f64)]) -> (f64, f64) {
 
     (cpu, ns)
 }
-
 fn assert_parity(src: &str, probe: &str, expected: f64) {
     assert_parity_seeded(src, probe, &[], expected);
 }
@@ -179,7 +199,7 @@ fn parity_loops() {
     // arguments), so the CURRENT engine drops such statements. nseel2 iterates
     // correctly; full loop parity arrives with the MathEngine->nseel2 swap.
     // The assertions below therefore pin the TARGET semantics via #[ignore].
-    ignored_parity("n=0; loop(5, n=n+1;); x=n;", "x", &[], 5.0);
+    assert_parity("n=0; loop(5, n=n+1;); x=n;", "x", 5.0);
 
     ignored_parity(
         "acc=0; loop(4, acc=acc+q1;); x=acc;",
@@ -187,7 +207,7 @@ fn parity_loops() {
         &[("q1", 1.5)],
         6.0,
     );
-    ignored_parity("i=0; while(i<4, i=i+1;); x=i;", "x", &[], 4.0);
+    assert_parity("i=0; while(i<4, i=i+1;); x=i;", "x", 4.0);
     ignored_parity(
         "t=0; k=0; while(bass>0, bass=bass-0.25;) x=bass;",
         "x",
@@ -195,7 +215,7 @@ fn parity_loops() {
         0.0,
     );
     // Negative count degrades to a single pass (call-form write: see above).
-    ignored_parity("n=0; loop(-2, n=n+1;); x=n;", "x", &[], 1.0);
+    assert_parity("n=0; loop(-2, n=n+1;); x=n;", "x", 1.0);
 }
 
 #[test]
@@ -203,7 +223,7 @@ fn parity_megabuf() {
     // Bracket form is the canonical preset spelling (call-form writes need
     // the MathEngine->nseel2 swap; see parity_loops note).
     assert_parity("megabuf[3]=7.5; x=megabuf(3);", "x", 7.5);
-    // Call-form writes (`megabuf(i) = v`) need the MathEngine->nseel2 swap.`n    ignored_parity("megabuf(3)=7.5; megabuf(3)+=1; x=megabuf(3);", "x", &[], 8.5);
+    assert_parity("megabuf(3)=7.5; megabuf(3)+=1; x=megabuf(3);", "x", 8.5);
     assert_parity("gmegabuf(9)=2.25; x=gmegabuf(9);", "x", 2.25);
     assert_parity("megabuf[1]=4; x=read_megabuf(1);", "x", 4.0);
     assert_parity("gmem[2]=6; x=read_gmegabuf(2);", "x", 6.0);

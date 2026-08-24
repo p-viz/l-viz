@@ -174,7 +174,11 @@ impl<'a> Lexer<'a> {
         {
             self.bump();
         }
-        String::from_utf8_lossy(&self.src[start..self.pos]).into_owned()
+        // Identifiers are LOWERCASED here: EEL is case-insensitive and the
+        // MilkDrop equation engine seeds/reads every variable in lowercase.
+        String::from_utf8_lossy(&self.src[start..self.pos])
+            .into_owned()
+            .to_lowercase()
     }
     /// Emit the next token, or `None` at end of input.
     pub fn next_token(&mut self) -> Result<Option<(Tok, usize)>, LexError> {

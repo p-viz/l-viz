@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 /// a `tracing::warn!` so the regression is visible in logs.
 pub const MAX_LOOP_ITERATIONS: usize = 500000;
 
+#[allow(dead_code)] // retained for the legacy evalexpr reference path
 pub(crate) fn upsert(map: &mut HashMap<String, Value>, key: &str, val: Value) {
     if let Some(existing) = map.get_mut(key) {
         *existing = val;

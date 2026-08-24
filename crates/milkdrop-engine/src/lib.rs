@@ -17,6 +17,7 @@ pub mod math_context;
 pub mod math_engine;
 pub mod math_expr;
 pub mod motion_vectors;
+pub mod nseel2_bridge;
 pub mod vertex_context;
 pub mod vertex_types;
 pub mod warp_mesh;
