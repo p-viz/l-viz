@@ -14,7 +14,7 @@
 //!   write them as top-level statements.
 //! - `loop`/`while`/`megabuf` indexing are not yet supported (wave phase).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use nseel2::{BinOp, Expr, Program, Stmt, UnOp};
@@ -1121,6 +1121,206 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     q_vars[40] = rot;
 
     return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+}
+"#,
+    );
+
+    Ok(out)
+}
+
+/// Render the per-frame MilkDrop equations as a contract-shaped WGSL
+/// **compute** module (`@compute @workgroup_size(1) fn cs_main`).
+///
+/// Binding layout matches the frozen render contract: `Uniforms`
+/// `@group(0) @binding(0)` and the Q storage `@group(0) @binding(25)`
+/// (`array<f32, 44>`). Each dispatch:
+///
+/// 1. seeds inputs from uniforms (time/fps/frame/audio bands/aspect/…),
+/// 2. seeds `q1..q32` and `dx..rot` from the previous frame's storage,
+/// 3. executes the program,
+/// 4. writes `q1..q32` + `dx,dy,cx,cy,sx,sy,warp,zoom,rot` back.
+///
+/// `per_frame_init` is intentionally NOT part of this module: hosts run it
+/// once at preset load (CPU engine) and bake its results into the initial
+/// contents of the Q buffer.
+///
+/// Documented deviations (same model as [`render_per_pixel_contract_wgsl`]):
+/// `rand()` returns 0.0, `loop()/while()` evaluate their body once, and
+/// `megabuf/gmegabuf` accesses are inert. Variables outside the standard
+/// parameter set are re-seeded from `seed_params` every dispatch — presets
+/// that rely on arbitrary user variables persisting across frames diverge
+/// from the CPU engine.
+pub fn render_per_frame_contract_wgsl(
+    per_frame: &Program,
+    seed_params: &BTreeMap<String, f64>,
+) -> Result<String, GenError> {
+    let mut out = String::new();
+
+    out.push_str(
+        r#"struct Uniforms {
+    bass: f32,
+    mid: f32,
+    treble: f32,
+    total_energy: f32,
+    spectral_flux: f32,
+    beat: i32,
+    time: f32,
+    delta_time: f32,
+    resolution: vec2<f32>,
+    bass_att: f32,
+    mid_att: f32,
+    treble_att: f32,
+    total_energy_att: f32,
+    iAudioLevel_x: f32,
+    iAudioLevel_y: f32,
+    iAudio_total: f32,
+    iDate_x: f32,
+    iDate_y: f32,
+    iDate_z: f32,
+    iDate_w: f32,
+    iChannelResolution: array<vec4<f32>, 10>,
+    iMouse: vec4<f32>,
+    iMouseButton: i32,
+    iSampleRate: f32,
+    _pad: vec2<f32>,
+    rand_frame: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> uniforms: Uniforms;
+@group(0) @binding(25) var<storage, read_write> q_vars: array<f32, 44>;
+
+@compute @workgroup_size(1)
+fn cs_main() {
+    let fps_i = select(60.0, 1.0 / max(uniforms.delta_time, 1e-4), uniforms.delta_time > 1e-6);
+    var time = uniforms.time;
+    var fps = fps_i;
+    var frame = floor(uniforms.time * fps_i);
+    var progress = select(0.0, fract(uniforms.time), uniforms.delta_time > 0.0);
+    var bass = uniforms.bass;
+    var mid = uniforms.mid;
+    var treb = uniforms.treble;
+    var treble = uniforms.treble;
+    var bass_att = uniforms.bass_att;
+    var mid_att = uniforms.mid_att;
+    var treb_att = uniforms.treble_att;
+    var treble_att = uniforms.treble_att;
+    var total_energy = uniforms.total_energy;
+    var total_energy_att = uniforms.total_energy_att;
+    var spectral_flux = uniforms.spectral_flux;
+    let w = max(uniforms.resolution.x, 1.0);
+    let h = max(uniforms.resolution.y, 1.0);
+    var aspectx = min(h / w, 1.0);
+    var aspecty = min(w / h, 1.0);
+    let pixel_scale = 1080.0 / h;
+    var pixelsx = w * pixel_scale;
+    var pixelsy = h * pixel_scale;
+    var resolution_w = w;
+    var resolution_h = h;
+    var meshx = 32.0;
+    var meshy = 24.0;
+
+"#,
+    );
+
+    // The nine warp-relevant standard params are RESET each dispatch to
+    // their baked preset/default values (CPU-engine parity: only q-vars
+    // carry state across frames; slots 32-40 of the Q buffer are outputs
+    // consumed by the warp fragment pass, never next-frame inputs).
+    let nine: [(&str, usize); 9] = [
+        ("dx", 32),
+        ("dy", 33),
+        ("cx", 34),
+        ("cy", 35),
+        ("sx", 36),
+        ("sy", 37),
+        ("warp", 38),
+        ("zoom", 39),
+        ("rot", 40),
+    ];
+    for &(name, _) in &nine {
+        let baked = seed_params.get(name).copied().unwrap_or(0.0);
+        let _ = writeln!(out, "    var {name} = {};", fmt_f32(baked));
+    }
+
+    for i in 1..=32 {
+        let _ = writeln!(out, "    var q{i} = q_vars[{}];", i - 1);
+    }
+
+    // Standard-parameter seeding: every referenced name outside the
+    // predefined set starts each dispatch at its baked default/preset value
+    // (the CPU engine resets exactly these names per frame too).
+    let all_vars = referenced_variables(per_frame);
+    let predefined: BTreeSet<&str> = [
+        "time",
+        "fps",
+        "frame",
+        "progress",
+        "bass",
+        "mid",
+        "treb",
+        "treble",
+        "bass_att",
+        "mid_att",
+        "treb_att",
+        "treble_att",
+        "total_energy",
+        "total_energy_att",
+        "spectral_flux",
+        "aspectx",
+        "aspecty",
+        "pixelsx",
+        "pixelsy",
+        "resolution_w",
+        "resolution_h",
+        "meshx",
+        "meshy",
+        "dx",
+        "dy",
+        "cx",
+        "cy",
+        "sx",
+        "sy",
+        "warp",
+        "zoom",
+        "rot",
+    ]
+    .into_iter()
+    .collect();
+
+    let mut declared_locals = BTreeSet::new();
+    for var_name in &all_vars {
+        let lower = var_name.to_ascii_lowercase();
+        if predefined.contains(lower.as_str()) || qvar_index(var_name).is_some() {
+            continue;
+        }
+        let sanitized = sanitize(var_name);
+        if declared_locals.insert(sanitized.clone()) {
+            let baked = seed_params.get(&lower).copied().unwrap_or(0.0);
+            let _ = writeln!(out, "    var {sanitized} = {};", fmt_f32(baked));
+        }
+    }
+
+    let mut stmts = Vec::new();
+    let mut counter = 0usize;
+    render_stmt_list_local(&per_frame.0, &mut stmts, &mut counter)?;
+    out.push('\n');
+    for s in stmts {
+        let _ = writeln!(out, "    {s}");
+    }
+
+    out.push('\n');
+    for i in 1..=32 {
+        let _ = writeln!(out, "    q_vars[{}] = q{i};", i - 1);
+    }
+    out.push_str(
+        r#"    q_vars[32] = dx;
+    q_vars[33] = dy;
+    q_vars[34] = cx;
+    q_vars[35] = cy;
+    q_vars[36] = sx;
+    q_vars[37] = sy;
+    q_vars[38] = warp;
+    q_vars[39] = zoom;
+    q_vars[40] = rot;
 }
 "#,
     );

@@ -12,6 +12,7 @@ pub mod codegen;
 pub mod module;
 
 pub use codegen::{
-    expr, fmt_f32, render_per_pixel_contract_wgsl, render_statements, var_ref, GenError, Pass,
+    expr, fmt_f32, render_per_frame_contract_wgsl, render_per_pixel_contract_wgsl,
+    render_statements, var_ref, GenError, Pass,
 };
 pub use module::render_module;

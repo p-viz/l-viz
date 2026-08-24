@@ -10,6 +10,7 @@ description = "Core shader transpilation and audio visualization processing libr
 thiserror.workspace = true
 milk-parser.workspace = true
 milk-ir.workspace = true
+milkdrop-engine.workspace = true
 hlsl-frontend.workspace = true
 hlsl-to-wgsl.workspace = true
 nseel2.workspace = true

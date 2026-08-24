@@ -33,6 +33,32 @@ Per-frame / per-vertex / wave / shape NS-EEL2 math:
   WGSL compute *against the same contract*, retiring the CPU MathEngine
   equation evaluation. MathEngine stays as a fallback path until visual parity.
 
+### 2.1 P1 landed (2026-08-24): per-frame → WGSL compute
+
+The first compute migration step exists end-to-end:
+
+- The CPU equation engine cluster moved out of the t-viz app into the
+  host-agnostic [`crates/milkdrop-engine`] crate (re-exported via the `l-viz`
+  facade). It is the golden reference for parity checking and remains the
+  runtime authority for geometry/waves/shapes.
+- `nseel2-to-wgsl::render_per_frame_contract_wgsl` emits a
+  `@compute @workgroup_size(1)` module targeting `Uniforms` @0 + Q storage @25;
+  the `l-viz::render_milkdrop_per_frame_wgsl` facade composes seeding from
+  `milkdrop_engine::defaults` + preset params.
+- Semantics matched to the CPU engine: only q-vars carry state across frames —
+  the nine warp-relevant standard params (`dx..rot`) are re-seeded to baked
+  preset/default values each dispatch (slots 32–40 are outputs consumed by the
+  warp fragment pass, never next-frame inputs). `per_frame_init` stays
+  host-side; its results bake into the initial Q contents.
+- Parity gate: `t-viz/tests/milkdrop_gpu_per_frame.rs` dispatches the GPU
+  module frame-by-frame against the CPU engine and asserts the full 44-f32 Q
+  block matches (≤1e-4) at intermediate and final snapshots.
+- Known deviations (documented in the emitter): `rand()` → 0.0,
+  `loop()/while()` bodies evaluate once, megabuf inert, non-standard user
+  variables do not persist across frames on the GPU path.
+- Next: host flag to route live rendering through the compute pass (CPU stays
+  fallback), then P2/P3 (builtin wave / custom waves+shapes codegen).
+
 ## 3. Part A — Input Uniforms (`Uniforms`)
 
 One `repr(C)` block. Field order and byte offsets are frozen (std140, 16-byte

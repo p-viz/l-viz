@@ -1,0 +1,11 @@
+[package]
+name = "milkdrop-engine"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+evalexpr = "8.0"
+rand = "0.8"
+regex = "1"
+bytemuck = { version = "1.19", features = ["derive"] }
+tracing = "0.1"
