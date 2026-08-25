@@ -125,13 +125,43 @@ The first compute migration step exists end-to-end:
 - **P2/P3 wave compute infrastructure landed (2026-08-24):** `WaveGpuSpec`
   added to the geometry module codegen — custom waves emit `wave_exec_N`
   functions with audio sampling (from `wave_data` @33), forward/backward
-  smoothing, per-point program execution, and persistent state via
-  `wave_state` @34. Plan slots 4-7 select wave entries. The facade accepts
-  the empty wave slice for now; full wave-spec composition + audio upload +
-  golden-diff gate for the wave region is the immediate next increment.
-- Remaining for full GPU geometry: wire facade wave-spec composition from
-  preset params/programs, host audio buffer upload, extend plan builder +
-  gate test to cover wave draws, then port builtin wave modes as a
+  smoothing, per-point program execution, and persistent wave state. Plan
+  slots 4-7 select wave entries.
+- **P2/P3 facade composition + host audio upload landed (2026-08-25):**
+  custom waves are now end-to-end on the GPU geometry pass.
+  - Facade (`render_milkdrop_geometry_wgsl`) takes per-slot `WavePrograms`
+    (per_frame + per_point sources) and composes `WaveGpuSpec`s from
+    `wavecode_N_*` params: baked seeds
+    (r/g/b/a/x/y/samples/sep/scaling/smoothing), state vars derived as
+    (referenced idents − seeds − readonly), `bspectrum` baked, and the CPU
+    rule *mode 0 ⇒ dots* folded into `busedots`.
+  - Emitted `wave_exec_N` bodies were corrected to exact CPU semantics:
+    bins-vs-waveform regions of `wave_data` selected by `bspectrum`
+    ([bins_l][bins_r][wave_l][wave_r]), signed offset clamping
+    (`max(0, (512−sc)/2 ∓ sep/2)`), forward/backward smoothing with
+    `mix1 = sqrt(smoothing·0.98)` / `mix2 = 1−mix1`, normalization
+    `mult = scaling · fwavescale · (spectrum ? 0.15 : 0.004·128)` with
+    `fwavescale` read from `geom_consts[2]`, and plan base vertices
+    converted to f32 offsets (`×6`). Per-point readonly inputs
+    (`sample`/`value1`/`value2`) are declared through the sanitizer
+    (`sample` is a WGSL reserved word).
+  - **Binding layout note:** wave state shares binding 32 — wave blocks are
+    appended after all shape blocks in the same storage buffer — keeping the
+    module at 8 storage buffers (the default
+    `max_storage_buffers_per_shader_stage`). Binding 33 is declared only
+    when waves exist, so shape-only modules keep the previous interface.
+  - Host: loader passes wave programs and caches the module;
+    `MilkDropEffect` binds 33, uploads `[bins_l][bins_r][wave_l][wave_r]`
+    from `EngineAudio` every frame, uploads `fwavescale` post-per-frame, and
+    extends the draw plan with slots 4..8 using `GeomDrawSource` attribution
+    — which is now 1:1 with draw calls (shape border/thick-outline calls
+    previously went untagged, misaligning zip-based consumers).
+  - Gate: `t-viz/tests/milkdrop_geometry_golden.rs` now covers the wave
+    region too — ramped stereo waveform through smoothing + scaling,
+    cross-frame `sw` state accumulation, and a per-point program mixing
+    `value1/value2/sample` with persistent state (≤1e-3). Also fixed a
+    latent env-var race in `milkdrop_p1_gate.rs` (parallel test threads).
+- Remaining for full GPU geometry: port builtin wave modes as a
   hand-written WGSL function (fixed math, no EEL) and motion vectors
   (parametric lines). Then flip CPU to fallback-only behind the flag.
 

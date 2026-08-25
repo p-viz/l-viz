@@ -209,6 +209,7 @@ pub fn evaluate_shapes(
                     vertex_offset: border_offset,
                     vertex_count: border_count,
                 });
+                sources.push(crate::math_engine::GeomDrawSource::Shape(s_idx));
 
                 // thick_outline: draw a second offset strip slightly further out so
                 // the outline visually doubles in width without increasing vertex count
@@ -242,6 +243,7 @@ pub fn evaluate_shapes(
                         vertex_offset: thick_offset,
                         vertex_count: thick_count,
                     });
+                    sources.push(crate::math_engine::GeomDrawSource::Shape(s_idx));
                 }
             }
         }

@@ -10,7 +10,8 @@ use std::collections::{BTreeMap, HashMap};
 use milkdrop_engine::defaults::MILKDROP_DEFAULTS;
 use milkdrop_engine::math_expr::rewrite_buffer_expressions;
 use nseel2_to_wgsl::{
-    render_geometry_contract_wgsl, render_per_frame_contract_wgsl, GeometryModuleInfo, ShapeGpuSpec,
+    render_geometry_contract_wgsl, render_per_frame_contract_wgsl, GeometryModuleInfo,
+    ShapeGpuSpec, WaveGpuSpec,
 };
 
 /// Defaults for `shapecode_N_<field>` when the preset omits the key
@@ -27,6 +28,58 @@ fn shape_field_default(field: &str) -> f64 {
         "num_inst" => 1.0,
         _ => 0.0,
     }
+}
+
+/// Raw EEL sources for one custom wave slot (either block may be empty).
+#[derive(Debug, Clone, Default)]
+pub struct WavePrograms {
+    pub per_frame: String,
+    pub per_point: String,
+}
+
+/// Identifiers every exec function receives from the environment rather than
+/// persisted state (readonly chain + baked seeds handled elsewhere).
+const READONLY_IDENTS: &[&str] = &[
+    "sample",
+    "value1",
+    "value2",
+    "instance",
+    "num_inst",
+    "time",
+    "fps",
+    "frame",
+    "bass",
+    "mid",
+    "treble",
+    "treb",
+    "bass_att",
+    "mid_att",
+    "treble_att",
+    "treb_att",
+    "aspectx",
+    "aspecty",
+    "pixelsx",
+    "pixelsy",
+    "resolution_w",
+    "resolution_h",
+    "meshx",
+    "meshy",
+    "t1",
+    "t2",
+    "t3",
+    "t4",
+    "t5",
+    "t6",
+    "t7",
+    "t8",
+];
+
+fn is_qvar(name: &str) -> bool {
+    name.starts_with('q')
+        && name[1..]
+            .parse::<u32>()
+            .map(|n| (1..=32).contains(&n))
+            .unwrap_or(false)
 }
 
 /// Compose the contract-shaped per-frame compute WGSL for one preset.
@@ -71,21 +124,24 @@ pub fn render_milkdrop_per_frame_wgsl(
     Ok(wgsl)
 }
 
-/// P3: compose the geometry compute module for a preset's custom shapes.
+/// P3: compose the geometry compute module for a preset's custom shapes and
+/// custom waves.
 ///
 /// * `shape_programs` — per-slot (index = slot 0..4) raw EEL source of the
 ///   shape's `per_frame` block; empty/None slots are skipped.
+/// * `wave_programs` — per-slot raw EEL sources of the wave's `per_frame` and
+///   `per_point` blocks; a slot is included when either block is non-empty.
 /// * `preset_params` — preset numeric parameters, from which each enabled
-///   shape's `shapecode_N_*` seed fields are baked.
-/// * `state_var_overrides` — optional explicit state-variable lists per
-///   slot; when absent, state vars are derived as (program referenced
-///   idents) minus (seed names), sorted for stable layout.
+///   generator's `shapecode_N_*` / `wavecode_N_*` seed fields are baked.
 ///
-/// Returns the WGSL plus the required `shape_state` buffer size in f32
-/// slots (`GeometryModuleInfo::state_slots`). The whole geometry path is
-/// flag-gated at runtime exactly like the per-frame compute pass.
+/// State variables are derived per generator as (program referenced idents)
+/// minus (seed names), sorted for stable layout. Returns the WGSL plus the
+/// required `shape_state` / `wave_state` buffer sizes in f32 slots
+/// (`GeometryModuleInfo`). The whole geometry path is flag-gated at runtime
+/// exactly like the per-frame compute pass.
 pub fn render_milkdrop_geometry_wgsl(
     shape_programs: &[Option<String>; 4],
+    wave_programs: &[Option<WavePrograms>; 4],
     preset_params: &HashMap<String, f32>,
 ) -> Result<GeometryModuleInfo, String> {
     let mut specs: Vec<ShapeGpuSpec<'_>> = Vec::new();
@@ -154,46 +210,9 @@ pub fn render_milkdrop_geometry_wgsl(
         let prog_ref = parsed[slot].as_ref().unwrap();
         let mut referenced = nseel2_to_wgsl::codegen::referenced_variables(prog_ref);
         referenced.retain(|name| {
-            let is_qvar = name.starts_with('q')
-                && name[1..]
-                    .parse::<u32>()
-                    .map(|n| (1..=32).contains(&n))
-                    .unwrap_or(false);
             !seeds.iter().any(|(s, _)| s == name)
-                && !is_qvar
-                && !matches!(
-                    name.as_str(),
-                    "sample"
-                        | "instance"
-                        | "num_inst"
-                        | "time"
-                        | "fps"
-                        | "frame"
-                        | "bass"
-                        | "mid"
-                        | "treble"
-                        | "treb"
-                        | "bass_att"
-                        | "mid_att"
-                        | "treble_att"
-                        | "treb_att"
-                        | "aspectx"
-                        | "aspecty"
-                        | "pixelsx"
-                        | "pixelsy"
-                        | "resolution_w"
-                        | "resolution_h"
-                        | "meshx"
-                        | "meshy"
-                        | "t1"
-                        | "t2"
-                        | "t3"
-                        | "t4"
-                        | "t5"
-                        | "t6"
-                        | "t7"
-                        | "t8"
-                )
+                && !is_qvar(name)
+                && !READONLY_IDENTS.contains(&name.as_str())
         });
         state_store[slot] = referenced.into_iter().collect();
         seeds_store[slot] = seeds;
@@ -215,7 +234,117 @@ pub fn render_milkdrop_geometry_wgsl(
         });
     }
 
-    if specs.is_empty() {
+    // ── waves ──
+    let mut wave_specs: Vec<WaveGpuSpec<'_>> = Vec::new();
+    let mut wave_parsed_pf: [Option<nseel2::Program>; 4] = [None, None, None, None];
+    let mut wave_parsed_pp: [Option<nseel2::Program>; 4] = [None, None, None, None];
+    let mut wave_seeds_store: Vec<Vec<(String, f64)>> = vec![Vec::new(); 4];
+    let mut wave_state_store: Vec<Vec<String>> = vec![Vec::new(); 4];
+
+    /// Seed fields every wave exec function expects (the sampling/smoothing/
+    /// normalization math reads them as plain variables; see `WaveGpuSpec`).
+    const WAVE_SEED_FIELDS: &[&str] = &[
+        "r",
+        "g",
+        "b",
+        "a",
+        "x",
+        "y",
+        "samples",
+        "sep",
+        "scaling",
+        "smoothing",
+    ];
+    fn wave_field_default(field: &str) -> f64 {
+        match field {
+            "r" | "g" | "b" | "a" => 1.0,
+            "x" | "y" => 0.5,
+            "samples" => 512.0,
+            "sep" => 1.0,
+            "scaling" => 1.0,
+            "smoothing" => 0.0,
+            _ => 0.0,
+        }
+    }
+
+    for slot in 0..4usize {
+        let Some(prog_pair) = &wave_programs[slot] else {
+            continue;
+        };
+        if prog_pair.per_frame.trim().is_empty() && prog_pair.per_point.trim().is_empty() {
+            continue;
+        }
+        let pf_prog = nseel2::parse(&rewrite_buffer_expressions(&prog_pair.per_frame))
+            .map_err(|e| format!("nseel2 parse wave {slot} per_frame: {e}"))?;
+        let pp_prog = nseel2::parse(&rewrite_buffer_expressions(&prog_pair.per_point))
+            .map_err(|e| format!("nseel2 parse wave {slot} per_point: {e}"))?;
+        wave_parsed_pf[slot] = Some(pf_prog);
+        wave_parsed_pp[slot] = Some(pp_prog);
+
+        let pfx = format!("wavecode_{slot}_");
+        let param = |field: &str| -> f32 {
+            preset_params
+                .get(&format!("{pfx}{field}"))
+                .copied()
+                .unwrap_or(wave_field_default(field) as f32)
+        };
+        let seeds: Vec<(String, f64)> = WAVE_SEED_FIELDS
+            .iter()
+            .map(|&f| (f.to_string(), param(f) as f64))
+            .collect();
+
+        // Persistent state = idents referenced by either program minus seeds
+        // / readonly inputs / q-vars (t-vars are re-seeded from consts each
+        // frame on both paths).
+        let mut referenced =
+            nseel2_to_wgsl::codegen::referenced_variables(wave_parsed_pf[slot].as_ref().unwrap());
+        referenced.extend(nseel2_to_wgsl::codegen::referenced_variables(
+            wave_parsed_pp[slot].as_ref().unwrap(),
+        ));
+        referenced.retain(|name| {
+            !seeds.iter().any(|(s, _)| s == name)
+                && !is_qvar(name)
+                && !matches!(name.as_str(), "bspectrum" | "busedots" | "fwavescale")
+                && !READONLY_IDENTS.contains(&name.as_str())
+        });
+        wave_state_store[slot] = referenced.into_iter().collect();
+        wave_seeds_store[slot] = seeds;
+    }
+
+    // Build wave specs after all stores are final (they borrow the stores).
+    for slot in 0..4usize {
+        let Some(pf) = wave_parsed_pf[slot].as_ref() else {
+            continue;
+        };
+        let Some(pp) = wave_parsed_pp[slot].as_ref() else {
+            continue;
+        };
+        if wave_seeds_store[slot].is_empty() {
+            continue;
+        }
+        // Sampling-mode flags are baked: bspectrum straight from params;
+        // dots fold the CPU rule that wave mode 0 forces point rendering.
+        let pfx = format!("wavecode_{slot}_");
+        let param = |field: &str| -> f32 {
+            preset_params
+                .get(&format!("{pfx}{field}"))
+                .copied()
+                .unwrap_or(0.0)
+        };
+        let bspectrum = param("bspectrum") != 0.0;
+        let busedots = param("mode") as i32 == 0 || param("busedots") != 0.0;
+        wave_specs.push(WaveGpuSpec {
+            slot: slot as u32,
+            per_frame: pf,
+            per_point: pp,
+            seeds: &wave_seeds_store[slot],
+            state_vars: &wave_state_store[slot],
+            bspectrum,
+            busedots,
+        });
+    }
+
+    if specs.is_empty() && wave_specs.is_empty() {
         return Ok(GeometryModuleInfo {
             wgsl: String::new(),
             state_slots: 0,
@@ -223,7 +352,7 @@ pub fn render_milkdrop_geometry_wgsl(
         });
     }
 
-    let info = render_geometry_contract_wgsl(&specs, &[])
+    let info = render_geometry_contract_wgsl(&specs, &wave_specs)
         .map_err(|e| format!("geometry WGSL emission failed: {e}"))?;
 
     // Validate before handing to a host.
@@ -242,4 +371,95 @@ pub fn render_milkdrop_geometry_wgsl(
         .map_err(|e| format!("geometry WGSL validation failed: {e:?}"))?;
 
     Ok(info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn params(pairs: &[(&str, f32)]) -> HashMap<String, f32> {
+        pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect()
+    }
+
+    #[test]
+    fn wave_only_preset_composes_and_validates() {
+        let mut waves: [Option<WavePrograms>; 4] = Default::default();
+        waves[0] = Some(WavePrograms {
+            per_frame: "sw = sw + 0.05;".into(),
+            per_point: "x = value1; y = value2 + sw;".into(),
+        });
+        let p = params(&[
+            ("wavecode_0_enabled", 1.0),
+            ("wavecode_0_samples", 32.0),
+            ("wavecode_0_scaling", 1.5),
+            ("wavecode_0_smoothing", 0.5),
+        ]);
+        let info = render_milkdrop_geometry_wgsl(&[None, None, None, None], &waves, &p)
+            .expect("wave-only module composes");
+        assert!(!info.wgsl.is_empty());
+        // One persistent state var (`sw`), one slot (shared state buffer).
+        assert_eq!(info.state_slots, 1);
+        assert!(info.wgsl.contains("fn wave_exec_0("));
+        assert!(!info.wgsl.contains("fn shape_exec_"));
+        // Wave audio binding declared; wave state rides binding 32.
+        assert!(info.wgsl.contains("@binding(33)"));
+        assert!(!info.wgsl.contains("@binding(34)"));
+        // Baked flags folded into the exec body.
+        assert!(info.wgsl.contains("var bspectrum = false;"));
+        // CPU-parity smoothing/normalization literals present.
+        assert!(info.wgsl.contains("pow(smoothing * 0.98, 0.5)"));
+        assert!(info.wgsl.contains("select(0.512, 0.15, bspectrum)"));
+    }
+
+    #[test]
+    fn shape_only_module_keeps_previous_bindings() {
+        let shapes: [Option<String>; 4] = [Some("rad = rad + 0.01;".into()), None, None, None];
+        let info = render_milkdrop_geometry_wgsl(&shapes, &[None, None, None, None], &params(&[]))
+            .expect("shape-only module composes");
+        assert!(!info.wgsl.is_empty());
+        assert!(!info.wgsl.contains("@binding(33)"));
+        assert!(!info.wgsl.contains("@binding(34)"));
+        assert_eq!(info.state_slots, 0);
+    }
+
+    #[test]
+    fn mode_zero_wave_folds_into_dots() {
+        let mut waves: [Option<WavePrograms>; 4] = Default::default();
+        waves[2] = Some(WavePrograms {
+            per_frame: String::new(),
+            per_point: "x = sample;".into(),
+        });
+        let p = params(&[("wavecode_2_enabled", 1.0), ("wavecode_2_mode", 0.0)]);
+        let info = render_milkdrop_geometry_wgsl(&[None, None, None, None], &waves, &p).unwrap();
+        assert!(info.wgsl.contains("fn wave_exec_2("));
+        assert!(info.wgsl.contains("var busedots = true;"));
+    }
+
+    #[test]
+    fn spectrum_flag_selects_bins_region() {
+        let mut waves: [Option<WavePrograms>; 4] = Default::default();
+        waves[0] = Some(WavePrograms {
+            per_frame: String::new(),
+            per_point: "x = value1;".into(),
+        });
+        let p = params(&[("wavecode_0_enabled", 1.0), ("wavecode_0_bspectrum", 1.0)]);
+        let info = render_milkdrop_geometry_wgsl(&[None, None, None, None], &waves, &p).unwrap();
+        assert!(info.wgsl.contains("var bspectrum = true;"));
+        assert!(info
+            .wgsl
+            .contains("let base_l = select(1024u, 0u, bspectrum);"));
+    }
+
+    #[test]
+    fn empty_inputs_return_empty_module() {
+        let info = render_milkdrop_geometry_wgsl(
+            &[None, None, None, None],
+            &[None, None, None, None],
+            &params(&[]),
+        )
+        .unwrap();
+        assert!(info.wgsl.is_empty());
+        assert_eq!(info.state_slots, 0);
+        assert_eq!(info.state_slots, 0);
+    }
 }

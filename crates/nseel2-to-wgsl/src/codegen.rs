@@ -1550,18 +1550,21 @@ pub struct WaveGpuSpec<'a> {
     pub slot: u32,
     pub per_frame: &'a Program,
     pub per_point: &'a Program,
-    /// Baked `wavecode_N_*` seed values (r, g, b, a, x, y, samples, etc).
+    /// Baked `wavecode_N_*` seed values. Must include at least: r, g, b, a,
+    /// x, y, samples, sep, scaling, smoothing — the emitted sampling,
+    /// smoothing and normalization math reads them as plain variables.
+    /// Must not intersect `state_vars`. Note that — as with shapes —
+    /// per-frame writes to these names affect only the current dispatch;
+    /// they are not persisted across frames.
     pub seeds: &'a [(String, f64)],
-    /// Variables persisted across frames (referenced idents minus seeds and
-    /// readonly inputs). Stored in the wave_state buffer per slot.
+    /// Variables persisted across frames in the state buffer @32 (referenced
+    /// idents minus seeds and readonly inputs), stored per slot (waves are
+    /// single-instance).
     pub state_vars: &'a [String],
-    /// Baked `wavecode_N_scaling` value.
-    pub scaling: f64,
-    /// Baked `wavecode_N_smoothing` value.
-    pub smoothing_val: f64,
-    /// Whether bspectrum is set (use spectrum bins instead of waveform).
+    /// Whether bspectrum is set (sample spectrum bins instead of waveform PCM).
     pub bspectrum: bool,
-    /// Whether busedots is set (point primitives instead of lines).
+    /// Whether dots are used (`busedots`, or wave mode 0 on the CPU path —
+    /// fold that into this flag when composing specs).
     pub busedots: bool,
 }
 
@@ -1569,7 +1572,9 @@ pub struct WaveGpuSpec<'a> {
 #[derive(Debug, Clone)]
 pub struct GeometryModuleInfo {
     pub wgsl: String,
-    /// Total f32 slots the `shape_state` binding must provide.
+    /// Total f32 slots the state binding (@32) must provide — the persistent
+    /// per-(shape, instance) region followed by the per-wave region when
+    /// waves are emitted.
     pub state_slots: u32,
     /// Instances-per-shape stride reservation used for the state layout.
     pub max_instances_per_shape: u32,
@@ -1586,14 +1591,22 @@ const GEOM_MAX_INSTANCES: u32 = 1024;
 /// - 30 `geom_plan`: `array<u32>` — `[entry_count, (slot, instance,
 ///   base_vertex, reserved)*entry_count]`. The host derives entries from the
 ///   CPU engine's authoritative draw-call list, so GPU output lands at
-///   exactly the offsets the render graph already draws.
-/// - 31 `geom_consts`: `array<f32>` — `[0]=aspectx [1]=aspecty [8..16)=t1..t8`.
-/// - 32 `shape_state`: `array<f32>` — persistent per-(shape, instance)
-///   variable storage laid out by this emitter (`state_slots`).
+///   exactly the offsets the render graph already draws. Shape slots are
+///   0..4; custom-wave slots are 4..8 (slot index + 4).
+/// - 31 `geom_consts`: `array<f32>` — `[0]=aspectx [1]=aspecty [2]=fwavescale
+///   [8..16)=t1..t8`.
+/// - 32 `shape_state`: `array<f32>` — persistent variable storage laid out
+///   by this emitter (`state_slots`): per-(shape, instance) blocks first,
+///   then one block per wave.
+/// - 33 (waves only): `wave_data: array<f32, 2048>` — host-uploaded audio
+///   ([bins_l][bins_r][wave_l][wave_r]). Declared only when waves are
+///   present so shape-only modules keep the previous layout requirements;
+///   wave state reuses binding 32 to stay within the default
+///   max-storage-buffers-per-stage limit.
 ///
-/// Deviations vs the CPU path: shapecode seed values are baked at codegen
-/// time (per-frame writes to `shapecode_*` names are not re-read), and the
-/// same WGSL loop/while caveat as the per-frame module applies.
+/// Deviations vs the CPU path: wavecode/shapecode seed values are baked at
+/// codegen time (per-frame writes to those names are not re-read next frame),
+/// and the same WGSL loop/while caveat as the per-frame module applies.
 pub fn render_geometry_contract_wgsl(
     shapes: &[ShapeGpuSpec<'_>],
     waves: &[WaveGpuSpec<'_>],
@@ -1647,9 +1660,21 @@ pub fn render_geometry_contract_wgsl(
 @group(0) @binding(30) var<storage, read_write> geom_plan: array<u32>;
 @group(0) @binding(31) var<storage, read_write> geom_consts: array<f32>;
 @group(0) @binding(32) var<storage, read_write> shape_state: array<f32>;
-@group(0) @binding(33) var<storage, read_write> wave_data: array<f32, 2048>;
-@group(0) @binding(34) var<storage, read_write> wave_state: array<f32>;
-
+"#,
+    );
+    // Wave bindings are declared only when waves exist: every binding used by
+    // a module must be provided by the pipeline layout, and shape-only hosts
+    // (and the existing shape golden gate) build layouts without 33. Wave
+    // state shares binding 32 with shape state (wave blocks appended after
+    // all shape blocks) to stay within default storage-buffer limits.
+    if !waves.is_empty() {
+        out.push_str(
+            r#"@group(0) @binding(33) var<storage, read_write> wave_data: array<f32, 2048>;
+"#,
+        );
+    }
+    out.push_str(
+        r#"
 var<private> _rng_state: u32 = 0u;
 fn _rand_next() -> f32 {
     _rng_state = _rng_state * 747796405u + 2891336453u;
@@ -1844,22 +1869,37 @@ fn _mb_idx(i: f32) -> u32 {
     }
 
     // ── wave exec fns ──
-    let mut wave_state_slots = 0u32;
+    // Wave state blocks live in binding 32 after all shape blocks.
+    let mut wst_cursor = state_slots;
     for spec in waves {
         let ws = spec.slot;
         let stride = spec.state_vars.len() as u32;
-        let wst_base = wave_state_slots;
-        wave_state_slots += stride.max(1);
+        let wst_base = wst_cursor;
+        wst_cursor += stride.max(1);
 
         let mut wf = String::new();
         let _ = writeln!(wf, "fn wave_exec_{ws}(base: u32) {{");
+        // Baked sampling-mode flags, declared ahead of the programs so they
+        // are visible identifiers (matching the CPU scope). A preset whose
+        // wave program assigns a *number* to one of these bools fails naga
+        // validation and degrades to the CPU path — acceptable and rare.
+        let _ = writeln!(
+            wf,
+            "    var bspectrum = {};",
+            if spec.bspectrum { "true" } else { "false" }
+        );
+        let _ = writeln!(
+            wf,
+            "    var busedots = {};",
+            if spec.busedots { "true" } else { "false" }
+        );
 
         // Load state vars
         for (k, sv) in spec.state_vars.iter().enumerate() {
             let _ = writeln!(wf, "    var {} : f32;", sanitize(sv));
             let _ = writeln!(
                 wf,
-                "    {n} = wave_state[{wst_base}u + {k}u];",
+                "    {n} = shape_state[{wst_base}u + {k}u];",
                 n = sanitize(sv),
                 wst_base = wst_base,
                 k = k,
@@ -1877,6 +1917,10 @@ fn _mb_idx(i: f32) -> u32 {
         for i in 1..=8 {
             let _ = writeln!(wf, "    var t{i} = geom_consts[{}];", 7 + i);
         }
+        // Runtime global the normalization multiplies in (CPU reads it from
+        // the context after the main per-frame equations ran; the host
+        // uploads exactly that post-per-frame value here).
+        let _ = writeln!(wf, "    var fwavescale = geom_consts[2];");
 
         // Per-frame program statements
         let mut stmts = Vec::new();
@@ -1890,7 +1934,7 @@ fn _mb_idx(i: f32) -> u32 {
         for (k, sv) in spec.state_vars.iter().enumerate() {
             let _ = writeln!(
                 wf,
-                "    wave_state[{wst_base}u + {k}u] = {n};",
+                "    shape_state[{wst_base}u + {k}u] = {n};",
                 wst_base = wst_base,
                 k = k,
                 n = sanitize(sv),
@@ -1899,40 +1943,42 @@ fn _mb_idx(i: f32) -> u32 {
 
         // Audio sampling + smoothing + per-point vertex emission.
         // wave_data layout: [0..512)=bins_l, [512..1024)=bins_r,
-        // [1024..1536)=wave_l, [1536..2048)=wave_r
+        // [1024..1536)=wave_l, [1536..2048)=wave_r. Spectrum waves sample
+        // the bins regions, PCM waves the waveform regions (CPU parity).
         wf.push_str(
             r#"    var sample_count = clamp(i32(round(samples)), 1i, 512i);
-    if (!busedots && sample_count < 2) { sample_count = 2; }
+    if (!busedots && sample_count < 2i) { return; }
     let sc = u32(sample_count);
-    let sep_u = min(u32(round(sep)), 511u);
-    let offset1 = select(((512u - sc) / 2u - sep_u / 2u), 0u, bspectrum);
-    let offset2 = select(((512u - sc) / 2u + sep_u / 2u), 0u, bspectrum);
+    let sep_u = min(u32(max(round(sep), 0.0)), 511u);
+    let half_span = (512u - sc) / 2u;
+    let offset1 = max(half_span, sep_u / 2u) - (sep_u / 2u);
+    let offset2 = half_span + sep_u / 2u;
     let t_val = select(1.0, f32(512u - sep_u) / f32(sc), bspectrum);
+    let base_l = select(1024u, 0u, bspectrum);
+    let base_r = select(1536u, 512u, bspectrum);
     var raw_l: array<f32, 512>;
     var raw_r: array<f32, 512>;
     for (var i: u32 = 0u; i < sc; i++) {
         let idx1 = min(select(i + offset1, u32(f32(i) * t_val) + offset1, bspectrum), 511u);
         let idx2 = min(select(i + offset2, u32(f32(i) * t_val) + offset2, bspectrum), 511u);
-        raw_l[i] = wave_data[idx1];
-        raw_r[i] = wave_data[512u + idx2];
+        raw_l[i] = wave_data[base_l + idx1];
+        raw_r[i] = wave_data[base_r + idx2];
     }
-    // Smoothing forward+backward
-    let mix1v = scaling * (1.0 - smoothing_val);
-    let mix2v = smoothing_val;
+    // Forward+backward smoothing, in place. CPU parity: mix1 =
+    // sqrt(smoothing * 0.98), forward is cur*mix2 + prev*mix1, backward is
+    // cur*mix2 + next*mix1; sample 0 keeps its raw value.
+    let mix1v = pow(smoothing * 0.98, 0.5);
+    let mix2v = 1.0 - mix1v;
 "#,
         );
-
-        // Emit smoothing with actual variable names
-        let _ = writeln!(wf, "    raw_l[0] *= scaling;");
-        let _ = writeln!(wf, "    raw_r[0] *= scaling;");
         let _ = writeln!(wf, "    for (var i: u32 = 1u; i < sc; i++) {{");
         let _ = writeln!(
             wf,
-            "        raw_l[i] = raw_l[i] * mix1v + raw_l[i - 1u] * mix2v;"
+            "        raw_l[i] = raw_l[i] * mix2v + raw_l[i - 1u] * mix1v;"
         );
         let _ = writeln!(
             wf,
-            "        raw_r[i] = raw_r[i] * mix1v + raw_r[i - 1u] * mix2v;"
+            "        raw_r[i] = raw_r[i] * mix2v + raw_r[i - 1u] * mix1v;"
         );
         let _ = writeln!(wf, "    }}");
         // Backward pass
@@ -1948,26 +1994,42 @@ fn _mb_idx(i: f32) -> u32 {
         );
         let _ = writeln!(
             wf,
-            "            raw_r[u] = raw_r[u] * mix2v + raw_r[u + 1u] * mix2v;"
+            "            raw_r[u] = raw_r[u] * mix2v + raw_r[u + 1u] * mix1v;"
         );
         let _ = writeln!(wf, "        }}");
         let _ = writeln!(wf, "    }}");
 
-        // PCM normalization + per-point loop writing vertices
-        let pcm_mult = format!("({} * 0.004 * 128.0)", fmt_f32(spec.scaling));
-        let _ = writeln!(wf, "    let mult_v = {};", pcm_mult);
+        // Normalization: mult = scaling * fwavescale, times the source
+        // factor — spectrum bins get 0.15, PCM gets 0.004*128 = 0.512
+        // (projectM range compensation; CPU parity).
+        let _ = writeln!(
+            wf,
+            "    let mult_v = scaling * fwavescale * select(0.512, 0.15, bspectrum);"
+        );
         let _ = writeln!(wf, "    for (var i: u32 = 0u; i < sc; i++) {{");
         let _ = writeln!(wf, "        raw_l[i] *= mult_v;");
         let _ = writeln!(wf, "        raw_r[i] *= mult_v;");
         let _ = writeln!(wf, "    }}");
 
-        let _ = writeln!(wf, "    var vi_w = base;");
+        // Plan entries carry a VERTEX offset (same convention as shapes);
+        // convert to the f32 stream stride here.
+        let _ = writeln!(wf, "    var vi_w = base * 6u;");
         let _ = writeln!(wf, "    for (var i: u32 = 0u; i < sc; i++) {{");
-        let _ = writeln!(wf, "        let value1 = raw_l[i];");
-        let _ = writeln!(wf, "        let value2 = raw_r[i];");
-        let _ = writeln!(wf, "        let sample = f32(i) / f32(max(sc, 2u) - 1u);");
-        let _ = writeln!(wf, "        x = 0.5 + value1;");
-        let _ = writeln!(wf, "        y = 0.5 + value2;");
+        // Per-point readonly inputs, declared with the same sanitizer the
+        // statement renderer uses (`sample` is a WGSL reserved word).
+        let s_value1 = sanitize("value1");
+        let s_value2 = sanitize("value2");
+        let s_sample = sanitize("sample");
+        let s_x = sanitize("x");
+        let s_y = sanitize("y");
+        let _ = writeln!(wf, "        var {s_value1} = raw_l[i];");
+        let _ = writeln!(wf, "        var {s_value2} = raw_r[i];");
+        let _ = writeln!(
+            wf,
+            "        var {s_sample} = f32(i) / f32(max(sc, 2u) - 1u);"
+        );
+        let _ = writeln!(wf, "        {s_x} = 0.5 + {s_value1};");
+        let _ = writeln!(wf, "        {s_y} = 0.5 + {s_value2};");
 
         // Per-point program statements
         let mut pp_stmts = Vec::new();
@@ -1996,7 +2058,7 @@ fn _mb_idx(i: f32) -> u32 {
         for (k, sv) in spec.state_vars.iter().enumerate() {
             let _ = writeln!(
                 wf,
-                "    wave_state[{wst_base}u + {k}u] = {n};",
+                "    shape_state[{wst_base}u + {k}u] = {n};",
                 wst_base = wst_base,
                 k = k,
                 n = sanitize(sv),
@@ -2034,7 +2096,7 @@ fn _mb_idx(i: f32) -> u32 {
 
     Ok(GeometryModuleInfo {
         wgsl: out,
-        state_slots,
+        state_slots: wst_cursor,
         max_instances_per_shape: GEOM_MAX_INSTANCES,
     })
 }
