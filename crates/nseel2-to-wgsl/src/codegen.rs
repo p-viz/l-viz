@@ -803,6 +803,51 @@ pub fn render_statements(program: &Program) -> Result<Vec<String>, GenError> {
     Ok(out)
 }
 
+/// Collect every variable name a program ASSIGNS to (write targets only,
+/// including nested `a = b = c` chains). Hosts use this to detect presets
+/// whose equations mutate structure-bearing parameters at runtime.
+pub fn assigned_variables(program: &Program) -> BTreeSet<String> {
+    let mut vars = BTreeSet::new();
+    fn walk(e: &Expr, vars: &mut BTreeSet<String>) {
+        match e {
+            Expr::Assign(name, v) => {
+                vars.insert(name.clone());
+                walk(v, vars);
+            }
+            Expr::MegabufWrite { index, value, .. } => {
+                walk(index, vars);
+                walk(value, vars);
+            }
+            Expr::Unary(_, inner) => walk(inner, vars),
+            Expr::Binary(_, l, r) => {
+                walk(l, vars);
+                walk(r, vars);
+            }
+            Expr::Call(_, args) => {
+                for a in args {
+                    walk(a, vars);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn walk_stmt(s: &Stmt, vars: &mut BTreeSet<String>) {
+        match s {
+            Stmt::Expr(e) => walk(e, vars),
+            Stmt::Loop { count, body } => {
+                walk(count, vars);
+                for s in body {
+                    walk_stmt(s, vars);
+                }
+            }
+        }
+    }
+    for stmt in &program.0 {
+        walk_stmt(stmt, &mut vars);
+    }
+    vars
+}
+
 fn qvar_index(name: &str) -> Option<usize> {
     let lower = name.to_ascii_lowercase();
     if let Some(rest) = lower.strip_prefix('q') {
@@ -1578,8 +1623,17 @@ pub struct GeometryModuleInfo {
     pub state_slots: u32,
     /// Instances-per-shape stride reservation used for the state layout.
     pub max_instances_per_shape: u32,
+    /// Whether any composed program assigns to a structure-bearing parameter
+    /// (shape `sides`/`border_a`/`thickoutline`, wave `samples`). The codegen
+    /// cannot know this — the facade overwrites it after composing specs;
+    /// hosts use it to decide whether CPU geometry evaluation can be skipped
+    /// (fallback-only flip).
+    pub structure_static: bool,
+    /// Whether every ENABLED custom shape/wave slot has a composed program.
+    /// Program-less enabled slots can only be drawn by the CPU engine.
+    /// Overwritten by the facade like `structure_static`.
+    pub custom_generators_covered: bool,
 }
-
 const GEOM_MAX_INSTANCES: u32 = 1024;
 
 /// Render the P3 geometry compute module: per-shape execution functions
@@ -1593,16 +1647,30 @@ const GEOM_MAX_INSTANCES: u32 = 1024;
 ///   CPU engine's authoritative draw-call list, so GPU output lands at
 ///   exactly the offsets the render graph already draws. Shape slots are
 ///   0..4; custom-wave slots are 4..8 (slot index + 4).
-/// - 31 `geom_consts`: `array<f32>` — `[0]=aspectx [1]=aspecty [2]=fwavescale
-///   [8..16)=t1..t8`.
+/// - 31 `geom_consts`: `array<f32>` — dynamic parameters the host uploads
+///   post-per-frame. Layout:
+///   `[0]=aspectx [1]=aspecty [2]=fwavescale [3]=resolution_w
+///   [4]=resolution_h [8..16)=t1..t8`; builtin wave block at
+///   `[16..40)`: nwavemode, wave_r/g/b/x/y, wave_a(fwavealpha),
+///   mystery(fwavenwaveparam), bmaximizewavecolor, brighten(resolved),
+///   badditive, bdots, bthick, bmodalpha, smoothing(clamped),
+///   modastart, modaend, volume(resolved), vol_raw(features formula),
+///   treb, bass, mid, treble, fshader; motion-vector block at `[40..49)`:
+///   mv_x/y/l/r/g/b/a/dx/dy.
 /// - 32 `shape_state`: `array<f32>` — persistent variable storage laid out
 ///   by this emitter (`state_slots`): per-(shape, instance) blocks first,
 ///   then one block per wave.
-/// - 33 (waves only): `wave_data: array<f32, 2048>` — host-uploaded audio
-///   ([bins_l][bins_r][wave_l][wave_r]). Declared only when waves are
-///   present so shape-only modules keep the previous layout requirements;
-///   wave state reuses binding 32 to stay within the default
+/// - 33 (waves or builtin wave): `wave_data: array<f32, 2048>` —
+///   host-uploaded audio ([bins_l][bins_r][wave_l][wave_r]). Declared only
+///   when needed so shape-only modules keep the previous layout
+///   requirements; wave state reuses binding 32 to stay within the default
 ///   max-storage-buffers-per-stage limit.
+///
+/// Plan slots: 0..4 shapes (slot = index), 4..8 custom waves (index + 4),
+/// 8 builtin wave, 9 motion vectors. The builtin-wave and motion-vector
+/// generators are hand-written WGSL ports of the CPU engine's fixed math
+/// (no EEL); their draw structure derives from consts, so hosts can author
+/// plan entries without running CPU equations.
 ///
 /// Deviations vs the CPU path: wavecode/shapecode seed values are baked at
 /// codegen time (per-frame writes to those names are not re-read next frame),
@@ -1610,6 +1678,8 @@ const GEOM_MAX_INSTANCES: u32 = 1024;
 pub fn render_geometry_contract_wgsl(
     shapes: &[ShapeGpuSpec<'_>],
     waves: &[WaveGpuSpec<'_>],
+    builtin_wave: bool,
+    motion_vectors: bool,
 ) -> Result<GeometryModuleInfo, GenError> {
     if shapes.len() > 4 {
         return Err(GenError::UnknownFunction(
@@ -1662,12 +1732,13 @@ pub fn render_geometry_contract_wgsl(
 @group(0) @binding(32) var<storage, read_write> shape_state: array<f32>;
 "#,
     );
-    // Wave bindings are declared only when waves exist: every binding used by
-    // a module must be provided by the pipeline layout, and shape-only hosts
-    // (and the existing shape golden gate) build layouts without 33. Wave
-    // state shares binding 32 with shape state (wave blocks appended after
-    // all shape blocks) to stay within default storage-buffer limits.
-    if !waves.is_empty() {
+    // Wave audio is declared only when something consumes it: every binding
+    // used by a module must be provided by the pipeline layout, and
+    // shape-only hosts (and the existing shape golden gate) build layouts
+    // without 33. Wave state shares binding 32 with shape state (wave blocks
+    // appended after all shape blocks) to stay within default storage-buffer
+    // limits.
+    if !waves.is_empty() || builtin_wave {
         out.push_str(
             r#"@group(0) @binding(33) var<storage, read_write> wave_data: array<f32, 2048>;
 "#,
@@ -2070,9 +2141,30 @@ fn _mb_idx(i: f32) -> u32 {
 
         let plan_slot = 4u32 + ws;
         let _ = writeln!(
+        cases,
+        "        case {plan_slot}u: {{\n            wave_exec_{ws}(geom_plan[b + 2u]);\n        }}",
+    );
+    }
+
+    if builtin_wave {
+        let _ = writeln!(
             cases,
-            "        case {plan_slot}u: {{\n            wave_exec_{ws}(geom_plan[b + 2u]);\n        }}",
+            "        case 8u: {{\n            builtin_wave_exec(geom_plan[b + 2u]);\n        }}"
         );
+    }
+    if motion_vectors {
+        let _ = writeln!(
+            cases,
+            "        case 9u: {{\n            motion_vectors_exec(geom_plan[b + 2u]);\n        }}"
+        );
+    }
+
+    // ── builtin wave + motion vectors (fixed math, no EEL) ──
+    if builtin_wave {
+        exec_fns.push_str(BUILTIN_WAVE_WGSL);
+    }
+    if motion_vectors {
+        exec_fns.push_str(MOTION_VECTORS_WGSL);
     }
 
     out.push_str(&exec_fns);
@@ -2098,5 +2190,479 @@ fn _mb_idx(i: f32) -> u32 {
         wgsl: out,
         state_slots: wst_cursor,
         max_instances_per_shape: GEOM_MAX_INSTANCES,
+        structure_static: true,
+        custom_generators_covered: true,
     })
 }
+
+/// Hand-written WGSL port of the CPU engine's builtin wave (all 16 modes):
+/// clip_waveform_edges, Catmull-Rom upsampling, scaling + spatial IIR and
+/// every mode body. Fixed math — no EEL. Reads `geom_consts` (layout in
+/// [`render_geometry_contract_wgsl`]), audio from `wave_data` @33, time from
+/// uniforms; writes interleaved vertices at the plan's base offset.
+const BUILTIN_WAVE_WGSL: &str = r#"
+fn _bw_norm_mystery(v: f32) -> f32 {
+    if ((v >= -1.0) && (v <= 1.0)) {
+        return v;
+    }
+    var x = v * 0.5 + 0.5;
+    x = x - floor(x);
+    x = abs(x);
+    return x * 2.0 - 1.0;
+}
+
+struct BwClip {
+    ex: f32,
+    ey: f32,
+    dx: f32,
+    dy: f32,
+    pdx: f32,
+    pdy: f32,
+    off: u32,
+}
+
+fn _bw_clip(angle: f32, mwx: f32, samples: u32) -> BwClip {
+    let dist_x = cos(angle);
+    let dist_y = sin(angle);
+    var edge_x = array<f32, 2u>(
+        mwx * cos(angle + 1.57) - dist_x * 3.0,
+        mwx * cos(angle + 1.57) + dist_x * 3.0
+    );
+    var edge_y = array<f32, 2u>(
+        mwx * sin(angle + 1.57) - dist_y * 3.0,
+        mwx * sin(angle + 1.57) + dist_y * 3.0
+    );
+    for (var i: u32 = 0u; i < 2u; i++) {
+        for (var j: u32 = 0u; j < 4u; j++) {
+            var t = 0.0;
+            var clip = false;
+            let oi = 1u - i;
+            if (edge_x[i] > 1.1) { t = (1.1 - edge_x[oi]) / (edge_x[i] - edge_x[oi]); clip = true; }
+            if (edge_x[i] < -1.1) { t = (-1.1 - edge_x[oi]) / (edge_x[i] - edge_x[oi]); clip = true; }
+            if (edge_y[i] > 1.1) { t = (1.1 - edge_y[oi]) / (edge_y[i] - edge_y[oi]); clip = true; }
+            if (edge_y[i] < -1.1) { t = (-1.1 - edge_y[oi]) / (edge_y[i] - edge_y[oi]); clip = true; }
+            if (clip) {
+                let diff_x = edge_x[i] - edge_x[oi];
+                let diff_y = edge_y[i] - edge_y[oi];
+                edge_x[i] = edge_x[oi] + diff_x * t;
+                edge_y[i] = edge_y[oi] + diff_y * t;
+            }
+        }
+    }
+    let off = (480u - samples) / 2u;
+    let ddx = (edge_x[1] - edge_x[0]) / f32(samples);
+    let ddy = (edge_y[1] - edge_y[0]) / f32(samples);
+    let angle2 = atan2(ddy, ddx);
+    return BwClip(edge_x[0], edge_y[0], ddx, ddy, cos(angle2 + 1.57), sin(angle2 + 1.57), off);
+}
+
+// Catmull-Rom upsampling (CPU parity constants; output count = 2n - 1).
+fn _bw_smooth(src: ptr<function, array<vec2<f32>, 960>>, dst: ptr<function, array<vec2<f32>, 960>>, n: u32) -> u32 {
+    if (n == 0u) { return 0u; }
+    let c1 = -0.15;
+    let c2 = 1.15;
+    let c3 = 1.15;
+    let c4 = -0.15;
+    let inv = 1.0 / ((c1 + c2 + c3 + c4));
+    var out_i = 0u;
+    var below = 0u;
+    var above = 1u;
+    var above2 = 1u;
+    for (var i: u32 = 0u; i < (n - 1u); i++) {
+        above = above2;
+        above2 = min(n - 1u, i + 2u);
+        (*dst)[out_i] = (*src)[i];
+        let mx = (c1 * (*src)[below].x + c2 * (*src)[i].x + c3 * (*src)[above].x + c4 * (*src)[above2].x) * inv;
+        let my = (c1 * (*src)[below].y + c2 * (*src)[i].y + c3 * (*src)[above].y + c4 * (*src)[above2].y) * inv;
+        (*dst)[out_i + 1u] = vec2<f32>(mx, my);
+        below = i;
+        out_i += 2u;
+    }
+    (*dst)[out_i] = (*src)[n - 1u];
+    return out_i + 1u;
+}
+
+fn builtin_wave_exec(base_vtx: u32) {
+    let aspectx = geom_consts[0];
+    let aspecty = geom_consts[1];
+    let time = uniforms.time;
+    if (geom_consts[39] >= 1.0) { return; } // fshader disables it
+    let wave_a_in = geom_consts[22];
+    if (wave_a_in <= 0.0) { return; }
+
+    let mode = u32(max(trunc(geom_consts[16]), 0.0)) % 16u;
+    var cr = geom_consts[17];
+    var cg = geom_consts[18];
+    var cb = geom_consts[19];
+    let wave_x = geom_consts[20];
+    let wave_y = geom_consts[21];
+    let wave_scale = geom_consts[2];
+    var mystery = geom_consts[23];
+
+    // Maximize color from live bands when all colors are zero.
+    if ((geom_consts[24] != 0.0) && (cr == 0.0) && (cg == 0.0) && (cb == 0.0)) {
+        cr = geom_consts[36];
+        cg = geom_consts[37];
+        cb = geom_consts[38];
+    }
+
+    let resolution_w = geom_consts[3];
+    let texsize = max(geom_consts[3], geom_consts[4]);
+
+    var final_alpha = wave_a_in;
+    if ((mode == 2u) || (mode == 5u)) {
+        var am = 0.15;
+        if (texsize <= 256.0) { am = 0.07; } else if (texsize <= 512.0) { am = 0.09; } else if (texsize <= 1024.0) { am = 0.11; } else if (texsize <= 2048.0) { am = 0.13; }
+        final_alpha *= am;
+    } else if (mode == 3u) {
+        var am = 0.44;
+        if (texsize <= 256.0) { am = 0.075; } else if (texsize <= 512.0) { am = 0.15; } else if (texsize <= 1024.0) { am = 0.22; } else if (texsize <= 2048.0) { am = 0.33; }
+        final_alpha *= am * 1.3 * pow(geom_consts[35], 2.0);
+    }
+
+    if ((geom_consts[29] != 0.0) && (mode != 3u)) {
+        let vol = geom_consts[33];
+        let startv = geom_consts[31];
+        let endv = geom_consts[32];
+        if (vol <= startv) {
+            final_alpha = 0.0;
+        } else if (vol < endv) {
+            final_alpha *= (vol - startv) / (endv - startv);
+        }
+    }
+    final_alpha = clamp(final_alpha, 0.0, 1.0);
+
+    if (geom_consts[25] > 0.0) {
+        let mx = max(cr, max(cg, cb));
+        if (mx > 0.01) {
+            cr /= mx;
+            cg /= mx;
+            cb /= mx;
+        }
+    }
+
+    let mwx = wave_x * 2.0 - 1.0;
+    let mwy = wave_y * 2.0 - 1.0;
+    if ((mode == 0u) || (mode == 1u) || (mode == 4u)) {
+        mystery = _bw_norm_mystery(mystery);
+    }
+
+    var pcm_l: array<f32, 512>;
+    var pcm_r: array<f32, 512>;
+    if (mode == 8u) {
+        for (var i: u32 = 0u; i < 512u; i++) {
+            pcm_l[i] = wave_data[i];
+            pcm_r[i] = wave_data[512u + i];
+        }
+    } else {
+        for (var i: u32 = 0u; i < 480u; i++) {
+            pcm_l[i] = wave_data[1024u + i];
+            pcm_r[i] = wave_data[1536u + i];
+        }
+    }
+
+    let mix2v = geom_consts[30];
+    let mix1v = wave_scale * (1.0 - mix2v);
+    pcm_l[0] *= wave_scale;
+    pcm_r[0] *= wave_scale;
+    for (var i: u32 = 1u; i < 512u; i++) {
+        pcm_l[i] = pcm_l[i] * mix1v + pcm_l[i - 1u] * mix2v;
+        pcm_r[i] = pcm_r[i] * mix1v + pcm_r[i - 1u] * mix2v;
+    }
+
+    var w1: array<vec2<f32>, 960>;
+    var w2: array<vec2<f32>, 960>;
+    var n1 = 0u;
+    var n2 = 0u;
+
+    if (mode == 0u) {
+        // Circle
+        n1 = 240u;
+        let off = 120u;
+        let inv = 1.0 / 240.0;
+        for (var i: u32 = 0u; i < 240u; i++) {
+            var radius = 0.5 + 0.4 * pcm_r[i + off] + mystery;
+            let ang = f32(i) * inv * 6.28 + time * 0.2;
+            if (i < 24u) {
+                var mixv = f32(i) / 24.0;
+                mixv = 0.5 - 0.5 * cos(mixv * 3.1416);
+                let radius2 = 0.5 + 0.4 * pcm_r[i + 240u + off] + mystery;
+                radius = radius2 * (1.0 - mixv) + radius * mixv;
+            }
+            w1[i] = vec2<f32>(radius * cos(ang) * aspectx + mwx, radius * sin(ang) * aspecty + mwy);
+        }
+    } else if (mode == 1u) {
+        // XYOscillationSpiral
+        n1 = 240u;
+        for (var i: u32 = 0u; i < 240u; i++) {
+            let radius = 0.53 + 0.43 * pcm_r[i] + mystery;
+            let ang = pcm_l[i + 32u] * 1.57 + time * 2.3;
+            w1[i] = vec2<f32>(radius * cos(ang) * aspectx + mwx, radius * sin(ang) * aspecty + mwy);
+        }
+    } else if ((mode == 2u) || (mode == 3u)) {
+        // CenteredSpiro / CenteredSpiroVolume
+        n1 = 480u;
+        for (var i: u32 = 0u; i < 480u; i++) {
+            w1[i] = vec2<f32>(pcm_r[i] * aspectx + mwx, pcm_l[i + 32u] * aspecty + mwy);
+        }
+    } else if (mode == 4u) {
+        // DerivativeLine
+        var n = 480u;
+        if (f32(n) > resolution_w / 3.0) { n /= 3u; }
+        n1 = n;
+        let off = (480u - n) / 2u;
+        let wa = 0.45 + 0.5 * (mystery * 0.5 + 0.5);
+        let wb = 1.0 - wa;
+        let inv = 1.0 / f32(n);
+        for (var i: u32 = 0u; i < n; i++) {
+            let xr = -1.0 + 2.0 * (f32(i) * inv) + mwx + pcm_r[i + 25u + off] * 0.44;
+            let yr = pcm_l[i + off] * 0.47 + mwy;
+            if (i > 1u) {
+                let p = w1[i - 1u];
+                let pp = w1[i - 2u];
+                w1[i] = vec2<f32>(xr * wb + wa * (p.x * 2.0 - pp.x), yr * wb + wa * (p.y * 2.0 - pp.y));
+            } else {
+                w1[i] = vec2<f32>(xr, yr);
+            }
+        }
+    } else if (mode == 5u) {
+        // ExplosiveHash
+        n1 = 480u;
+        let rotc = cos(time * 0.3);
+        let rots = sin(time * 0.3);
+        for (var i: u32 = 0u; i < 480u; i++) {
+            let x0 = pcm_r[i];
+            let y0 = pcm_l[i + 32u];
+            w1[i] = vec2<f32>((x0 * rotc - y0 * rots) * aspectx + mwx, (x0 * rots + y0 * rotc) * aspecty + mwy);
+        }
+    } else if (mode == 6u) {
+        // Line
+        var n = 240u;
+        if (f32(n) > resolution_w / 3.0) { n /= 3u; }
+        n1 = n;
+        let c = _bw_clip(1.57 * mystery, mwx, n);
+        for (var i: u32 = 0u; i < n; i++) {
+            w1[i] = vec2<f32>(
+                c.ex + c.dx * f32(i) + c.pdx * 0.25 * pcm_l[i + c.off],
+                c.ey + c.dy * f32(i) + c.pdy * 0.25 * pcm_l[i + c.off]
+            );
+        }
+    } else if (mode == 7u) {
+        // DoubleLine
+        var n = 240u;
+        if (f32(n) > resolution_w / 3.0) { n /= 3u; }
+        n1 = n;
+        n2 = n;
+        let c = _bw_clip(1.57 * mystery, mwx, n);
+        let sep = wave_y * wave_y;
+        for (var i: u32 = 0u; i < n; i++) {
+            w1[i] = vec2<f32>(
+                c.ex + c.dx * f32(i) + c.pdx * (0.25 * pcm_l[i + c.off] + sep),
+                c.ey + c.dy * f32(i) + c.pdy * (0.25 * pcm_l[i + c.off] + sep)
+            );
+            w2[i] = vec2<f32>(
+                c.ex + c.dx * f32(i) + c.pdx * (0.25 * pcm_r[i + c.off] - sep),
+                c.ey + c.dy * f32(i) + c.pdy * (0.25 * pcm_r[i + c.off] - sep)
+            );
+        }
+    } else if (mode == 8u) {
+        // SpectrumLine
+        n1 = 256u;
+        let c = _bw_clip(1.57 * mystery, mwx, 256u);
+        for (var i: u32 = 0u; i < 256u; i++) {
+            let val = max(pcm_l[i * 2u] + pcm_l[i * 2u + 1u], 1e-5);
+            let f = 0.1 * log(val);
+            w1[i] = vec2<f32>(c.ex + c.dx * f32(i) + c.pdx * f, c.ey + c.dy * f32(i) + c.pdy * f);
+        }
+    } else if (mode == 9u) {
+        // Line with larger amplitude
+        var n = 240u;
+        if (f32(n) > resolution_w / 3.0) { n /= 3u; }
+        n1 = n;
+        let c = _bw_clip(1.57 * mystery, mwx, n);
+        for (var i: u32 = 0u; i < n; i++) {
+            w1[i] = vec2<f32>(
+                c.ex + c.dx * f32(i) + c.pdx * 0.35 * pcm_l[i + c.off],
+                c.ey + c.dy * f32(i) + c.pdy * 0.35 * pcm_l[i + c.off]
+            );
+        }
+    } else if (mode == 10u) {
+        // Milkdrop2077WaveX
+        var n = 240u;
+        if (f32(n) > resolution_w / 3.0) { n /= 3u; }
+        n1 = n;
+        n2 = n;
+        let ca = _bw_clip(-0.75 + mystery * 3.15, mwx, n);
+        for (var i: u32 = 0u; i < n; i++) {
+            w1[i] = vec2<f32>(
+                ca.ex + ca.dx * f32(i) + ca.pdx * 0.35 * pcm_l[i + ca.off],
+                ca.ey + ca.dy * f32(i) + ca.pdy * 0.35 * pcm_l[i + ca.off]
+            );
+        }
+        let cb2 = _bw_clip(0.75 + mystery * 3.15, mwx, n);
+        for (var i: u32 = 0u; i < n; i++) {
+            w2[i] = vec2<f32>(
+                cb2.ex + cb2.dx * f32(i) + cb2.pdx * 0.35 * pcm_r[i + cb2.off],
+                cb2.ey + cb2.dy * f32(i) + cb2.pdy * 0.35 * pcm_r[i + cb2.off]
+            );
+        }
+    } else if (mode == 11u) {
+        // Milkdrop2077Wave11
+        var n = 240u;
+        if (f32(n) > resolution_w / 3.0) { n /= 3u; }
+        n1 = n;
+        n2 = n;
+        let c = _bw_clip(1.57, mwx, n);
+        for (var i: u32 = 0u; i < n; i++) {
+            w1[i] = vec2<f32>(
+                c.ex - 0.45 + c.dx * f32(i) + c.pdx * 0.35 * pcm_l[i + c.off],
+                c.ey + c.dy * f32(i) + c.pdy * 0.35 * pcm_l[i + c.off]
+            );
+            w2[i] = vec2<f32>(
+                c.ex + 0.45 + c.dx * f32(i) + c.pdx * 0.35 * pcm_r[i + c.off],
+                c.ey + c.dy * f32(i) + c.pdy * 0.35 * pcm_r[i + c.off]
+            );
+        }
+    } else if (mode == 12u) {
+        // Milkdrop2077WaveSkewed
+        var alpha = wave_a_in;
+        if (geom_consts[29] != 0.0) {
+            alpha *= geom_consts[34];
+        }
+        alpha = clamp(alpha, 0.0, 1.0);
+        n1 = 240u;
+        for (var i: u32 = 0u; i < 240u; i++) {
+            let rad = 0.63 + 0.23 * pcm_r[i] + mystery;
+            let ang = pcm_l[i + 32u] * 0.9 + time * 3.3;
+            w1[i] = vec2<f32>(rad * cos(ang + alpha) * aspectx + mwx, rad * sin(ang) * aspecty + mwy);
+        }
+    } else if (mode == 13u) {
+        // Milkdrop2077WaveStar
+        n1 = 240u;
+        let off = 120u;
+        let invm1 = 1.0 / 239.0;
+        for (var s: u32 = 0u; s < 240u; s++) {
+            var radius = 0.7 + 0.4 * pcm_r[s + off] + mystery;
+            let ang = f32(s) * invm1 * 6.28 + time * 0.2;
+            if (f32(s) < 240.0 / radius) {
+                var mixv = f32(s) / 24.0;
+                mixv = 0.5 - 0.5 * cos(mixv * 3.1416);
+                let radius2 = 0.7 + 0.4 * pcm_r[s + off] + mystery;
+                radius = radius2 * (1.0 - mixv) + radius * mixv;
+            }
+            w1[s] = vec2<f32>(radius * cos(ang) * aspectx + mwx, radius * sin(ang) * aspecty + mwy);
+        }
+    } else if (mode == 14u) {
+        // Milkdrop2077WaveFlower
+        n1 = 240u;
+        let off = 120u;
+        let invm1 = 1.0 / 239.0;
+        for (var s: u32 = 0u; s < 240u; s++) {
+            var radius = 0.7 + 0.7 * pcm_r[s + off] + mystery;
+            let ang = f32(s) * invm1 * 6.28 + time * 0.2;
+            if (f32(s) < 240.0 / radius) {
+                var mixv = f32(s) / 24.0;
+                mixv = 0.7 - 0.7 * cos(mixv * 3.1416);
+                let radius2 = 0.7 + 0.7 * pcm_r[s + 240u - off] + mystery;
+                radius = radius2 * (1.0 - mixv) + radius * mixv * 0.25;
+            }
+            w1[s] = vec2<f32>(
+                radius * cos(ang * 3.1416) * aspectx / 1.5 + mwx * cos(3.1416),
+                radius * sin(ang - time / 3.0) * aspecty / 1.5 + mwy * cos(3.1416)
+            );
+        }
+    } else {
+        // mode 15: Milkdrop2077WaveLasso
+        n1 = 240u;
+        for (var s: u32 = 0u; s < 240u; s++) {
+            let ang = pcm_l[s + 32u] * 1.57 + time * 2.0;
+            let x = cos(time) / 2.0 + cos(ang * 2.0 + tan(time / ang));
+            let y = sin(time) * 2.0 * sin(ang * 3.14) * aspecty / 2.8 + mwy;
+            w1[s] = vec2<f32>(x, y);
+        }
+    }
+
+    var sm1: array<vec2<f32>, 960>;
+    var sm2: array<vec2<f32>, 960>;
+    var vi = base_vtx * 6u;
+    let c1s = _bw_smooth(&w1, &sm1, n1);
+    for (var k: u32 = 0u; k < c1s; k++) {
+        geom_vertices[vi] = sm1[k].x; vi++;
+        geom_vertices[vi] = sm1[k].y; vi++;
+        geom_vertices[vi] = cr; vi++;
+        geom_vertices[vi] = cg; vi++;
+        geom_vertices[vi] = cb; vi++;
+        geom_vertices[vi] = final_alpha; vi++;
+    }
+    let c2s = _bw_smooth(&w2, &sm2, n2);
+    for (var k: u32 = 0u; k < c2s; k++) {
+        geom_vertices[vi] = sm2[k].x; vi++;
+        geom_vertices[vi] = sm2[k].y; vi++;
+        geom_vertices[vi] = cr; vi++;
+        geom_vertices[vi] = cg; vi++;
+        geom_vertices[vi] = cb; vi++;
+        geom_vertices[vi] = final_alpha; vi++;
+    }
+}
+"#;
+
+/// Hand-written WGSL port of motion vectors: parametric lines over an
+/// mv_x × mv_y grid. Warp displacements read the nine per-frame params from
+/// the q storage (slots 32..40 are exactly dx,dy,cx,cy,sx,sy,warp,zoom,rot).
+const MOTION_VECTORS_WGSL: &str = r#"
+fn motion_vectors_exec(base_vtx: u32) {
+    let mv_a = geom_consts[46];
+    if (mv_a <= 0.0) { return; }
+    let mx = u32(max(trunc(geom_consts[40]), 0.0));
+    let my = u32(max(trunc(geom_consts[41]), 0.0));
+    if ((mx == 0u) || (my == 0u)) { return; }
+    let mv_l = geom_consts[42];
+    let mr = geom_consts[43];
+    let mg = geom_consts[44];
+    let mb = geom_consts[45];
+
+    // Runtime warp params from the Q storage (GPU-authoritative after the
+    // per-frame dispatch): 32=dx 33=dy 34=cx 35=cy 39=zoom 40=rot.
+    let dx = q_vars[32];
+    let dy = q_vars[33];
+    let cxp = q_vars[34];
+    let cyp = q_vars[35];
+    let zoom = q_vars[39];
+    let rot = q_vars[40];
+    let mv_dx = geom_consts[47];
+    let mv_dy = geom_consts[48];
+    let aspectx = geom_consts[0];
+    let aspecty = geom_consts[1];
+
+    var vi = base_vtx * 6u;
+    for (var gy: u32 = 0u; gy < my; gy++) {
+        let yb = select(0.5, f32(gy) / f32(my - 1u), my > 1u);
+        let y = clamp(yb + mv_dy, 0.0, 1.0);
+        for (var gx: u32 = 0u; gx < mx; gx++) {
+            let xb = select(0.5, f32(gx) / f32(mx - 1u), mx > 1u);
+            let x = clamp(xb + mv_dx, 0.0, 1.0);
+
+            let vx = dx + (x - cxp) * (zoom - 1.0) - (y - cyp) * rot;
+            let vy = dy + (y - cyp) * (zoom - 1.0) + (x - cxp) * rot;
+
+            let sx = (x * 2.0 - 1.0) * aspectx;
+            let sy = (y * 2.0 - 1.0) * aspecty;
+            let ex = ((x + vx * mv_l) * 2.0 - 1.0) * aspectx;
+            let ey = ((y + vy * mv_l) * 2.0 - 1.0) * aspecty;
+
+            geom_vertices[vi] = sx; vi++;
+            geom_vertices[vi] = sy; vi++;
+            geom_vertices[vi] = mr; vi++;
+            geom_vertices[vi] = mg; vi++;
+            geom_vertices[vi] = mb; vi++;
+            geom_vertices[vi] = mv_a; vi++;
+            geom_vertices[vi] = ex; vi++;
+            geom_vertices[vi] = ey; vi++;
+            geom_vertices[vi] = mr; vi++;
+            geom_vertices[vi] = mg; vi++;
+            geom_vertices[vi] = mb; vi++;
+            geom_vertices[vi] = mv_a; vi++;
+        }
+    }
+}
+"#;

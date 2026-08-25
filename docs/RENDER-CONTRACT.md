@@ -120,6 +120,9 @@ The first compute migration step exists end-to-end:
   hand-written WGSL port of all 16 modes (fixed math, no EEL); motion
   vectors as parametric line emission. `GeomDrawSource` plumbing landed in
   the engine so hosts can build plan entries for every generator kind.
+  *(Superseded by the 2026-08-25 entries below — wave state shares
+  binding 32, and all four generators plus the fallback-only flip have
+  since landed.)*
 - Next session: implement the four pieces above against the proven pattern,
   then flip the CPU engine to fallback-only behind `T_VIZ_GPU_PER_FRAME`.
 - **P2/P3 wave compute infrastructure landed (2026-08-24):** `WaveGpuSpec`
@@ -161,9 +164,43 @@ The first compute migration step exists end-to-end:
     cross-frame `sw` state accumulation, and a per-point program mixing
     `value1/value2/sample` with persistent state (≤1e-3). Also fixed a
     latent env-var race in `milkdrop_p1_gate.rs` (parallel test threads).
-- Remaining for full GPU geometry: port builtin wave modes as a
-  hand-written WGSL function (fixed math, no EEL) and motion vectors
-  (parametric lines). Then flip CPU to fallback-only behind the flag.
+- **Full P3 + CPU fallback-only flip landed (2026-08-25):** every custom
+  geometry generator now runs on the GPU under `T_VIZ_GPU_PER_FRAME=1`.
+  - Builtin wave: hand-written WGSL port (`BUILTIN_WAVE_WGSL`) of all 16
+    modes — fixed math, no EEL: `clip_waveform_edges` clipping,
+    Catmull-Rom upsampling (2n−1), scaling + spatial IIR over
+    `wave_data`, per-mode bodies including the resolution-dependent
+    sample counts and the texsize alpha ladders (modes 2/3/5). Plan slot
+    8; one entry per smoothed range (modes 7/10/11 emit two).
+  - Motion vectors: hand-written port (`MOTION_VECTORS_WGSL`), plan slot
+    9. Warp displacements read dx/dy/cx/cy/zoom/rot directly from Q
+    storage slots 32..40 — the same post-per-frame values the CPU context
+    holds — so runtime-modified warp params stay exact.
+  - Consts (@31) layout extended: `[3]=resolution_w [4]=resolution_h`
+    plus a builtin-wave block `[16..40)` and motion-vector block
+    `[40..49)` uploaded post-per-frame from live context params
+    (fallback chains like wave_brighten→bmaximizewavecolor resolved
+    host-side). Also fixes an off-by-one: t1..t8 now read at [8..16) on
+    both sides.
+  - Binding @29 is now the SAME buffer the render graph draws from
+    (VERTEX|STORAGE usage) — GPU output lands in the draw buffer with no
+    copy-back pass; in dual mode the CPU upload simply precedes it on the
+    queue timeline.
+  - CPU fallback-only flip: when (a) no program assigns a structure-
+    bearing parameter (shape sides/border_a/thickoutline, wave samples),
+    (b) every enabled custom slot has a composed program, and (c) the
+    projected stream fits the 65536-vertex capacity, `update()` skips CPU
+    geometry evaluation entirely and synthesizes draw calls + plan from
+    baked parameters and live context queries. Any other case keeps the
+    proven dual path (CPU authoritative, kernel overwrites its ranges).
+    Introspection: `geometry_gpu_authoritative()`. Gate coverage: the
+    golden-diff now compares the ENTIRE stream — shapes, custom waves,
+    builtin wave (mode 0 over the ramped waveform), motion vectors
+    (driven by per-frame-updated zoom in Q storage) — ≤1e-3; the P1 gate
+    smoke-runs five flipped frames through real update().
+- Remaining beyond P3: per-vertex warp-mesh equations are still CPU-side
+  (the last MathEngine equation evaluation on the hot path); retiring them
+  behind the same flag is the next codegen-canonical increment.
 
 ## 3. Part A — Input Uniforms (`Uniforms`)
 

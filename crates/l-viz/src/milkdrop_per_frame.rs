@@ -344,16 +344,62 @@ pub fn render_milkdrop_geometry_wgsl(
         });
     }
 
-    if specs.is_empty() && wave_specs.is_empty() {
-        return Ok(GeometryModuleInfo {
-            wgsl: String::new(),
-            state_slots: 0,
-            max_instances_per_shape: 0,
-        });
+    // Builtin wave: emitted unless statically disabled (fshader >= 1 baked).
+    // Motion vectors: always emitted (cheap; gated per frame by mv_a).
+    let builtin_wave = preset_params.get("fshader").copied().unwrap_or(0.0) < 1.0;
+
+    // The CPU geometry path can be skipped entirely (fallback-only flip)
+    // when no shape/wave program assigns to a structure-bearing parameter:
+    // shape `sides`/`border_a`/`thickoutline` decide fill/border/thick
+    // emission inside the exec function, and wave `samples` decides the
+    // vertex count. Everything structural otherwise comes from context
+    // params that are read pre-program (static across frames).
+    let mut structure_static = true;
+    for slot in 0..4usize {
+        if let Some(prog) = parsed[slot].as_ref() {
+            let assigned = nseel2_to_wgsl::codegen::assigned_variables(prog);
+            if assigned
+                .iter()
+                .any(|n| matches!(n.as_str(), "sides" | "border_a" | "thickoutline"))
+            {
+                structure_static = false;
+            }
+        }
+        if let Some(pf) = wave_parsed_pf[slot].as_ref() {
+            let assigned = nseel2_to_wgsl::codegen::assigned_variables(pf);
+            if assigned.iter().any(|n| n == "samples") {
+                structure_static = false;
+            }
+        }
     }
 
-    let info = render_geometry_contract_wgsl(&specs, &wave_specs)
+    // Coverage: an enabled slot without a composed program can only be
+    // drawn by the CPU engine (defaults still render), so the flip is off.
+    let mut custom_generators_covered = true;
+    for slot in 0..4usize {
+        let shape_enabled = preset_params
+            .get(&format!("shapecode_{slot}_enabled"))
+            .copied()
+            .unwrap_or(0.0)
+            != 0.0;
+        if shape_enabled && parsed[slot].is_none() {
+            custom_generators_covered = false;
+        }
+        let wave_enabled = preset_params
+            .get(&format!("wavecode_{slot}_enabled"))
+            .copied()
+            .unwrap_or(0.0)
+            != 0.0;
+        if wave_enabled && wave_parsed_pf[slot].is_none() {
+            custom_generators_covered = false;
+        }
+    }
+
+    let info = render_geometry_contract_wgsl(&specs, &wave_specs, builtin_wave, true)
         .map_err(|e| format!("geometry WGSL emission failed: {e}"))?;
+    let mut info = info;
+    info.structure_static = structure_static;
+    info.custom_generators_covered = custom_generators_covered;
 
     // Validate before handing to a host.
     let module = naga::front::wgsl::parse_str(&info.wgsl).map_err(|e| {
@@ -412,14 +458,78 @@ mod tests {
     }
 
     #[test]
-    fn shape_only_module_keeps_previous_bindings() {
+    fn static_fshader_drops_builtin_and_audio_binding() {
         let shapes: [Option<String>; 4] = [Some("rad = rad + 0.01;".into()), None, None, None];
-        let info = render_milkdrop_geometry_wgsl(&shapes, &[None, None, None, None], &params(&[]))
+        let p = params(&[("fshader", 1.5)]);
+        let info = render_milkdrop_geometry_wgsl(&shapes, &[None, None, None, None], &p)
             .expect("shape-only module composes");
         assert!(!info.wgsl.is_empty());
+        // Statically disabled builtin wave: no audio binding, no exec.
         assert!(!info.wgsl.contains("@binding(33)"));
-        assert!(!info.wgsl.contains("@binding(34)"));
+        assert!(!info.wgsl.contains("fn builtin_wave_exec("));
+        // Motion vectors ride along regardless.
+        assert!(info.wgsl.contains("fn motion_vectors_exec("));
+        // `rad` is a seed → no persistent state.
         assert_eq!(info.state_slots, 0);
+    }
+
+    #[test]
+    fn structure_static_detects_structural_assignments() {
+        let shapes_ok: [Option<String>; 4] =
+            [Some("rad = rad + 0.01; x = 0.4;".into()), None, None, None];
+        let info =
+            render_milkdrop_geometry_wgsl(&shapes_ok, &[None, None, None, None], &params(&[]))
+                .unwrap();
+        assert!(info.structure_static);
+
+        let shapes_mut: [Option<String>; 4] = [Some("sides = sides + 1;".into()), None, None, None];
+        let info =
+            render_milkdrop_geometry_wgsl(&shapes_mut, &[None, None, None, None], &params(&[]))
+                .unwrap();
+        assert!(!info.structure_static);
+
+        let mut waves: [Option<WavePrograms>; 4] = Default::default();
+        waves[0] = Some(WavePrograms {
+            per_frame: "samples = 64;".into(),
+            per_point: String::new(),
+        });
+        let info = render_milkdrop_geometry_wgsl(
+            &[None, None, None, None],
+            &waves,
+            &params(&[("wavecode_0_enabled", 1.0)]),
+        )
+        .unwrap();
+        assert!(!info.structure_static);
+
+        // A mere READ of `samples` does not destabilize structure.
+        waves[0] = Some(WavePrograms {
+            per_frame: "sep = samples;".into(),
+            per_point: String::new(),
+        });
+        let info = render_milkdrop_geometry_wgsl(
+            &[None, None, None, None],
+            &waves,
+            &params(&[("wavecode_0_enabled", 1.0)]),
+        )
+        .unwrap();
+        assert!(info.structure_static);
+    }
+
+    #[test]
+    fn empty_inputs_still_emit_fixed_generators() {
+        let info = render_milkdrop_geometry_wgsl(
+            &[None, None, None, None],
+            &[None, None, None, None],
+            &params(&[]),
+        )
+        .unwrap();
+        assert!(!info.wgsl.is_empty());
+        assert!(info.wgsl.contains("fn builtin_wave_exec("));
+        assert!(info.wgsl.contains("fn motion_vectors_exec("));
+        assert!(!info.wgsl.contains("fn wave_exec_"));
+        assert!(!info.wgsl.contains("fn shape_exec_"));
+        assert_eq!(info.state_slots, 0);
+        assert!(info.structure_static);
     }
 
     #[test]
@@ -448,18 +558,5 @@ mod tests {
         assert!(info
             .wgsl
             .contains("let base_l = select(1024u, 0u, bspectrum);"));
-    }
-
-    #[test]
-    fn empty_inputs_return_empty_module() {
-        let info = render_milkdrop_geometry_wgsl(
-            &[None, None, None, None],
-            &[None, None, None, None],
-            &params(&[]),
-        )
-        .unwrap();
-        assert!(info.wgsl.is_empty());
-        assert_eq!(info.state_slots, 0);
-        assert_eq!(info.state_slots, 0);
     }
 }
