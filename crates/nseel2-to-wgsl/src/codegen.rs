@@ -1369,6 +1369,20 @@ pub fn render_per_frame_contract_wgsl(
     per_frame: &Program,
     seed_params: &BTreeMap<String, f64>,
 ) -> Result<String, GenError> {
+    render_per_frame_and_vertex_contract_wgsl(per_frame, seed_params, None)
+}
+
+/// Same module with MilkDrop's `per_vertex_*` equations folded into the same
+/// dispatch (CPU order: per-frame runs first, then per-vertex). The
+/// per-vertex pass is evaluated ONCE at a representative center vertex —
+/// matching the CPU engine's D-02 semantics — and its writes to the nine
+/// warp-relevant params (`zoom rot warp dx dy sx sy cx cy`) overwrite the Q
+/// storage slots the warp fragment pass consumes.
+pub fn render_per_frame_and_vertex_contract_wgsl(
+    per_frame: &Program,
+    seed_params: &BTreeMap<String, f64>,
+    per_vertex: Option<&Program>,
+) -> Result<String, GenError> {
     let mut out = String::new();
 
     out.push_str(
@@ -1421,7 +1435,17 @@ fn _gm_read(i: f32) -> f32 {
 fn _mb_idx(i: f32) -> u32 {
     return u32(clamp(i32(floor(i + 0.5)), 0, 16383));
 }
+"#,
+    );
 
+    // Per-vertex exec (center-vertex semantics), defined before cs_main and
+    // invoked after the per-frame results are stored below.
+    if let Some(pv_prog) = per_vertex {
+        out.push_str(&render_per_vertex_exec_fn(pv_prog)?);
+    }
+
+    out.push_str(
+        r#"
 @compute @workgroup_size(1)
 fn cs_main() {
     // Per-dispatch RNG state derived from the frame's random uniforms.
@@ -1558,11 +1582,96 @@ fn cs_main() {
     q_vars[38] = warp;
     q_vars[39] = zoom;
     q_vars[40] = rot;
+"#,
+    );
+    if per_vertex.is_some() {
+        out.push_str("    _per_vertex_exec();\n}\n");
+    } else {
+        out.push_str("}\n");
+    }
+
+    Ok(out)
+}
+
+/// Emit `_per_vertex_exec()` — MilkDrop's per-vertex pass evaluated once at
+/// the representative center vertex (CPU `generate_warp_mesh` D-02 parity):
+/// x/y = 0.5, rad/ang from the post-per-frame center offset scaled by
+/// aspect, q vars + nine warp params seeded from the freshly-stored Q
+/// storage, readonly inputs from uniforms. Writes to the nine warp params
+/// are stored back unconditionally; untouched names hold their seeded
+/// values, so the store is identical to the CPU's assigned-only
+/// propagation.
+fn render_per_vertex_exec_fn(pv_prog: &Program) -> Result<String, GenError> {
+    let mut f = String::new();
+    f.push_str(
+        r#"fn _per_vertex_exec() {
+    let w_pv = max(uniforms.resolution.x, 1.0);
+    let h_pv = max(uniforms.resolution.y, 1.0);
+    var aspectx = min(h_pv / w_pv, 1.0);
+    var aspecty = min(w_pv / h_pv, 1.0);
+    var x = 0.5;
+    var y = 0.5;
+    let dcx_pv = 0.5 - q_vars[34];
+    let dcy_pv = 0.5 - q_vars[35];
+    var rad = sqrt((dcx_pv * aspectx) * (dcx_pv * aspectx) + (dcy_pv * aspecty) * (dcy_pv * aspecty));
+    var ang = atan2(dcy_pv * aspecty, dcx_pv * aspectx);
+    let fps_i = select(60.0, 1.0 / max(uniforms.delta_time, 1e-4), uniforms.delta_time > 1e-6);
+    var time = uniforms.time;
+    var fps = fps_i;
+    var frame = floor(uniforms.time * fps_i);
+    var progress = select(0.0, fract(uniforms.time), uniforms.delta_time > 0.0);
+    var bass = uniforms.bass;
+    var mid = uniforms.mid;
+    var treb = uniforms.treble;
+    var treble = uniforms.treble;
+    var bass_att = uniforms.bass_att;
+    var mid_att = uniforms.mid_att;
+    var treb_att = uniforms.treble_att;
+    var treble_att = uniforms.treble_att;
+    var total_energy = uniforms.total_energy;
+    var total_energy_att = uniforms.total_energy_att;
+    var spectral_flux = uniforms.spectral_flux;
+"#,
+    );
+    for i in 1..=32 {
+        let _ = writeln!(f, "    var q{i} = q_vars[{}];", i - 1);
+    }
+    for (name, slot) in [
+        ("dx", 32),
+        ("dy", 33),
+        ("cx", 34),
+        ("cy", 35),
+        ("sx", 36),
+        ("sy", 37),
+        ("warp", 38),
+        ("zoom", 39),
+        ("rot", 40),
+    ] {
+        let _ = writeln!(f, "    var {name} = q_vars[{slot}];");
+    }
+
+    let mut stmts = Vec::new();
+    let mut counter = 0usize;
+    // Megabuffer bindings are live in this module.
+    render_stmt_list_local(&pv_prog.0, &mut stmts, &mut counter, true)?;
+    for st in &stmts {
+        let _ = writeln!(f, "    {st}");
+    }
+
+    f.push_str(
+        r#"    q_vars[32] = dx;
+    q_vars[33] = dy;
+    q_vars[34] = cx;
+    q_vars[35] = cy;
+    q_vars[36] = sx;
+    q_vars[37] = sy;
+    q_vars[38] = warp;
+    q_vars[39] = zoom;
+    q_vars[40] = rot;
 }
 "#,
     );
-
-    Ok(out)
+    Ok(f)
 }
 
 /// A pass to be emitted into a WGSL module.

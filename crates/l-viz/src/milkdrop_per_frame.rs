@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, HashMap};
 use milkdrop_engine::defaults::MILKDROP_DEFAULTS;
 use milkdrop_engine::math_expr::rewrite_buffer_expressions;
 use nseel2_to_wgsl::{
-    render_geometry_contract_wgsl, render_per_frame_contract_wgsl, GeometryModuleInfo,
-    ShapeGpuSpec, WaveGpuSpec,
+    render_geometry_contract_wgsl, render_per_frame_and_vertex_contract_wgsl,
+    render_per_frame_contract_wgsl, GeometryModuleInfo, ShapeGpuSpec, WaveGpuSpec,
 };
 
 /// Defaults for `shapecode_N_<field>` when the preset omits the key
@@ -87,11 +87,17 @@ fn is_qvar(name: &str) -> bool {
 /// * `per_frame_src` — raw EEL source of the `per_frame_*` code block.
 /// * `preset_params` — the preset's numeric parameter map (overrides the
 ///   built-in defaults when seeding referenced standard names).
+/// * `per_vertex_src` — optional raw EEL source of the `per_vertex_*`
+///   block. When present, its center-vertex evaluation is folded into the
+///   same dispatch after the per-frame results are stored, and its writes
+///   to the nine warp params overwrite Q slots 32..40 — letting hosts skip
+///   the CPU engine's per-vertex evaluation entirely.
 ///
 /// Returns naga-ready WGSL targeting `Uniforms` @0 / Q storage @25.
 pub fn render_milkdrop_per_frame_wgsl(
     per_frame_src: &str,
     preset_params: &HashMap<String, f32>,
+    per_vertex_src: Option<&str>,
 ) -> Result<String, String> {
     let mut seed_params: BTreeMap<String, f64> = MILKDROP_DEFAULTS
         .iter()
@@ -106,8 +112,19 @@ pub fn render_milkdrop_per_frame_wgsl(
     if program.0.is_empty() {
         return Ok(String::new());
     }
-    let wgsl = render_per_frame_contract_wgsl(&program, &seed_params)
-        .map_err(|e| format!("per-frame WGSL emission failed: {e}"))?;
+    // Per-vertex: parse when present; an empty block degrades to None.
+    let pv_program = match per_vertex_src {
+        Some(src) if !src.trim().is_empty() => Some(
+            nseel2::parse(&rewrite_buffer_expressions(src))
+                .map_err(|e| format!("nseel2 parse per_vertex: {e}"))?,
+        ),
+        _ => None,
+    };
+    let wgsl = match pv_program.as_ref() {
+        Some(pv) => render_per_frame_and_vertex_contract_wgsl(&program, &seed_params, Some(pv)),
+        None => render_per_frame_contract_wgsl(&program, &seed_params),
+    }
+    .map_err(|e| format!("per-frame WGSL emission failed: {e}"))?;
 
     // Validate before handing the module to a host: a broken preset must
     // surface as an Err here (hosts log-and-skip), not as a GPU panic later.
@@ -530,6 +547,30 @@ mod tests {
         assert!(!info.wgsl.contains("fn shape_exec_"));
         assert_eq!(info.state_slots, 0);
         assert!(info.structure_static);
+    }
+
+    #[test]
+    fn per_vertex_folds_into_per_frame_module() {
+        let wgsl = render_milkdrop_per_frame_wgsl(
+            "q1 = q1 + 0.01;",
+            &params(&[("zoom", 1.002)]),
+            Some("warp = warp + rad * 0.005;"),
+        )
+        .expect("per-frame+vertex WGSL");
+        assert!(wgsl.contains("fn _per_vertex_exec()"));
+        assert!(wgsl.contains("_per_vertex_exec();"));
+        // Center-vertex seeds and post-per-frame Q seeding.
+        assert!(wgsl.contains("var x = 0.5;"));
+        assert!(wgsl.contains("var warp = q_vars[38];"));
+    }
+
+    #[test]
+    fn empty_per_vertex_degrades_to_plain_module() {
+        let with_none = render_milkdrop_per_frame_wgsl("q1 = 1.0;", &params(&[]), None).unwrap();
+        let with_empty =
+            render_milkdrop_per_frame_wgsl("q1 = 1.0;", &params(&[]), Some("   ")).unwrap();
+        assert!(!with_none.contains("_per_vertex_exec"));
+        assert_eq!(with_none, with_empty);
     }
 
     #[test]

@@ -198,9 +198,29 @@ The first compute migration step exists end-to-end:
     builtin wave (mode 0 over the ramped waveform), motion vectors
     (driven by per-frame-updated zoom in Q storage) — ≤1e-3; the P1 gate
     smoke-runs five flipped frames through real update().
-- Remaining beyond P3: per-vertex warp-mesh equations are still CPU-side
-  (the last MathEngine equation evaluation on the hot path); retiring them
-  behind the same flag is the next codegen-canonical increment.
+- **Per-vertex folded into the per-frame dispatch (2026-08-25):** the last
+  MathEngine equation evaluation on the hot path is retired under
+  `T_VIZ_GPU_PER_FRAME=1`. MilkDrop's `per_vertex_*` block is evaluated
+  inside the per-frame compute module (`render_per_frame_and_vertex_
+  contract_wgsl`; the facade takes it as a third argument) — once, at the
+  representative center vertex, exactly matching the CPU engine's D-02
+  semantics: x/y = 0.5, rad/ang derived from the post-per-frame center
+  offset scaled by aspect, q vars + nine warp params seeded from the just-
+  stored Q storage, program run, then the nine warp slots stored back.
+  Untouched names hold their seeded values, so the unconditional store is
+  identical to the CPU's assigned-only propagation into context. The mesh
+  itself remains the static fullscreen quad (uploaded once at init), and
+  `update()` skips `generate_warp_mesh` entirely whenever the per-frame
+  pipeline is active — its context side effects are now GPU-side. If the
+  per-vertex block fails to compose, the whole per-frame module degrades to
+  the CPU path (log-and-skip), preserving exactness. Gate: the P1
+  golden-diff fixture now carries `per_vertex_*` equations; the CPU
+  reference runs `run_per_frame` + `generate_warp_mesh` before each
+  snapshot, and the full 44-f32 Q block matches ≤1e-4 over 8 frames.
+- Remaining beyond P3: none for the equation hot path — per-frame,
+  per-vertex, custom waves, custom shapes, builtin wave and motion vectors
+  all execute against the contract on the GPU behind the flag, with the
+  CPU MathEngine retained as the flag-off authority and parity reference.
 
 ## 3. Part A — Input Uniforms (`Uniforms`)
 
