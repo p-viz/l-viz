@@ -16,6 +16,6 @@ pub use milkdrop_engine;
 pub use milkdrop_engine::{
     DynamicDrawCall, EngineAudio, GeometryVertex, MathEngine, VertexContext, WarpVertex,
 };
-pub use milkdrop_per_frame::render_milkdrop_per_frame_wgsl;
+pub use milkdrop_per_frame::{render_milkdrop_geometry_wgsl, render_milkdrop_per_frame_wgsl};
 pub use pipeline::{parse_preset, transpile, BlockOutcome, Report};
 pub use shadertoy::{shadertoy_inputs, shadertoy_program, transpile_shadertoy, ShadertoyOutcome};

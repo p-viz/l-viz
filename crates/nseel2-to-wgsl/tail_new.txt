@@ -1,0 +1,22 @@
+    // Triangle fan: center, P(j), P(j+1) — direct indexed emission.
+    for (var j: u32 = 0u; j < fsides_u; j++) {
+        let jn = (j + 1u) % fsides_u;
+        for (var k: u32 = 0u; k < 3u; k++) {
+            let pj = select(jn, j, k == 1u);
+            let theta_p = ang + f32(pj) * 6.283185307179586 / f32(fsides_u);
+            let px = select(cxg + fradv * cos(theta_p) * aspectx_g, cxg, k == 0u);
+            let py = select(cyg + fradv * sin(theta_p) * aspecty_g, cyg, k == 0u);
+            let col = select(
+                vec4<f32>(r2, g2, b2, a2),
+                vec4<f32>(r, g, b, a),
+                k == 0u,
+            );
+            let vbase = base + (j * 3u + k) * 6u;
+            geom_vertices[vbase] = px;
+            geom_vertices[vbase + 1u] = py;
+            geom_vertices[vbase + 2u] = col.x;
+            geom_vertices[vbase + 3u] = col.y;
+            geom_vertices[vbase + 4u] = col.z;
+            geom_vertices[vbase + 5u] = col.w;
+        }
+    }

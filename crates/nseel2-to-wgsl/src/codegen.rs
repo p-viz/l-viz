@@ -1528,3 +1528,314 @@ pub struct Pass {
     /// The program to run for this pass.
     pub program: Program,
 }
+// ─── P3: geometry compute (custom shapes) ───────────────────────────────
+
+/// One custom shape destined for the geometry compute pass.
+pub struct ShapeGpuSpec<'a> {
+    /// Slot index (0..4) — selects the exec function from the plan buffer.
+    pub slot: u32,
+    pub program: &'a Program,
+    /// Seed variables as (lowercased name, baked value). Includes all
+    /// `shapecode_N_*` derived fields plus anything equations may read that
+    /// is NOT persisted state. Must not intersect `state_vars`.
+    pub seeds: &'a [(String, f64)],
+    /// Variables persisted across frames, in a stable order. Layout in the
+    /// state buffer is `(shape block base) + instance * len + k`.
+    pub state_vars: &'a [String],
+}
+
+/// Emitted-module metadata for hosts.
+#[derive(Debug, Clone)]
+pub struct GeometryModuleInfo {
+    pub wgsl: String,
+    /// Total f32 slots the `shape_state` binding must provide.
+    pub state_slots: u32,
+    /// Instances-per-shape stride reservation used for the state layout.
+    pub max_instances_per_shape: u32,
+}
+
+const GEOM_MAX_INSTANCES: u32 = 1024;
+
+/// Render the P3 geometry compute module: per-shape execution functions
+/// driven by a CPU-authored draw plan.
+///
+/// Binding layout (contract extension on top of the per-frame module):
+/// - 29 `geom_vertices`: `array<f32>` — interleaved [x,y,r,g,b,a] vertex
+///   stream, identical ordering/striding to the CPU generator.
+/// - 30 `geom_plan`: `array<u32>` — `[entry_count, (slot, instance,
+///   base_vertex, reserved)*entry_count]`. The host derives entries from the
+///   CPU engine's authoritative draw-call list, so GPU output lands at
+///   exactly the offsets the render graph already draws.
+/// - 31 `geom_consts`: `array<f32>` — `[0]=aspectx [1]=aspecty [8..16)=t1..t8`.
+/// - 32 `shape_state`: `array<f32>` — persistent per-(shape, instance)
+///   variable storage laid out by this emitter (`state_slots`).
+///
+/// Deviations vs the CPU path: shapecode seed values are baked at codegen
+/// time (per-frame writes to `shapecode_*` names are not re-read), and the
+/// same WGSL loop/while caveat as the per-frame module applies.
+pub fn render_geometry_contract_wgsl(
+    shapes: &[ShapeGpuSpec<'_>],
+) -> Result<GeometryModuleInfo, GenError> {
+    if shapes.len() > 4 {
+        return Err(GenError::UnknownFunction(
+            "geometry: more than 4 shapes unsupported".into(),
+        ));
+    }
+    let mut out = String::new();
+
+    // ── prelude: uniforms + q + megabuf + new bindings ──
+    out.push_str("struct Uniforms {\n");
+    for f in [
+        "bass: f32",
+        "mid: f32",
+        "treble: f32",
+        "total_energy: f32",
+        "spectral_flux: f32",
+        "beat: i32",
+        "time: f32",
+        "delta_time: f32",
+        "resolution: vec2<f32>",
+        "bass_att: f32",
+        "mid_att: f32",
+        "treble_att: f32",
+        "total_energy_att: f32",
+        "iAudioLevel_x: f32",
+        "iAudioLevel_y: f32",
+        "iAudio_total: f32",
+        "iDate_x: f32",
+        "iDate_y: f32",
+        "iDate_z: f32",
+        "iDate_w: f32",
+    ] {
+        let _ = writeln!(out, "    {f},");
+    }
+    out.push_str("    iChannelResolution: array<vec4<f32>, 10>,\n");
+    out.push_str("    iMouse: vec4<f32>,\n    iMouseButton: i32,\n    iSampleRate: f32,\n    _pad: vec2<f32>,\n    rand_frame: vec4<f32>,\n};\n");
+    out.push_str(
+        r#"@group(0) @binding(0) var<uniform> uniforms: Uniforms;
+@group(0) @binding(25) var<storage, read_write> q_vars: array<f32, 44>;
+@group(0) @binding(27) var<storage, read_write> _mb: array<f32, 16384>;
+@group(0) @binding(28) var<storage, read_write> _gm: array<f32, 16384>;
+@group(0) @binding(29) var<storage, read_write> geom_vertices: array<f32>;
+@group(0) @binding(30) var<storage, read_write> geom_plan: array<u32>;
+@group(0) @binding(31) var<storage, read_write> geom_consts: array<f32>;
+@group(0) @binding(32) var<storage, read_write> shape_state: array<f32>;
+
+var<private> _rng_state: u32 = 0u;
+fn _rand_next() -> f32 {
+    _rng_state = _rng_state * 747796405u + 2891336453u;
+    let w = ((_rng_state >> ((_rng_state >> 28u) + 4u)) ^ _rng_state);
+    return f32(w & 0xffffffu) / 16777216.0;
+}
+fn _mb_read(i: f32) -> f32 {
+    return _mb[_mb_idx(i)];
+}
+fn _gm_read(i: f32) -> f32 {
+    return _gm[_mb_idx(i)];
+}
+fn _mb_idx(i: f32) -> u32 {
+    return u32(clamp(i32(floor(i + 0.5)), 0, 16383));
+}
+"#,
+    );
+
+    // Shared read-only inputs every exec function can see (the readonly set).
+    const READONLY: &[(&str, &str)] = &[
+        ("time", "uniforms.time"),
+        ("fps", "select(60.0, 1.0 / max(uniforms.delta_time, 1e-4), uniforms.delta_time > 1e-6)"),
+        ("frame", "floor(uniforms.time * select(60.0, 1.0 / max(uniforms.delta_time, 1e-4), uniforms.delta_time > 1e-6))"),
+        ("bass", "uniforms.bass"),
+        ("mid", "uniforms.mid"),
+        ("treble", "uniforms.treble"),
+        ("treb", "uniforms.treble"),
+        ("bass_att", "uniforms.bass_att"),
+        ("mid_att", "uniforms.mid_att"),
+        ("treble_att", "uniforms.treble_att"),
+        ("treb_att", "uniforms.treble_att"),
+    ];
+
+    let mut state_slots = 0u32;
+    let mut exec_fns = String::new();
+    // Dispatch table body pieces
+    let mut cases = String::new();
+
+    for spec in shapes {
+        let s = spec.slot;
+        // State layout for this shape
+        let stride = spec.state_vars.len() as u32;
+        let st_base = state_slots;
+        state_slots += stride * GEOM_MAX_INSTANCES;
+
+        let mut f = String::new();
+        let _ = writeln!(
+            f,
+            "fn shape_exec_{s}(base_vtx: u32, inst: u32) {{
+    // Convert vertex offset -> float offset (6 floats per vertex).
+    let base = base_vtx * 6u;"
+        );
+
+        // Seeds as locals
+        for (name, val) in spec.seeds {
+            let _ = writeln!(f, "    var {} = {};", sanitize(name), fmt_f32(*val));
+        }
+        // State vars declared + loaded
+        for (k, sv) in spec.state_vars.iter().enumerate() {
+            let _ = writeln!(f, "    var {} : f32;", sanitize(sv));
+            let _ = writeln!(
+                f,
+                "    {n} = shape_state[{st_base}u + inst * {stride}u + {k}u];",
+                n = sanitize(sv),
+                st_base = st_base,
+                stride = stride,
+                k = k,
+            );
+        }
+        // q1..q32 seeded from storage (readonly chain semantics)
+        for i in 1..=32 {
+            let _ = writeln!(f, "    var q{i} = q_vars[{}];", i - 1);
+        }
+        // Readonly inputs
+        for (name, expr) in READONLY {
+            let _ = writeln!(f, "    var {name} = {expr};");
+        }
+        // t-vars from consts buffer
+        for i in 1..=8 {
+            let _ = writeln!(f, "    var t{i} = geom_consts[{}];", 7 + i);
+        }
+
+        // Program statements
+        let mut stmts = Vec::new();
+        let mut counter = 0usize;
+        render_stmt_list_local(&spec.program.0, &mut stmts, &mut counter, true)?;
+        for st in &stmts {
+            let _ = writeln!(f, "    {st}");
+        }
+
+        // Persist state vars
+        for (k, sv) in spec.state_vars.iter().enumerate() {
+            let _ = writeln!(
+                f,
+                "    shape_state[{st_base}u + inst * {stride}u + {k}u] = {n};",
+                st_base = st_base,
+                stride = stride,
+                k = k,
+                n = sanitize(sv),
+            );
+        }
+
+        // Geometry tail — mirrors evaluate_shapes' emission exactly.
+        f.push_str(
+            r#"    let aspectx_g = geom_consts[0];
+    let aspecty_g = geom_consts[1];
+    let cxg = x * 2.0 - 1.0;
+    let cyg = y * 2.0 - 1.0;
+    let fsides_i = clamp(i32(round(sides)), 3, 100);
+    let fsides_u = u32(fsides_i);
+    let fradv = rad * 2.0;
+    // Triangle fan: each triangle emits [center, P(j), P(j+1)] - matching
+    // the CPU emitter exactly (center is repeated per triangle).
+    for (var j: u32 = 0u; j < fsides_u; j++) {
+        let theta_j = ang + f32(j) * 6.283185307179586 / f32(fsides_u);
+        let theta_n = ang + f32((j + 1u) % fsides_u) * 6.283185307179586 / f32(fsides_u);
+        let tbase = base + j * 18u;
+        geom_vertices[tbase] = cxg;
+        geom_vertices[tbase + 1u] = cyg;
+        geom_vertices[tbase + 2u] = r;
+        geom_vertices[tbase + 3u] = g;
+        geom_vertices[tbase + 4u] = b;
+        geom_vertices[tbase + 5u] = a;
+        geom_vertices[tbase + 6u] = cxg + fradv * cos(theta_j) * aspectx_g;
+        geom_vertices[tbase + 7u] = cyg + fradv * sin(theta_j) * aspecty_g;
+        geom_vertices[tbase + 8u] = r2;
+        geom_vertices[tbase + 9u] = g2;
+        geom_vertices[tbase + 10u] = b2;
+        geom_vertices[tbase + 11u] = a2;
+        geom_vertices[tbase + 12u] = cxg + fradv * cos(theta_n) * aspectx_g;
+        geom_vertices[tbase + 13u] = cyg + fradv * sin(theta_n) * aspecty_g;
+        geom_vertices[tbase + 14u] = r2;
+        geom_vertices[tbase + 15u] = g2;
+        geom_vertices[tbase + 16u] = b2;
+        geom_vertices[tbase + 17u] = a2;
+    }    if (border_a > 0.0) {
+        // Border strip starts after the fill triangles.
+        var vi = base + fsides_u * 18u;
+        let thickness = max(f32(rad * 0.05), 0.002);
+        for (var j: u32 = 0u; j <= fsides_u; j++) {
+            let idx = j % fsides_u;
+            let theta = ang + f32(idx) * 6.283185307179586 / f32(fsides_u);
+            let ix = cxg + fradv * cos(theta) * aspectx_g;
+            let iy = cyg + fradv * sin(theta) * aspecty_g;
+            let ox = f32(cos(theta)) * thickness * f32(aspectx_g);
+            let oy = f32(sin(theta)) * thickness * f32(aspecty_g);
+            geom_vertices[vi] = ix; vi += 1u;
+            geom_vertices[vi] = iy; vi += 1u;
+            geom_vertices[vi] = border_r; vi += 1u;
+            geom_vertices[vi] = border_g; vi += 1u;
+            geom_vertices[vi] = border_b; vi += 1u;
+            geom_vertices[vi] = border_a; vi += 1u;
+            geom_vertices[vi] = ix + ox; vi += 1u;
+            geom_vertices[vi] = iy + oy; vi += 1u;
+            geom_vertices[vi] = border_r; vi += 1u;
+            geom_vertices[vi] = border_g; vi += 1u;
+            geom_vertices[vi] = border_b; vi += 1u;
+            geom_vertices[vi] = border_a; vi += 1u;
+        }
+        if (thickoutline == 1.0) {
+            let thick = thickness * 2.0;
+            for (var j: u32 = 0u; j <= fsides_u; j++) {
+                let idx = j % fsides_u;
+                let theta = ang + f32(idx) * 6.283185307179586 / f32(fsides_u);
+                let ix = cxg + fradv * cos(theta) * aspectx_g;
+                let iy = cyg + fradv * sin(theta) * aspecty_g;
+                let ox = f32(cos(theta)) * thick * f32(aspectx_g);
+                let oy = f32(sin(theta)) * thick * f32(aspecty_g);
+                geom_vertices[vi] = ix + ox; vi += 1u;
+                geom_vertices[vi] = iy + oy; vi += 1u;
+                geom_vertices[vi] = border_r; vi += 1u;
+                geom_vertices[vi] = border_g; vi += 1u;
+                geom_vertices[vi] = border_b; vi += 1u;
+                geom_vertices[vi] = border_a; vi += 1u;
+                geom_vertices[vi] = ix + ox * 1.5; vi += 1u;
+                geom_vertices[vi] = iy + oy * 1.5; vi += 1u;
+                geom_vertices[vi] = border_r; vi += 1u;
+                geom_vertices[vi] = border_g; vi += 1u;
+                geom_vertices[vi] = border_b; vi += 1u;
+                geom_vertices[vi] = border_a; vi += 1u;
+            }
+        }
+    }
+}"#,
+        );
+        exec_fns.push_str(&f);
+
+        let _ = writeln!(
+            cases,
+            "        case {s}u: {{\n            shape_exec_{s}(geom_plan[b + 2u], geom_plan[b + 1u]);\n        }}",
+        );
+    }
+
+    out.push_str(&exec_fns);
+
+    // cs_main dispatch loop over plan entries
+    let _ = writeln!(out, "@compute @workgroup_size(1)\nfn cs_main() {{");
+    let _ = writeln!(out, "    _rng_state = bitcast<u32>(uniforms.rand_frame.x) ^ bitcast<u32>(uniforms.rand_frame.y);");
+    let _ = writeln!(out, "    let n_entries = min(geom_plan[0], 4095u);");
+    let _ = writeln!(
+        out,
+        "    for (var m: u32 = 0u; m < 6u; m++) {{ geom_vertices[m] = 7.0; }}"
+    );
+    let _ = writeln!(out, "    for (var e: u32 = 0u; e < n_entries; e++) {{");
+    let _ = writeln!(out, "        let b = 1u + e * 4u;");
+    let _ = writeln!(out, "        switch geom_plan[b] {{");
+    out.push_str(&cases);
+    let _ = writeln!(out, "            default: {{}}");
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "}}");
+
+    Ok(GeometryModuleInfo {
+        wgsl: out,
+        state_slots,
+        max_instances_per_shape: GEOM_MAX_INSTANCES,
+    })
+}

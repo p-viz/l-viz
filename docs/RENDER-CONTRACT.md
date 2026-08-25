@@ -93,6 +93,27 @@ The first compute migration step exists end-to-end:
   WGSL (CPU now iterates for real — parity suite asserts it), non-standard
   user variables do not persist across frames on the GPU path, and `rand()`
   sequences differ from the CPU by design.
+- **P2/P3 geometry compute landed (2026-08-24):** `render_geometry_contract_wgsl`
+  emits a contract-shaped geometry compute module for custom shapes:
+  bindings 29 (vertex stream `array<f32>`, 6 floats/vertex), 30 (draw plan
+  authored by the host from the CPU draw list), 31 (dynamic consts:
+  aspectx/y, t-vars), 32 (persistent per-instance shape state). Per-shape
+  exec functions seed baked `shapecode_*` fields, load/store instance state,
+  run the program, and emit the triangle fan + border + thick-outline
+  stream in exact CPU order. The facade
+  (`l_viz::render_milkdrop_geometry_wgsl`) derives seeds/state-var sets from
+  preset params and program analysis, naga-validates, and returns buffer
+  sizing. Host wiring: loader caches `cached_geometry_wgsl` +
+  `cached_geometry_state_slots`; `MilkDropEffect` builds pipeline/bind group
+  under `T_VIZ_GPU_PER_FRAME=1` and dispatches after per-frame Q in one
+  submission. Gate:
+  `t-viz/tests/milkdrop_geometry_golden.rs` — GPU shape vertex stream vs
+  CPU engine over 6 frames with state accumulation, borders, thick outline,
+  multiple instances (≤1e-3 tolerance).
+- Remaining for full GPU geometry: builtin wave modes (pure fixed math —
+  mechanical port) and custom-wave audio sampling (needs waveform/bins
+  upload into a contract storage binding); both follow the same pattern
+  proven here.
 - Next: P2/P3 (builtin wave / custom waves+shapes WGSL compute against the
   same contract), then flip the CPU engine to fallback-only behind the flag.
 
