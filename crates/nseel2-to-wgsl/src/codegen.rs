@@ -9,10 +9,17 @@
 //!
 //! ## Deviation notes (documented for the 9,802-preset gate)
 //!
-//! - `rand(x)` is stubbed to `0.0`; a real engine RNG uniform must replace it.
-//! - Nested assignments (`a = b = c`) are rejected for now; MilkDrop presets
-//!   write them as top-level statements.
-//! - `loop`/`while`/`megabuf` indexing are not yet supported (wave phase).
+//! - `rand(x)` draws from a per-module PCG-style hash, not the CPU RNG.
+//! - Nested assignments (`a = b = c`) are hoisted at statement level; deeper
+//!   nesting inside arbitrary expressions degrades to the RHS value.
+//! - Statement-level `if` lowers to a real WGSL `if/else` (branch assignments
+//!   store; the untaken branch stays lazy). An `if` in pure expression
+//!   position degrades to `select()` over the branch tail values; earlier
+//!   statements of `;`-block branches only run at statement level.
+//! - `loop`/`while` bodies are emitted ONCE (no iteration).
+//! - Assignments appearing mid-expression (e.g. `x + (y = 3)`) contribute
+//!   their value but not their side effect; top-level and branch-tail
+//!   assignments store normally.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -406,6 +413,13 @@ pub fn expr(e: &Expr) -> Result<String, GenError> {
     let s = match e {
         Expr::Num(n) => fmt_f32(*n),
         Expr::Var(name) => var_ref(name),
+        // Expression position cannot hold statements: a `;`-block contributes
+        // its final value (earlier side effects only survive at statement
+        // level, where `if` lowers to real WGSL branches).
+        Expr::Block(items) => match items.last() {
+            Some(last) => expr(last)?,
+            None => "0.0".to_string(),
+        },
         Expr::Unary(op, inner) => match op {
             UnOp::Neg => format!("-{}", paren(expr(inner)?)),
             UnOp::Not => format!("select(0.0, 1.0, {} == 0.0)", paren(expr(inner)?)),
@@ -699,6 +713,16 @@ fn call(name: &str, args: &[Expr]) -> Result<String, GenError> {
                 write!(out, "0.0").unwrap();
             }
         }
+        // `assign(target, value)` in pure expression position contributes its
+        // value; the store only happens at statement level (see renderers).
+        "assign" => {
+            if let Some(v) = args.get(1) {
+                let val = expr(v)?;
+                write!(out, "({val})").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
+        }
         // Unknown calls fallback to 0.0.
         _ => write!(out, "0.0").unwrap(),
     }
@@ -713,6 +737,11 @@ pub fn referenced_variables(program: &Program) -> BTreeSet<String> {
         match e {
             Expr::Var(name) => {
                 vars.insert(name.clone());
+            }
+            Expr::Block(items) => {
+                for item in items {
+                    walk(item, vars);
+                }
             }
             Expr::Assign(name, v) => {
                 vars.insert(name.clone());
@@ -754,15 +783,125 @@ pub fn referenced_variables(program: &Program) -> BTreeSet<String> {
 
 /// Render a top-level assignment, hoisting any nested assignment on the RHS
 /// (`a = b = c`) into preceding statements so the WGSL stays a plain `var = expr;`.
-fn render_assign_stmt(name: &str, value: &Expr, out: &mut Vec<String>) -> Result<(), GenError> {
+/// An `if` RHS with `;`-block branches lowers to a real WGSL if/else.
+fn render_assign_stmt(
+    name: &str,
+    value: &Expr,
+    out: &mut Vec<String>,
+    counter: &mut usize,
+) -> Result<(), GenError> {
+    let target = var_ref(name);
+    if let Expr::Call(cname, args) = value {
+        if cname.eq_ignore_ascii_case("if") && args.len() >= 2 && args_contain_block(args) {
+            let else_items = args.get(2).map(branch_items);
+            return render_if_stmt(
+                &args[0],
+                branch_items(&args[1]),
+                else_items,
+                Some(&target),
+                out,
+                counter,
+            );
+        }
+        if (cname.eq_ignore_ascii_case("loop") || cname.eq_ignore_ascii_case("while"))
+            && args.len() >= 2
+            && matches!(&args[1], Expr::Block(_))
+        {
+            return render_branch_body(branch_items(&args[1]), Some(&target), out, counter);
+        }
+    }
     if let Expr::Assign(inner, inner_val) = value {
-        render_assign_stmt(inner, inner_val, out)?;
-        out.push(format!("{} = {};", var_ref(name), var_ref(inner)));
+        render_assign_stmt(inner, inner_val, out, counter)?;
+        out.push(format!("{} = {};", target, var_ref(inner)));
         Ok(())
     } else {
         let rhs = expr(value)?;
-        out.push(format!("{} = {};", var_ref(name), rhs));
+        out.push(format!("{} = {};", target, rhs));
         Ok(())
+    }
+}
+
+/// Emit `if (<cond> > 0.0) { .. } else { .. }` in the global `vars.*` scope;
+/// each branch ends by storing its final value into `sink` when provided,
+/// otherwise discarding it via a unique `let`.
+fn render_if_stmt(
+    cond: &Expr,
+    then_items: &[Expr],
+    else_items: Option<&[Expr]>,
+    sink: Option<&str>,
+    out: &mut Vec<String>,
+    counter: &mut usize,
+) -> Result<(), GenError> {
+    let cond_wgsl = expr(cond)?;
+    out.push(format!("if {cond_wgsl} > 0.0 {{"));
+    render_branch_body(then_items, sink, out, counter)?;
+    out.push("} else {".to_string());
+    match else_items {
+        Some(items) => render_branch_body(items, sink, out, counter)?,
+        None => {
+            if let Some(t) = sink {
+                out.push(format!("    {t} = 0.0;"));
+            }
+        }
+    }
+    out.push("}".to_string());
+    Ok(())
+}
+
+fn render_branch_body(
+    items: &[Expr],
+    sink: Option<&str>,
+    out: &mut Vec<String>,
+    counter: &mut usize,
+) -> Result<(), GenError> {
+    if items.is_empty() {
+        if let Some(t) = sink {
+            out.push(format!("    {t} = 0.0;"));
+        }
+        return Ok(());
+    }
+    for item in &items[..items.len() - 1] {
+        render_discard_global(item, out, counter)?;
+    }
+    let tail_val = match &items[items.len() - 1] {
+        Expr::Assign(n, v) => {
+            let r = expr(v)?;
+            out.push(format!("{} = {};", var_ref(n), r));
+            r
+        }
+        other => expr(other)?,
+    };
+    match sink {
+        Some(t) => out.push(format!("    {t} = {tail_val};")),
+        None => {
+            let k = *counter;
+            *counter += 1;
+            out.push(format!("let _t{k} = {tail_val};"));
+        }
+    }
+    Ok(())
+}
+
+fn render_discard_global(
+    item: &Expr,
+    out: &mut Vec<String>,
+    counter: &mut usize,
+) -> Result<(), GenError> {
+    match item {
+        Expr::Assign(name, value) => render_assign_stmt(name, value, out, counter),
+        Expr::Block(subs) => {
+            for sub in subs {
+                render_discard_global(sub, out, counter)?;
+            }
+            Ok(())
+        }
+        other => {
+            let v = expr(other)?;
+            let k = *counter;
+            *counter += 1;
+            out.push(format!("let _t{k} = {v};"));
+            Ok(())
+        }
     }
 }
 
@@ -775,12 +914,80 @@ fn render_stmt_list(
 ) -> Result<(), GenError> {
     for stmt in stmts {
         match stmt {
-            Stmt::Expr(Expr::Assign(name, value)) => render_assign_stmt(name, value, out)?,
+            Stmt::Expr(Expr::Assign(name, value)) => render_assign_stmt(name, value, out, counter)?,
             Stmt::Expr(Expr::MegabufWrite { value, .. }) => {
                 let v = expr(value)?;
                 let k = *counter;
                 *counter += 1;
                 out.push(format!("let _mbuf_{k} = {v};"));
+            }
+            // Statement-level `if`: lower to real WGSL branches so branch
+            // assignments store and the untaken branch stays lazy.
+            Stmt::Expr(Expr::Call(name, args))
+                if name.eq_ignore_ascii_case("if") && args.len() >= 2 =>
+            {
+                let else_items = args.get(2).map(branch_items);
+                render_if_stmt(
+                    &args[0],
+                    branch_items(&args[1]),
+                    else_items,
+                    None,
+                    out,
+                    counter,
+                )?;
+            }
+            Stmt::Expr(Expr::Call(name, args))
+                if (name.eq_ignore_ascii_case("loop") || name.eq_ignore_ascii_case("while"))
+                    && args.len() >= 2
+                    && matches!(&args[1], Expr::Block(_)) =>
+            {
+                // Single-evaluation deviation: emit the block's statements once.
+                if let Expr::Block(items) = &args[1] {
+                    for item in items {
+                        render_discard_global(item, out, counter)?;
+                    }
+                }
+            }
+            // Statement-level `assign(target, value)`.
+            Stmt::Expr(Expr::Call(name, args))
+                if name.eq_ignore_ascii_case("assign") && args.len() == 2 =>
+            {
+                match &args[0] {
+                    Expr::Var(var_name) => {
+                        let v = expr(&args[1])?;
+                        out.push(format!("{} = {v};", var_ref(var_name)));
+                    }
+                    Expr::Call(fname, fargs)
+                        if fargs.len() == 1
+                            && matches!(
+                                fname.to_ascii_lowercase().as_str(),
+                                "megabuf" | "read_megabuf" | "gmegabuf" | "read_gmegabuf"
+                            ) =>
+                    {
+                        // No megabuf buffers in the generic module: value-only.
+                        let v = expr(&args[1])?;
+                        let k = *counter;
+                        *counter += 1;
+                        out.push(format!("let _mbuf_{k} = {v};"));
+                    }
+                    _ => return Err(GenError::NestedAssignment),
+                }
+            }
+            // exec2..5: evaluate earlier arguments as statements so their
+            // stores take effect; yield the last.
+            Stmt::Expr(Expr::Call(name, args))
+                if matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "exec2" | "exec3" | "exec4" | "exec5"
+                ) && args.len() >= 2 =>
+            {
+                for a in &args[..args.len() - 1] {
+                    render_discard_global(a, out, counter)?;
+                }
+                let v = expr(&args[args.len() - 1])?;
+                let k = *counter;
+                *counter += 1;
+                out.push(format!("let _t{k} = {v};"));
             }
             Stmt::Expr(other) => {
                 // WGSL has no bare-expression statements; discard via a `let`.
@@ -813,6 +1020,11 @@ pub fn assigned_variables(program: &Program) -> BTreeSet<String> {
             Expr::Assign(name, v) => {
                 vars.insert(name.clone());
                 walk(v, vars);
+            }
+            Expr::Block(items) => {
+                for item in items {
+                    walk(item, vars);
+                }
             }
             Expr::MegabufWrite { index, value, .. } => {
                 walk(index, vars);
@@ -879,6 +1091,12 @@ pub fn expr_local(e: &Expr) -> Result<String, GenError> {
     let s = match e {
         Expr::Num(n) => fmt_f32(*n),
         Expr::Var(name) => canonical_var_name(name),
+        // Expression position cannot hold statements: a `;`-block contributes
+        // its final value (see the module-level deviation notes).
+        Expr::Block(items) => match items.last() {
+            Some(last) => expr_local(last)?,
+            None => "0.0".to_string(),
+        },
         Expr::Unary(op, inner) => match op {
             UnOp::Neg => format!("-{}", paren(expr_local(inner)?)),
             UnOp::Not => format!("select(0.0, 1.0, {} == 0.0)", paren(expr_local(inner)?)),
@@ -1069,6 +1287,16 @@ fn call_local(name: &str, args: &[Expr]) -> Result<String, GenError> {
                 write!(out, "0.0").unwrap();
             }
         }
+        // `assign(target, value)` in pure expression position contributes its
+        // value; the store only happens at statement level (see renderers).
+        "assign" => {
+            if let Some(v) = args.get(1) {
+                let val = expr_local(v)?;
+                write!(out, "({val})").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
+        }
         _ => write!(out, "0.0").unwrap(),
     }
     Ok(out)
@@ -1078,10 +1306,33 @@ fn render_assign_stmt_local(
     name: &str,
     value: &Expr,
     out: &mut Vec<String>,
+    counter: &mut usize,
 ) -> Result<(), GenError> {
     let target = canonical_var_name(name);
+    // `x = if (cond, a; b, c)` lowers to a real WGSL if/else so multi-
+    // statement branches keep their sequencing and laziness.
+    if let Expr::Call(cname, args) = value {
+        if cname.eq_ignore_ascii_case("if") && args.len() >= 2 && args_contain_block(args) {
+            let else_items = args.get(2).map(branch_items);
+            return render_if_stmt_local(
+                &args[0],
+                branch_items(&args[1]),
+                else_items,
+                Some(&target),
+                out,
+                counter,
+            );
+        }
+        // `x = loop(n, a; b)` emits the block once and stores its tail value.
+        if (cname.eq_ignore_ascii_case("loop") || cname.eq_ignore_ascii_case("while"))
+            && args.len() >= 2
+            && matches!(&args[1], Expr::Block(_))
+        {
+            return render_branch_body_local(branch_items(&args[1]), Some(&target), out, counter);
+        }
+    }
     if let Expr::Assign(inner, inner_val) = value {
-        render_assign_stmt_local(inner, inner_val, out)?;
+        render_assign_stmt_local(inner, inner_val, out, counter)?;
         let inner_target = canonical_var_name(inner);
         out.push(format!("{} = {};", target, inner_target));
         Ok(())
@@ -1089,6 +1340,108 @@ fn render_assign_stmt_local(
         let rhs = expr_local(value)?;
         out.push(format!("{} = {};", target, rhs));
         Ok(())
+    }
+}
+
+/// True when any argument is a `;`-block (needs branch-form lowering).
+fn args_contain_block(args: &[Expr]) -> bool {
+    args.iter().any(|a| matches!(a, Expr::Block(_)))
+}
+
+/// The statements of one `if` branch: a Block's items, or the single expr.
+fn branch_items(e: &Expr) -> &[Expr] {
+    match e {
+        Expr::Block(items) => items,
+        other => std::slice::from_ref(other),
+    }
+}
+
+/// Emit a WGSL `if (<cond> > 0.0) { .. } else { .. }` for an NS-EEL2 `if`
+/// whose branches may be `;`-blocks. `sink` receives the branch value when
+/// the `if` feeds an assignment target; otherwise the value is discarded.
+#[allow(clippy::too_many_arguments)]
+fn render_if_stmt_local(
+    cond: &Expr,
+    then_items: &[Expr],
+    else_items: Option<&[Expr]>,
+    sink: Option<&str>,
+    out: &mut Vec<String>,
+    counter: &mut usize,
+) -> Result<(), GenError> {
+    let cond_wgsl = expr_local(cond)?;
+    out.push(format!("if {cond_wgsl} > 0.0 {{"));
+    render_branch_body_local(then_items, sink, out, counter)?;
+    out.push("} else {".to_string());
+    match else_items {
+        Some(items) => render_branch_body_local(items, sink, out, counter)?,
+        None => {
+            if let Some(t) = sink {
+                out.push(format!("    {t} = 0.0;"));
+            }
+        }
+    }
+    out.push("}".to_string());
+    Ok(())
+}
+
+/// Render one branch: every statement stores/discards normally, and the
+/// final expression's value lands in `sink` (or a discard `let`).
+fn render_branch_body_local(
+    items: &[Expr],
+    sink: Option<&str>,
+    out: &mut Vec<String>,
+    counter: &mut usize,
+) -> Result<(), GenError> {
+    if items.is_empty() {
+        if let Some(t) = sink {
+            out.push(format!("    {t} = 0.0;"));
+        }
+        return Ok(());
+    }
+    for item in &items[..items.len() - 1] {
+        render_expr_discard_local(item, out, counter)?;
+    }
+    let tail_val = match &items[items.len() - 1] {
+        Expr::Assign(n, v) => {
+            let r = expr_local(v)?;
+            out.push(format!("{} = {};", canonical_var_name(n), r));
+            r
+        }
+        other => expr_local(other)?,
+    };
+    match sink {
+        Some(t) => out.push(format!("    {t} = {tail_val};")),
+        None => {
+            let k = *counter;
+            *counter += 1;
+            out.push(format!("let _t{k} = {tail_val};"));
+        }
+    }
+    Ok(())
+}
+
+/// Render one expression as a statement whose value is discarded (but whose
+/// assignments and megabuf writes take effect).
+fn render_expr_discard_local(
+    item: &Expr,
+    out: &mut Vec<String>,
+    counter: &mut usize,
+) -> Result<(), GenError> {
+    match item {
+        Expr::Assign(name, value) => render_assign_stmt_local(name, value, out, counter),
+        Expr::Block(items) => {
+            for sub in items {
+                render_expr_discard_local(sub, out, counter)?;
+            }
+            Ok(())
+        }
+        _ => {
+            let v = expr_local(item)?;
+            let k = *counter;
+            *counter += 1;
+            out.push(format!("let _t{k} = {v};"));
+            Ok(())
+        }
     }
 }
 
@@ -1100,52 +1453,79 @@ fn render_stmt_list_local(
 ) -> Result<(), GenError> {
     for stmt in stmts {
         match stmt {
-            Stmt::Expr(Expr::Assign(name, value)) => render_assign_stmt_local(name, value, out)?,
+            Stmt::Expr(Expr::Assign(name, value)) => {
+                render_assign_stmt_local(name, value, out, counter)?
+            }
             Stmt::Expr(Expr::MegabufWrite {
                 buffer,
                 index,
                 value,
             }) => {
-                let i = expr_local(index)?;
-                let v = expr_local(value)?;
-                if megabuf_buffers {
-                    let buf = if buffer.eq_ignore_ascii_case("gmegabuf")
-                        || buffer.eq_ignore_ascii_case("gmem")
-                    {
-                        "_gm"
-                    } else {
-                        "_mb"
-                    };
-                    let idx_call = format!("_mb_idx({i})");
-                    out.push(format!("{buf}[{idx_call}] = {v};"));
-                } else {
-                    let k = *counter;
-                    *counter += 1;
-                    out.push(format!("let _mbuf_{k} = {v};"));
-                }
+                render_megabuf_write_local(buffer, index, value, megabuf_buffers, out, counter)?;
             }
             Stmt::Expr(Expr::Call(name, args))
                 if name.eq_ignore_ascii_case("assign_megabuf")
                     || name.eq_ignore_ascii_case("assign_gmegabuf") =>
             {
-                if megabuf_buffers && args.len() == 2 {
-                    let i = expr_local(&args[0])?;
-                    let v = expr_local(&args[1])?;
-                    let buf = if name.eq_ignore_ascii_case("assign_gmegabuf") {
-                        "_gm"
-                    } else {
-                        "_mb"
-                    };
-                    let idx_call = format!("_mb_idx({i})");
-                    out.push(format!("{buf}[{idx_call}] = {v};"));
-                } else if args.len() == 2 {
-                    let v = expr_local(&args[1])?;
-                    let k = *counter;
-                    *counter += 1;
-                    out.push(format!("let _mbuf_{k} = {v};"));
-                } else {
-                    return Err(GenError::UnknownFunction(name.clone()));
+                render_assign_megabuf_call_local(name, args, megabuf_buffers, out, counter)?;
+            }
+            // Statement-level `if`: lower to real WGSL branches so branch
+            // assignments store and the untaken branch stays lazy.
+            Stmt::Expr(Expr::Call(name, args))
+                if name.eq_ignore_ascii_case("if") && args.len() >= 2 =>
+            {
+                let else_items = args.get(2).map(branch_items);
+                render_if_stmt_local(
+                    &args[0],
+                    branch_items(&args[1]),
+                    else_items,
+                    None,
+                    out,
+                    counter,
+                )?;
+            }
+            // Statement-level loop/while with a `;`-block body: emit the body
+            // statements once (documented single-evaluation deviation), which
+            // preserves their side effects instead of dropping all but the last.
+            Stmt::Expr(Expr::Call(name, args))
+                if (name.eq_ignore_ascii_case("loop") || name.eq_ignore_ascii_case("while"))
+                    && args.len() >= 2 =>
+            {
+                match &args[1] {
+                    Expr::Block(items) => {
+                        for item in items {
+                            render_expr_discard_local(item, out, counter)?;
+                        }
+                    }
+                    other => {
+                        let v = expr_local(other)?;
+                        let k = *counter;
+                        *counter += 1;
+                        out.push(format!("let _t{k} = {v};"));
+                    }
                 }
+            }
+            // Statement-level `assign(target, value)` stores for real.
+            Stmt::Expr(Expr::Call(name, args))
+                if name.eq_ignore_ascii_case("assign") && args.len() == 2 =>
+            {
+                render_assign_call_local(&args[0], &args[1], megabuf_buffers, out)?;
+            }
+            // exec2..5 evaluate every argument and yield the last: emit the
+            // earlier arguments as statements so their stores take effect.
+            Stmt::Expr(Expr::Call(name, args))
+                if matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "exec2" | "exec3" | "exec4" | "exec5"
+                ) && args.len() >= 2 =>
+            {
+                for a in &args[..args.len() - 1] {
+                    render_expr_discard_local(a, out, counter)?;
+                }
+                let v = expr_local(&args[args.len() - 1])?;
+                let k = *counter;
+                *counter += 1;
+                out.push(format!("let _t{k} = {v};"));
             }
             Stmt::Expr(other) => {
                 let v = expr_local(other)?;
@@ -1157,6 +1537,101 @@ fn render_stmt_list_local(
         }
     }
     Ok(())
+}
+
+fn render_megabuf_write_local(
+    buffer: &str,
+    index: &Expr,
+    value: &Expr,
+    megabuf_buffers: bool,
+    out: &mut Vec<String>,
+    counter: &mut usize,
+) -> Result<(), GenError> {
+    let i = expr_local(index)?;
+    let v = expr_local(value)?;
+    if megabuf_buffers {
+        let buf = if buffer.eq_ignore_ascii_case("gmegabuf") || buffer.eq_ignore_ascii_case("gmem")
+        {
+            "_gm"
+        } else {
+            "_mb"
+        };
+        let idx_call = format!("_mb_idx({i})");
+        out.push(format!("{buf}[{idx_call}] = {v};"));
+    } else {
+        let k = *counter;
+        *counter += 1;
+        out.push(format!("let _mbuf_{k} = {v};"));
+    }
+    Ok(())
+}
+
+fn render_assign_megabuf_call_local(
+    name: &str,
+    args: &[Expr],
+    megabuf_buffers: bool,
+    out: &mut Vec<String>,
+    counter: &mut usize,
+) -> Result<(), GenError> {
+    if megabuf_buffers && args.len() == 2 {
+        let i = expr_local(&args[0])?;
+        let v = expr_local(&args[1])?;
+        let buf = if name.eq_ignore_ascii_case("assign_gmegabuf") {
+            "_gm"
+        } else {
+            "_mb"
+        };
+        let idx_call = format!("_mb_idx({i})");
+        out.push(format!("{buf}[{idx_call}] = {v};"));
+    } else if args.len() == 2 {
+        let v = expr_local(&args[1])?;
+        let k = *counter;
+        *counter += 1;
+        out.push(format!("let _mbuf_{k} = {v};"));
+    } else {
+        return Err(GenError::UnknownFunction(name.to_string()));
+    }
+    Ok(())
+}
+
+/// Statement-level `assign(target, value)` — store into a variable or
+/// megabuf slot (CPU `Interpreter` parity).
+fn render_assign_call_local(
+    target: &Expr,
+    value: &Expr,
+    megabuf_buffers: bool,
+    out: &mut Vec<String>,
+) -> Result<(), GenError> {
+    let v = expr_local(value)?;
+    match target {
+        Expr::Var(name) => {
+            out.push(format!("{} = {v};", canonical_var_name(name)));
+            Ok(())
+        }
+        Expr::Call(fname, fargs)
+            if fargs.len() == 1
+                && matches!(
+                    fname.to_ascii_lowercase().as_str(),
+                    "megabuf" | "read_megabuf" | "gmegabuf" | "read_gmegabuf"
+                ) =>
+        {
+            if !megabuf_buffers {
+                return Ok(()); // buffers inert in this module: drop the store
+            }
+            let i = expr_local(&fargs[0])?;
+            let buf = if matches!(
+                fname.to_ascii_lowercase().as_str(),
+                "gmegabuf" | "read_gmegabuf"
+            ) {
+                "_gm"
+            } else {
+                "_mb"
+            };
+            out.push(format!("{buf}[_mb_idx({i})] = {v};"));
+            Ok(())
+        }
+        _ => Err(GenError::NestedAssignment),
+    }
 }
 
 /// Render an NS-EEL2 program as a self-contained contract per-pixel WGSL fragment module.
@@ -1346,13 +1821,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 /// (`array<f32, 44>`). Each dispatch:
 ///
 /// 1. seeds inputs from uniforms (time/fps/frame/audio bands/aspect/…),
-/// 2. seeds `q1..q32` and `dx..rot` from the previous frame's storage,
+/// 2. seeds `q1..q32` from their baked per_frame_init values (MilkDrop's
+///    every-frame Q reset — supply them via the `q1`..`q32` keys of
+///    `seed_params`; the l-viz facade runs the init program for you), and
+///    `dx..rot` from baked preset values,
 /// 3. executes the program,
 /// 4. writes `q1..q32` + `dx,dy,cx,cy,sx,sy,warp,zoom,rot` back.
-///
-/// `per_frame_init` is intentionally NOT part of this module: hosts run it
-/// once at preset load (CPU engine) and bake its results into the initial
-/// contents of the Q buffer.
 ///
 /// Megabuffers are live here: bindings 27 (`megabuf`, per-instance) and 28
 /// (`gmegabuf`, global) expose 16384-slot storage each, with the same
@@ -1361,10 +1835,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 /// sequence than the CPU engine's RNG (golden-diff fixtures avoid `rand`).
 ///
 /// Remaining deviations: `loop()/while()` bodies evaluate once in emitted
-/// WGSL (the CPU interpreter iterates for real), and non-standard user
-/// variables are re-seeded from `seed_params` every dispatch — presets that
-/// rely on arbitrary user variables persisting across frames diverge from
-/// the CPU engine.
+/// WGSL (the CPU interpreter iterates for real; multi-statement `;` blocks
+/// DO lower to real branches), and non-standard user variables are
+/// re-seeded from `seed_params` every dispatch — presets that rely on
+/// arbitrary user variables persisting across frames diverge from the CPU
+/// engine.
 pub fn render_per_frame_contract_wgsl(
     per_frame: &Program,
     seed_params: &BTreeMap<String, f64>,
@@ -1501,8 +1976,17 @@ fn cs_main() {
         let _ = writeln!(out, "    var {name} = {};", fmt_f32(baked));
     }
 
+    // MilkDrop2 resets q1..q32 to their per_frame_init values at the START
+    // of every frame (`LoadPerFrameEvallibVars`), matching the CPU engine's
+    // re-seed. The reset values arrive as `q1`..`q32` entries in
+    // `seed_params` (the l-viz facade runs the init program and inserts
+    // them); absent keys default to 0.
     for i in 1..=32 {
-        let _ = writeln!(out, "    var q{i} = q_vars[{}];", i - 1);
+        let reset = seed_params
+            .get(&format!("q{i}"))
+            .copied()
+            .unwrap_or(0.0);
+        let _ = writeln!(out, "    var q{i} = {};", fmt_f32(reset));
     }
 
     // Standard-parameter seeding: every referenced name outside the
@@ -1648,6 +2132,29 @@ fn render_per_vertex_exec_fn(pv_prog: &Program) -> Result<String, GenError> {
         ("rot", 40),
     ] {
         let _ = writeln!(f, "    var {name} = q_vars[{slot}];");
+    }
+
+    // User variables referenced by the per-vertex program: declare them as
+    // locals seeded from the baked preset/default values so presets can use
+    // scratch names without naga "unknown identifier" failures.
+    let pv_predefined: BTreeSet<&str> = [
+        "x", "y", "rad", "ang", "time", "fps", "frame", "progress", "bass", "mid", "treb",
+        "treble", "bass_att", "mid_att", "treb_att", "treble_att", "total_energy",
+        "total_energy_att", "spectral_flux", "aspectx", "aspecty", "pixelsx", "pixelsy",
+        "resolution_w", "resolution_h", "meshx", "meshy", "dx", "dy", "cx", "cy", "sx", "sy",
+        "warp", "zoom", "rot",
+    ]
+    .into_iter()
+    .collect();
+    let mut pv_declared = BTreeSet::new();
+    for var_name in referenced_variables(pv_prog) {
+        if qvar_index(&var_name).is_some() || pv_predefined.contains(var_name.as_str()) {
+            continue;
+        }
+        let sanitized = sanitize(&var_name);
+        if pv_declared.insert(sanitized.clone()) {
+            let _ = writeln!(f, "    var {sanitized} = 0.0;");
+        }
     }
 
     let mut stmts = Vec::new();
@@ -1963,9 +2470,9 @@ fn _mb_idx(i: f32) -> u32 {
         }
 
         // Geometry tail — mirrors evaluate_shapes' emission exactly.
-        // Textured fills map the feedback texture around the shape center:
-        // the vertex offset from the center is rotated by tex_ang, scaled
-        // by tex_zoom and re-centered at 0.5 (CPU `shape_uv` parity).
+        // MilkDrop corner conventions: corners rotated by ang + PI/4, radius
+        // used directly, textured UVs derived from each corner's own angle
+        // (CPU `corner_theta`/`corner_uv` parity).
         f.push_str(
             r#"    let aspectx_g = geom_consts[0];
     let aspecty_g = geom_consts[1];
@@ -1973,22 +2480,23 @@ fn _mb_idx(i: f32) -> u32 {
     let cyg = y * 2.0 - 1.0;
     let fsides_i = clamp(i32(round(sides)), 3, 100);
     let fsides_u = u32(fsides_i);
-    let fradv = rad * 2.0;
+    let phase = ang + 0.7853981633974483;
 "#,
         );
         if spec.textured {
             f.push_str(
-                r#"    let tex_ca = cos(tex_ang);
-    let tex_sa = sin(tex_ang);
+                r#"    let tex_base = tex_ang + 0.7853981633974483;
     // Triangle fan: each triangle emits [center, P(j), P(j+1)] - matching
     // the CPU emitter exactly (center is repeated per triangle).
     for (var j: u32 = 0u; j < fsides_u; j++) {
-        let theta_j = ang + f32(j) * 6.283185307179586 / f32(fsides_u);
-        let theta_n = ang + f32((j + 1u) % fsides_u) * 6.283185307179586 / f32(fsides_u);
-        let dxj = fradv * cos(theta_j) * aspectx_g;
-        let dyj = fradv * sin(theta_j) * aspecty_g;
-        let dxn = fradv * cos(theta_n) * aspectx_g;
-        let dyn = fradv * sin(theta_n) * aspecty_g;
+        let theta_j = phase + f32(j) * 6.283185307179586 / f32(fsides_u);
+        let theta_n = phase + f32((j + 1u) % fsides_u) * 6.283185307179586 / f32(fsides_u);
+        let uvj = tex_base + f32(j) * 6.283185307179586 / f32(fsides_u);
+        let uvn = tex_base + f32((j + 1u) % fsides_u) * 6.283185307179586 / f32(fsides_u);
+        let dxj = rad * cos(theta_j) * aspectx_g;
+        let dyj = rad * sin(theta_j) * aspecty_g;
+        let dxn = rad * cos(theta_n) * aspectx_g;
+        let dyn = rad * sin(theta_n) * aspecty_g;
         let tbase = base + j * 24u;
         geom_vertices[tbase] = cxg;
         geom_vertices[tbase + 1u] = cyg;
@@ -2003,16 +2511,16 @@ fn _mb_idx(i: f32) -> u32 {
         geom_vertices[tbase + 11u] = g2;
         geom_vertices[tbase + 12u] = b2;
         geom_vertices[tbase + 13u] = a2;
-        geom_vertices[tbase + 14u] = 0.5 + (dxj * tex_ca - dyj * tex_sa) * tex_zoom;
-        geom_vertices[tbase + 15u] = 0.5 + (dxj * tex_sa + dyj * tex_ca) * tex_zoom;
+        geom_vertices[tbase + 14u] = 0.5 + 0.5 * cos(uvj) / tex_zoom * aspecty_g;
+        geom_vertices[tbase + 15u] = 0.5 + 0.5 * sin(uvj) / tex_zoom;
         geom_vertices[tbase + 16u] = cxg + dxn;
         geom_vertices[tbase + 17u] = cyg + dyn;
         geom_vertices[tbase + 18u] = r2;
         geom_vertices[tbase + 19u] = g2;
         geom_vertices[tbase + 20u] = b2;
         geom_vertices[tbase + 21u] = a2;
-        geom_vertices[tbase + 22u] = 0.5 + (dxn * tex_ca - dyn * tex_sa) * tex_zoom;
-        geom_vertices[tbase + 23u] = 0.5 + (dxn * tex_sa + dyn * tex_ca) * tex_zoom;
+        geom_vertices[tbase + 22u] = 0.5 + 0.5 * cos(uvn) / tex_zoom * aspecty_g;
+        geom_vertices[tbase + 23u] = 0.5 + 0.5 * sin(uvn) / tex_zoom;
     }
 "#,
             );
@@ -2021,8 +2529,8 @@ fn _mb_idx(i: f32) -> u32 {
                 r#"    // Triangle fan: each triangle emits [center, P(j), P(j+1)] - matching
     // the CPU emitter exactly (center is repeated per triangle).
     for (var j: u32 = 0u; j < fsides_u; j++) {
-        let theta_j = ang + f32(j) * 6.283185307179586 / f32(fsides_u);
-        let theta_n = ang + f32((j + 1u) % fsides_u) * 6.283185307179586 / f32(fsides_u);
+        let theta_j = phase + f32(j) * 6.283185307179586 / f32(fsides_u);
+        let theta_n = phase + f32((j + 1u) % fsides_u) * 6.283185307179586 / f32(fsides_u);
         let tbase = base + j * 24u;
         geom_vertices[tbase] = cxg;
         geom_vertices[tbase + 1u] = cyg;
@@ -2031,15 +2539,15 @@ fn _mb_idx(i: f32) -> u32 {
         geom_vertices[tbase + 4u] = b;
         geom_vertices[tbase + 5u] = a;
         geom_vertices[tbase + 6u] = 0.0; geom_vertices[tbase + 7u] = 0.0;
-        geom_vertices[tbase + 8u] = cxg + fradv * cos(theta_j) * aspectx_g;
-        geom_vertices[tbase + 9u] = cyg + fradv * sin(theta_j) * aspecty_g;
+        geom_vertices[tbase + 8u] = cxg + rad * cos(theta_j) * aspectx_g;
+        geom_vertices[tbase + 9u] = cyg + rad * sin(theta_j) * aspecty_g;
         geom_vertices[tbase + 10u] = r2;
         geom_vertices[tbase + 11u] = g2;
         geom_vertices[tbase + 12u] = b2;
         geom_vertices[tbase + 13u] = a2;
         geom_vertices[tbase + 14u] = 0.0; geom_vertices[tbase + 15u] = 0.0;
-        geom_vertices[tbase + 16u] = cxg + fradv * cos(theta_n) * aspectx_g;
-        geom_vertices[tbase + 17u] = cyg + fradv * sin(theta_n) * aspecty_g;
+        geom_vertices[tbase + 16u] = cxg + rad * cos(theta_n) * aspectx_g;
+        geom_vertices[tbase + 17u] = cyg + rad * sin(theta_n) * aspecty_g;
         geom_vertices[tbase + 18u] = r2;
         geom_vertices[tbase + 19u] = g2;
         geom_vertices[tbase + 20u] = b2;
@@ -2056,9 +2564,9 @@ fn _mb_idx(i: f32) -> u32 {
         let thickness = max(f32(rad * 0.05), 0.002);
         for (var j: u32 = 0u; j <= fsides_u; j++) {
             let idx = j % fsides_u;
-            let theta = ang + f32(idx) * 6.283185307179586 / f32(fsides_u);
-            let ix = cxg + fradv * cos(theta) * aspectx_g;
-            let iy = cyg + fradv * sin(theta) * aspecty_g;
+            let theta = phase + f32(idx) * 6.283185307179586 / f32(fsides_u);
+            let ix = cxg + rad * cos(theta) * aspectx_g;
+            let iy = cyg + rad * sin(theta) * aspecty_g;
             let ox = f32(cos(theta)) * thickness * f32(aspectx_g);
             let oy = f32(sin(theta)) * thickness * f32(aspecty_g);
             geom_vertices[vi] = ix; vi += 1u;
@@ -2082,9 +2590,9 @@ fn _mb_idx(i: f32) -> u32 {
             let thick = thickness * 2.0;
             for (var j: u32 = 0u; j <= fsides_u; j++) {
                 let idx = j % fsides_u;
-                let theta = ang + f32(idx) * 6.283185307179586 / f32(fsides_u);
-                let ix = cxg + fradv * cos(theta) * aspectx_g;
-                let iy = cyg + fradv * sin(theta) * aspecty_g;
+                let theta = phase + f32(idx) * 6.283185307179586 / f32(fsides_u);
+                let ix = cxg + rad * cos(theta) * aspectx_g;
+                let iy = cyg + rad * sin(theta) * aspecty_g;
                 let ox = f32(cos(theta)) * thick * f32(aspectx_g);
                 let oy = f32(sin(theta)) * thick * f32(aspecty_g);
                 geom_vertices[vi] = ix + ox; vi += 1u;
@@ -2260,8 +2768,11 @@ fn _mb_idx(i: f32) -> u32 {
         let _ = writeln!(wf, "    }}");
 
         // Plan entries carry a VERTEX offset (same convention as shapes);
-        // convert to the f32 stream stride here.
-        let _ = writeln!(wf, "    var vi_w = base * 8u;");
+        // convert to the f32 stream stride here. Per-point results land in
+        // arrays first so line waves can be tessellated exactly like the CPU
+        // emitter's SmoothWave (2n-1 points, midpoints carry the left color).
+        let _ = writeln!(wf, "    var pts_w: array<vec2<f32>, 512>;");
+        let _ = writeln!(wf, "    var cols_w: array<vec4<f32>, 512>;");
         let _ = writeln!(wf, "    for (var i: u32 = 0u; i < sc; i++) {{");
         // Per-point readonly inputs, declared with the same sanitizer the
         // statement renderer uses (`sample` is a WGSL reserved word).
@@ -2287,21 +2798,100 @@ fn _mb_idx(i: f32) -> u32 {
             let _ = writeln!(wf, "        {st}");
         }
 
-        // Read results and emit vertex
+        // Store results (positions stay in [0..1] space; the Catmull-Rom mix
+        // is affine-invariant under the *2-1 transform).
         let _ = writeln!(
             wf,
-            "        geom_vertices[vi_w] = x * 2.0 - 1.0; vi_w += 1u;"
+            "        pts_w[i] = vec2<f32>({s_x}, {s_y});"
+        );
+        let _ = writeln!(wf, "        cols_w[i] = vec4<f32>(r, g, b, a);");
+        let _ = writeln!(wf, "    }}");
+
+        // Emission: tessellated for lines, straight for dots.
+        let _ = writeln!(wf, "    var vi_w = base * 8u;");
+        let _ = writeln!(wf, "    if (!busedots && sc >= 2u) {{");
+        let _ = writeln!(wf, "        let c1w = -0.15;");
+        let _ = writeln!(wf, "        let c2w = 1.15;");
+        let _ = writeln!(wf, "        let c3w = 1.15;");
+        let _ = writeln!(wf, "        let c4w = -0.15;");
+        let _ = writeln!(
+            wf,
+            "        let invw = 1.0 / ((c1w + c2w + c3w + c4w));"
+        );
+        let _ = writeln!(wf, "        var beloww = 0u;");
+        let _ = writeln!(wf, "        var abovew2 = 1u;");
+        let _ = writeln!(wf, "        for (var i: u32 = 0u; i + 1u < sc; i++) {{");
+        let _ = writeln!(wf, "            let abovew = abovew2;");
+        let _ = writeln!(wf, "            abovew2 = min(sc - 1u, i + 2u);");
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[vi_w] = pts_w[i].x * 2.0 - 1.0; vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "        geom_vertices[vi_w] = y * 2.0 - 1.0; vi_w += 1u;"
+            "            geom_vertices[vi_w] = pts_w[i].y * 2.0 - 1.0; vi_w += 1u;"
         );
-        let _ = writeln!(wf, "        geom_vertices[vi_w] = r; vi_w += 1u;");
-        let _ = writeln!(wf, "        geom_vertices[vi_w] = g; vi_w += 1u;");
-        let _ = writeln!(wf, "        geom_vertices[vi_w] = b; vi_w += 1u;");
-        let _ = writeln!(wf, "        geom_vertices[vi_w] = a; vi_w += 1u;");
+        let _ = writeln!(wf, "            geom_vertices[vi_w] = cols_w[i].x; vi_w += 1u;");
+        let _ = writeln!(wf, "            geom_vertices[vi_w] = cols_w[i].y; vi_w += 1u;");
+        let _ = writeln!(wf, "            geom_vertices[vi_w] = cols_w[i].z; vi_w += 1u;");
+        let _ = writeln!(wf, "            geom_vertices[vi_w] = cols_w[i].w; vi_w += 1u;");
+        let _ = writeln!(wf, "            geom_vertices[vi_w] = 0.0; vi_w += 1u;");
+        let _ = writeln!(wf, "            geom_vertices[vi_w] = 0.0; vi_w += 1u;");
+        let _ = writeln!(
+            wf,
+            "            let mxw = (c1w * pts_w[beloww].x + c2w * pts_w[i].x + c3w * pts_w[abovew].x + c4w * pts_w[abovew2].x) * invw;"
+        );
+        let _ = writeln!(
+            wf,
+            "            let myw = (c1w * pts_w[beloww].y + c2w * pts_w[i].y + c3w * pts_w[abovew].y + c4w * pts_w[abovew2].y) * invw;"
+        );
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[vi_w] = mxw * 2.0 - 1.0; vi_w += 1u;"
+        );
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[vi_w] = myw * 2.0 - 1.0; vi_w += 1u;"
+        );
+        let _ = writeln!(wf, "            geom_vertices[vi_w] = cols_w[i].x; vi_w += 1u;");
+        let _ = writeln!(wf, "            geom_vertices[vi_w] = cols_w[i].y; vi_w += 1u;");
+        let _ = writeln!(wf, "            geom_vertices[vi_w] = cols_w[i].z; vi_w += 1u;");
+        let _ = writeln!(wf, "            geom_vertices[vi_w] = cols_w[i].w; vi_w += 1u;");
+        let _ = writeln!(wf, "            geom_vertices[vi_w] = 0.0; vi_w += 1u;");
+        let _ = writeln!(wf, "            geom_vertices[vi_w] = 0.0; vi_w += 1u;");
+        let _ = writeln!(wf, "            beloww = i;");
+        let _ = writeln!(wf, "        }}");
+        let _ = writeln!(
+            wf,
+            "        geom_vertices[vi_w] = pts_w[sc - 1u].x * 2.0 - 1.0; vi_w += 1u;"
+        );
+        let _ = writeln!(
+            wf,
+            "        geom_vertices[vi_w] = pts_w[sc - 1u].y * 2.0 - 1.0; vi_w += 1u;"
+        );
+        let _ = writeln!(wf, "        geom_vertices[vi_w] = cols_w[sc - 1u].x; vi_w += 1u;");
+        let _ = writeln!(wf, "        geom_vertices[vi_w] = cols_w[sc - 1u].y; vi_w += 1u;");
+        let _ = writeln!(wf, "        geom_vertices[vi_w] = cols_w[sc - 1u].z; vi_w += 1u;");
+        let _ = writeln!(wf, "        geom_vertices[vi_w] = cols_w[sc - 1u].w; vi_w += 1u;");
         let _ = writeln!(wf, "        geom_vertices[vi_w] = 0.0; vi_w += 1u;");
         let _ = writeln!(wf, "        geom_vertices[vi_w] = 0.0; vi_w += 1u;");
+        let _ = writeln!(wf, "    }} else {{");
+        let _ = writeln!(wf, "        for (var i: u32 = 0u; i < sc; i++) {{");
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[vi_w] = pts_w[i].x * 2.0 - 1.0; vi_w += 1u;"
+        );
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[vi_w] = pts_w[i].y * 2.0 - 1.0; vi_w += 1u;"
+        );
+        let _ = writeln!(wf, "            geom_vertices[vi_w] = cols_w[i].x; vi_w += 1u;");
+        let _ = writeln!(wf, "            geom_vertices[vi_w] = cols_w[i].y; vi_w += 1u;");
+        let _ = writeln!(wf, "            geom_vertices[vi_w] = cols_w[i].z; vi_w += 1u;");
+        let _ = writeln!(wf, "            geom_vertices[vi_w] = cols_w[i].w; vi_w += 1u;");
+        let _ = writeln!(wf, "            geom_vertices[vi_w] = 0.0; vi_w += 1u;");
+        let _ = writeln!(wf, "            geom_vertices[vi_w] = 0.0; vi_w += 1u;");
+        let _ = writeln!(wf, "        }}");
         let _ = writeln!(wf, "    }}");
 
         // Store final state (post-per-point)
@@ -2555,10 +3145,10 @@ fn builtin_wave_exec(base_vtx: u32) {
     var n2 = 0u;
 
     if (mode == 0u) {
-        // Circle
-        n1 = 240u;
+        // Circle (n-1 angle step + duplicate vertex 0 so the strip closes).
+        n1 = 241u;
         let off = 120u;
-        let inv = 1.0 / 240.0;
+        let inv = 1.0 / 239.0;
         for (var i: u32 = 0u; i < 240u; i++) {
             var radius = 0.5 + 0.4 * pcm_r[i + off] + mystery;
             let ang = f32(i) * inv * 6.28 + time * 0.2;
@@ -2570,6 +3160,7 @@ fn builtin_wave_exec(base_vtx: u32) {
             }
             w1[i] = vec2<f32>(radius * cos(ang) * aspectx + mwx, radius * sin(ang) * aspecty + mwy);
         }
+        w1[240u] = w1[0u];
     } else if (mode == 1u) {
         // XYOscillationSpiral
         n1 = 240u;
@@ -2610,8 +3201,8 @@ fn builtin_wave_exec(base_vtx: u32) {
         let rotc = cos(time * 0.3);
         let rots = sin(time * 0.3);
         for (var i: u32 = 0u; i < 480u; i++) {
-            let x0 = pcm_r[i];
-            let y0 = pcm_l[i + 32u];
+            let x0 = pcm_r[i] * pcm_l[i + 32u] + pcm_l[i] * pcm_r[i + 32u];
+            let y0 = pcm_r[i] * pcm_r[i] - pcm_l[i + 32u] * pcm_l[i + 32u];
             w1[i] = vec2<f32>((x0 * rotc - y0 * rots) * aspectx + mwx, (x0 * rots + y0 * rotc) * aspecty + mwy);
         }
     } else if (mode == 6u) {
@@ -2853,3 +3444,6 @@ fn motion_vectors_exec(base_vtx: u32) {
     }
 }
 "#;
+
+
+

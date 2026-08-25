@@ -91,3 +91,43 @@ fn loop_body_is_emitted() {
 fn rand_variants() {
     assert_eq!(stmts("x=rand(10);")[0], "vars.x = (_rand_next() * (10.0));");
 }
+
+// ---- `;`-block arguments lower to real WGSL branches ----
+
+#[test]
+fn if_with_block_branches_lowers_to_if_else() {
+    let s = stmts("n=0; r=if(above(bass,1), n=n+1; n*10, 77);");
+    let joined = s.join("\n");
+    assert!(joined.contains("if select(0.0, 1.0, vars.bass > 1.0) > 0.0 {"));
+    assert!(joined.contains("vars.n = (vars.n + 1.0);"));
+    // Branch tail feeds the assignment target.
+    assert!(joined.contains("vars.r = (vars.n * 10.0);"));
+    // Untaken branch stays lazy inside the else arm.
+    assert!(joined.contains("} else {"));
+    assert!(joined.contains("vars.r = 77.0;"));
+}
+
+#[test]
+fn bare_if_with_block_branches_discards_tail() {
+    let s = stmts("if(above(a,b), q1=q1+0.5; q2=q2-0.25, q3=1;);");
+    let joined = s.join("\n");
+    assert!(joined.contains("if select(0.0, 1.0, vars.a > vars.b) > 0.0 {"));
+    assert!(joined.contains("vars.q1 = (vars.q1 + 0.5);"));
+    assert!(joined.contains("vars.q2 = (vars.q2 - 0.25);"));
+}
+
+#[test]
+fn loop_call_with_block_body_emits_all_statements_once() {
+    let s = stmts("x=loop(4, n=n+2; m=m+3);");
+    let joined = s.join("\n");
+    assert!(joined.contains("vars.n = (vars.n + 2.0);"));
+    assert!(joined.contains("vars.m = (vars.m + 3.0);"));
+}
+
+#[test]
+fn block_in_pure_expression_position_uses_last_value() {
+    let s = stmts("y = 1 + if(1, a; b; 7, 9);");
+    // The if is in expression position (multiplied), so it degrades to a
+    // select of the branch tails.
+    assert_eq!(s[0], "vars.y = (1.0 + select(9.0, 7.0, 1.0 > 0.0));");
+}

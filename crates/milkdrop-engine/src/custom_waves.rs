@@ -4,6 +4,48 @@ use crate::vertex_types::{DynamicDrawCall, GeometryVertex};
 
 const T_VAR_NAMES: [&str; 8] = ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"];
 
+/// MilkDrop's `SmoothWave` tessellation for custom waves: roughly doubles the
+/// point count with a Catmull-Rom spline over positions; interpolated
+/// midpoints carry the LEFT point's color (plugin.cpp parity).
+fn smooth_wave_vertices(input: &[GeometryVertex]) -> Vec<GeometryVertex> {
+    let n = input.len();
+    if n < 2 {
+        return input.to_vec();
+    }
+    let c1 = -0.15f64;
+    let c2 = 1.15f64;
+    let c3 = 1.15f64;
+    let c4 = -0.15f64;
+    let inverse_sum = 1.0 / (c1 + c2 + c3 + c4);
+
+    let mut out = Vec::with_capacity(2 * n - 1);
+    let mut below = 0usize;
+    let mut above2 = 1usize;
+
+    for i in 0..n - 1 {
+        let above = above2;
+        above2 = (n - 1).min(i + 2);
+        out.push(input[i]);
+
+        let mix_axis = |axis: usize| -> f32 {
+            ((c1 * input[below].position[axis] as f64
+                + c2 * input[i].position[axis] as f64
+                + c3 * input[above].position[axis] as f64
+                + c4 * input[above2].position[axis] as f64)
+                * inverse_sum) as f32
+        };
+        out.push(GeometryVertex {
+            position: [mix_axis(0), mix_axis(1)],
+            color: input[i].color,
+            uv: [0.0, 0.0],
+        });
+        below = i;
+    }
+
+    out.push(input[n - 1]);
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_waves(
     context: &nseel2::Scope,
@@ -64,11 +106,14 @@ pub fn evaluate_waves(
             wave_frame_vars.set(t_key, val);
         }
 
-        let _ = interp.eval_program_chained(
+        let errs = interp.eval_program_chained_tolerant(
             &custom_wave_per_frame_prog[w_idx],
             &mut wave_frame_vars,
             context,
         );
+        for e in &errs {
+            tracing::warn!("custom wave {w_idx} per-frame statement error: {e}");
+        }
 
         custom_wave_states[w_idx] = wave_frame_vars.clone();
 
@@ -203,11 +248,14 @@ pub fn evaluate_waves(
             point_vars.set("x", 0.5 + smoothed_val_l[i]);
             point_vars.set("y", 0.5 + smoothed_val_r[i]);
 
-            let _ = interp.eval_program_chained(
+            let errs = interp.eval_program_chained_tolerant(
                 &custom_wave_per_point_prog[w_idx],
                 &mut point_vars,
                 context,
             );
+            for e in &errs {
+                tracing::warn!("custom wave {w_idx} per-point statement error: {e}");
+            }
 
             let px = scope_get_or(&point_vars, "x", 0.5);
             let py = scope_get_or(&point_vars, "y", 0.5);
@@ -227,6 +275,14 @@ pub fn evaluate_waves(
         }
 
         custom_wave_states[w_idx] = point_vars;
+
+        // MilkDrop smooths (tessellates) custom waves drawn as lines —
+        // roughly doubling the vertex count. Dots draw unsmoothed.
+        let wave_vertices = if !b_use_dots && wave_vertices.len() >= 2 {
+            smooth_wave_vertices(&wave_vertices)
+        } else {
+            wave_vertices
+        };
 
         if !wave_vertices.is_empty() {
             let pipeline_type = match (b_use_dots, b_additive) {

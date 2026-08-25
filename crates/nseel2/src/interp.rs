@@ -252,12 +252,31 @@ impl Interpreter {
         self.eval_program_inner(program, scope, Some(fallback))
     }
 
-    fn eval_program_inner(
+    /// Tolerant variant of [`Self::eval_program`]: an error while evaluating
+    /// one top-level statement is reported and evaluation CONTINUES with the
+    /// next statement (matching the WGSL backend's per-expression resilience).
+    /// Returns every error encountered in statement order; an empty vector
+    /// means the whole program evaluated cleanly.
+    pub fn eval_program_tolerant(
         &mut self,
         program: &Program,
         scope: &mut Scope,
-        fb: Option<&Scope>,
-    ) -> Result<f64, EvalError> {
+    ) -> Vec<EvalError> {
+        self.eval_program_inner_tolerant(program, scope, None).0
+    }
+
+    /// Chained counterpart of [`Self::eval_program_tolerant`].
+    pub fn eval_program_chained_tolerant(
+        &mut self,
+        program: &Program,
+        scope: &mut Scope,
+        fallback: &Scope,
+    ) -> Vec<EvalError> {
+        self.eval_program_inner_tolerant(program, scope, Some(fallback))
+            .0
+    }
+
+    fn seed_constants(&self, scope: &mut Scope) {
         const PI: f64 = std::f64::consts::PI;
         for &(name, value) in [
             ("pi", PI),
@@ -271,12 +290,39 @@ impl Interpreter {
         {
             scope.vars.entry(name.to_string()).or_insert(value);
         }
+    }
 
+    fn eval_program_inner(
+        &mut self,
+        program: &Program,
+        scope: &mut Scope,
+        fb: Option<&Scope>,
+    ) -> Result<f64, EvalError> {
+        self.seed_constants(scope);
         let mut last = 0.0;
         for stmt in &program.0 {
             last = self.eval_stmt(stmt, scope, fb)?;
         }
         Ok(last)
+    }
+
+    /// Returns (collected errors, value of last successfully evaluated stmt).
+    fn eval_program_inner_tolerant(
+        &mut self,
+        program: &Program,
+        scope: &mut Scope,
+        fb: Option<&Scope>,
+    ) -> (Vec<EvalError>, f64) {
+        self.seed_constants(scope);
+        let mut errors = Vec::new();
+        let mut last = 0.0;
+        for stmt in &program.0 {
+            match self.eval_stmt(stmt, scope, fb) {
+                Ok(v) => last = v,
+                Err(e) => errors.push(e),
+            }
+        }
+        (errors, last)
     }
 
     fn eval_stmt(
@@ -320,6 +366,14 @@ impl Interpreter {
                 Some(v) => *v,
                 None => fb.and_then(|f| f.vars.get(name)).copied().unwrap_or(0.0),
             }),
+            Expr::Block(items) => {
+                // `;` sequencing: evaluate each item, yield the last value.
+                let mut last = 0.0;
+                for item in items {
+                    last = self.eval(item, scope, fb)?;
+                }
+                Ok(last)
+            }
             Expr::Assign(name, value) => {
                 let v = self.eval(value, scope, fb)?;
                 scope.set(name, v);
@@ -489,6 +543,51 @@ impl Interpreter {
             _ => {}
         }
 
+        // `assign(target, value)`: stores `value` into a variable or megabuf
+        // slot and yields the value (EEL idiom used inside expressions).
+        if name.eq_ignore_ascii_case("assign") {
+            if args.len() != 2 {
+                return Err(EvalError::Arity {
+                    name: name.to_string(),
+                    expected: "2".into(),
+                    actual: args.len(),
+                });
+            }
+            let value = self.eval(&args[1], scope, fb)?;
+            match &args[0] {
+                Expr::Var(var_name) => {
+                    scope.set(var_name, value);
+                    return Ok(value);
+                }
+                Expr::Call(fname, fargs)
+                    if fargs.len() == 1
+                        && matches!(
+                            fname.to_ascii_lowercase().as_str(),
+                            "megabuf" | "read_megabuf" | "gmegabuf" | "read_gmegabuf"
+                        ) =>
+                {
+                    let idx = mb_index(self.eval(&fargs[0], scope, fb)?);
+                    let global = matches!(
+                        fname.to_ascii_lowercase().as_str(),
+                        "gmegabuf" | "read_gmegabuf"
+                    );
+                    if global {
+                        self.gmegabuf.write(idx, value);
+                    } else {
+                        self.megabuf.write(idx, value);
+                    }
+                    return Ok(value);
+                }
+                _ => {
+                    return Err(EvalError::Arity {
+                        name: "assign".to_string(),
+                        expected: "variable or megabuf slot target".into(),
+                        actual: args.len(),
+                    });
+                }
+            }
+        }
+
         macro_rules! arg {
             ($i:literal) => {
                 self.eval(&args[$i], scope, fb)?
@@ -622,13 +721,17 @@ impl Interpreter {
                 arity!(2);
                 let x = arg!(0);
                 let n = arg!(1);
-                ((x.round() as i64) >> (n.round() as i64).max(0)) as f64
+                // Clamp the shift count into 0..=63: Rust panics on overflow
+                // in debug builds and EEL hosts mask counts anyway.
+                let n = (n.round() as i64).clamp(0, 63);
+                ((x.round() as i64) >> n) as f64
             }
             "shl" => {
                 arity!(2);
                 let x = arg!(0);
                 let n = arg!(1);
-                ((x.round() as i64) << (n.round() as i64).max(0)) as f64
+                let n = (n.round() as i64).clamp(0, 63);
+                ((x.round() as i64) << n) as f64
             }
             "bnot" => {
                 arity!(1);
@@ -819,6 +922,79 @@ mod tests {
     #[test]
     fn while_call_iterates_until_cond_falsy() {
         assert_var("i=0; while(i<4, i=i+1;);", "i", 4.0);
+    }
+
+    // ---- `;`-block arguments (multi-statement if arms) ----
+
+    #[test]
+    fn if_multi_statement_arms_sequence_and_select() {
+        // Both arms run several statements; only the chosen branch executes.
+        assert_var(
+            "n=0; m=0; r=if(above(1,2), n=n+1; n*10, m=m+5; m*100);",
+            "m",
+            5.0,
+        );
+        let sc = run("n=0; m=0; r=if(above(1,2), n=n+1; n*10, m=m+5; m*100);");
+        assert_eq!(sc.get("n"), 0.0, "untaken branch must stay lazy");
+        let sc = run("n=0; r=if(below(1,2), 7, n=n+9; n);");
+        assert_eq!(sc.get("r"), 7.0);
+        assert_eq!(sc.get("n"), 0.0);
+    }
+
+    #[test]
+    fn if_block_value_is_last_statement() {
+        assert_var("r=if(1, 2; 3; 4, 99);", "r", 4.0);
+        assert_var("r=if(0, 2; 3, 50; 60);", "r", 60.0);
+    }
+
+    #[test]
+    fn trailing_semicolon_in_block_tolerated() {
+        assert_var("r=if(1, 5; , 9);", "r", 5.0);
+    }
+
+    // ---- tolerant evaluation ----
+
+    #[test]
+    fn tolerant_eval_skips_bad_statements() {
+        let program = parse("a=1; b=foobar(a); c=a+1;").unwrap();
+        let mut scope = Scope::new();
+        let errors = Interpreter::new().eval_program_tolerant(&program, &mut scope);
+        assert_eq!(errors.len(), 1, "only the unknown call fails");
+        assert!(matches!(errors[0], EvalError::UnknownFunction(_)));
+        assert_eq!(scope.get("a"), 1.0);
+        assert_eq!(scope.get("c"), 2.0, "statements after the error still run");
+    }
+
+    // ---- assign(target, value) idiom ----
+
+    #[test]
+    fn assign_stores_into_variable_and_yields_value() {
+        assert_var("index = 0; index = assign(index, index+1);", "index", 1.0);
+        assert_var("r = assign(k, 42);", "k", 42.0);
+        assert_var("r = assign(k, 42);", "r", 42.0);
+    }
+
+    #[test]
+    fn assign_stores_into_megabuf_slots() {
+        assert_var(
+            "x = assign(gmegabuf(3), 9.5); y = read_gmegabuf(3);",
+            "y",
+            9.5,
+        );
+        assert_var("x = assign(gmegabuf(3), 9.5);", "x", 9.5);
+        assert_var("assign(megabuf(1), 4); x = read_megabuf(1);", "x", 4.0);
+    }
+
+    #[test]
+    fn tolerant_chained_eval_reports_errors() {
+        let program = parse("q1 = q1 * 2; x = missing_fn(3);").unwrap();
+        let mut scope = Scope::new();
+        let mut parent = Scope::new();
+        parent.set("q1", 4.0);
+        let errors =
+            Interpreter::new().eval_program_chained_tolerant(&program, &mut scope, &parent);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(scope.get("q1"), 8.0);
     }
 
     #[test]

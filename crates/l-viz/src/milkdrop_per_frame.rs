@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use milkdrop_engine::defaults::MILKDROP_DEFAULTS;
 use milkdrop_engine::math_expr::rewrite_buffer_expressions;
+use nseel2::Interpreter;
 use nseel2_to_wgsl::{
     render_geometry_contract_wgsl, render_per_frame_and_vertex_contract_wgsl,
     render_per_frame_contract_wgsl, GeometryModuleInfo, ShapeGpuSpec, WaveGpuSpec,
@@ -93,9 +94,32 @@ fn is_qvar(name: &str) -> bool {
 ///   to the nine warp params overwrite Q slots 32..40 — letting hosts skip
 ///   the CPU engine's per-vertex evaluation entirely.
 ///
+/// Q vars reset to ZERO each dispatch in this variant; prefer
+/// [`render_milkdrop_per_frame_wgsl_with_init`] so the MilkDrop every-frame
+/// Q reset starts from the real `per_frame_init` results.
+///
 /// Returns naga-ready WGSL targeting `Uniforms` @0 / Q storage @25.
 pub fn render_milkdrop_per_frame_wgsl(
     per_frame_src: &str,
+    preset_params: &HashMap<String, f32>,
+    per_vertex_src: Option<&str>,
+) -> Result<String, String> {
+    render_milkdrop_per_frame_wgsl_with_init(
+        per_frame_src,
+        None,
+        preset_params,
+        per_vertex_src,
+    )
+}
+
+/// Like [`render_milkdrop_per_frame_wgsl`], but runs `per_frame_init_src`
+/// once here and bakes the resulting q1..q32 into the module as the
+/// every-frame reset values (MilkDrop2's `q_values_after_init_code`
+/// semantics). Pass the preset's raw `per_frame_init_*` block.
+#[allow(clippy::too_many_arguments)]
+pub fn render_milkdrop_per_frame_wgsl_with_init(
+    per_frame_src: &str,
+    per_frame_init_src: Option<&str>,
     preset_params: &HashMap<String, f32>,
     per_vertex_src: Option<&str>,
 ) -> Result<String, String> {
@@ -105,6 +129,30 @@ pub fn render_milkdrop_per_frame_wgsl(
         .collect();
     for (name, value) in preset_params {
         seed_params.insert(name.to_ascii_lowercase(), *value as f64);
+    }
+
+    // Run the init program against a defaults+params scope and capture the
+    // Q pool it leaves behind; those values re-seed q1..q32 every dispatch.
+    if let Some(init_src) = per_frame_init_src {
+        if !init_src.trim().is_empty() {
+            let mut scope = nseel2::Scope::new();
+            for (k, v) in &seed_params {
+                scope.set(k, *v);
+            }
+            for i in 1..=32 {
+                let name = format!("q{i}");
+                if scope.get_opt(&name).is_none() {
+                    scope.set(&name, 0.0);
+                }
+            }
+            let program = nseel2::parse(&rewrite_buffer_expressions(init_src))
+                .map_err(|e| format!("nseel2 parse per_frame_init: {e}"))?;
+            Interpreter::new().eval_program_tolerant(&program, &mut scope);
+            for i in 1..=32 {
+                let name = format!("q{i}");
+                seed_params.insert(name.clone(), scope.get(&name));
+            }
+        }
     }
 
     let program = nseel2::parse(&rewrite_buffer_expressions(per_frame_src))
@@ -428,7 +476,8 @@ pub fn render_milkdrop_geometry_wgsl(
     // Validate before handing to a host.
     let module = naga::front::wgsl::parse_str(&info.wgsl).map_err(|e| {
         if std::env::var("L_VIZ_DUMP_WGSL").is_ok() {
-            let _ = std::fs::write("D:/code/github/t-viz/geo_fail.wgsl", &info.wgsl);
+            let dump = std::env::temp_dir().join("l_viz_geo_fail.wgsl");
+            let _ = std::fs::write(&dump, &info.wgsl);
         }
         format!("geometry WGSL parse failed: {e:?}")
     })?;
@@ -569,6 +618,27 @@ mod tests {
         // Center-vertex seeds and post-per-frame Q seeding.
         assert!(wgsl.contains("var x = 0.5;"));
         assert!(wgsl.contains("var warp = q_vars[38];"));
+    }
+
+    #[test]
+    fn init_aware_module_resets_q_to_init_values() {
+        let wgsl = render_milkdrop_per_frame_wgsl_with_init(
+            "q1 = q1 + 1.0; q2 = q1 * 2.0;",
+            Some("q1 = 7.0; base = 100.0;"),
+            &params(&[]),
+            None,
+        )
+        .expect("init-aware WGSL");
+        // The every-frame reset literals come from the init program.
+        assert!(wgsl.contains("var q1 = 7.0;"));
+        assert!(wgsl.contains("var q2 = 0.0;"));
+    }
+
+    #[test]
+    fn plain_module_defaults_q_reset_to_zero() {
+        let wgsl =
+            render_milkdrop_per_frame_wgsl("q1 = q1 + 1.0;", &params(&[]), None).unwrap();
+        assert!(wgsl.contains("var q1 = 0.0;"));
     }
 
     #[test]

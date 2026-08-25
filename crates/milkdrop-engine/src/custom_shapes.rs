@@ -95,8 +95,14 @@ pub fn evaluate_shapes(
                 local_vars.set(t_key, val);
             }
 
-            let _ =
-                interp.eval_program_chained(&shape_per_frame_prog[s_idx], &mut local_vars, context);
+            let errs = interp.eval_program_chained_tolerant(
+                &shape_per_frame_prog[s_idx],
+                &mut local_vars,
+                context,
+            );
+            for e in &errs {
+                tracing::warn!("custom shape {s_idx} per-frame statement error: {e}");
+            }
 
             shape_states[s_idx][inst] = local_vars.clone();
 
@@ -126,41 +132,42 @@ pub fn evaluate_shapes(
             let cx = fx * 2.0 - 1.0;
             let cy = fy * 2.0 - 1.0;
 
-            // Textured fills map the feedback texture around the shape
-            // center: the vertex offset from the center is rotated by
-            // tex_ang, scaled by tex_zoom, and re-centered at 0.5 — the
-            // same convention on both CPU and GPU paths.
-            let (tex_cos, tex_sin) = if ftextured {
-                (ftex_ang.cos(), ftex_ang.sin())
-            } else {
-                (1.0, 0.0)
-            };
-            let shape_uv = |vx: f64, vy: f64| -> [f32; 2] {
+            // MilkDrop's exact corner/UV conventions (the source marks them
+            // "DON'T TOUCH"): corners are rotated by ang + PI/4, the radius
+            // is used directly (no doubling), and textured UVs are computed
+            // from each corner's own angle as
+            //   uv = 0.5 + 0.5 * cos/sin(corner_angle) / tex_zoom (*aspectY on U).
+            const SHAPE_PHASE: f64 = std::f64::consts::FRAC_PI_4;
+            let corner_theta =
+                |j: usize| fang + SHAPE_PHASE + (j as f64) * 2.0 * std::f64::consts::PI / (fsides as f64);
+            let uv_theta =
+                |j: usize| ftex_ang + SHAPE_PHASE + (j as f64) * 2.0 * std::f64::consts::PI / (fsides as f64);
+            let corner_uv = |j: usize| -> [f32; 2] {
                 if !ftextured {
                     return [0.0, 0.0];
                 }
-                let dx = vx - cx;
-                let dy = vy - cy;
-                let u = 0.5 + (dx * tex_cos - dy * tex_sin) * ftex_zoom;
-                let v = 0.5 + (dx * tex_sin + dy * tex_cos) * ftex_zoom;
-                [u as f32, v as f32]
+                let t = uv_theta(j);
+                [
+                    (0.5 + 0.5 * t.cos() / ftex_zoom * aspecty) as f32,
+                    (0.5 + 0.5 * t.sin() / ftex_zoom) as f32,
+                ]
             };
 
             let center_vertex = GeometryVertex {
                 position: [cx as f32, cy as f32],
                 color: [fr as f32, fg as f32, fb as f32, fa as f32],
-                uv: shape_uv(cx, cy),
+                uv: if ftextured { [0.5, 0.5] } else { [0.0, 0.0] },
             };
 
             let mut perimeter = Vec::with_capacity(fsides);
             for j in 0..fsides {
-                let theta = fang + (j as f64) * 2.0 * std::f64::consts::PI / (fsides as f64);
-                let vx = cx + frad * 2.0 * theta.cos() * aspectx;
-                let vy = cy + frad * 2.0 * theta.sin() * aspecty;
+                let theta = corner_theta(j);
+                let vx = cx + frad * theta.cos() * aspectx;
+                let vy = cy + frad * theta.sin() * aspecty;
                 perimeter.push(GeometryVertex {
                     position: [vx as f32, vy as f32],
                     color: [fr2 as f32, fg2 as f32, fb2 as f32, fa2 as f32],
-                    uv: shape_uv(vx, vy),
+                    uv: corner_uv(j),
                 });
             }
 
@@ -205,7 +212,7 @@ pub fn evaluate_shapes(
                 for j in 0..=fsides {
                     let idx = j % fsides;
                     let inner_pos = perimeter[idx].position;
-                    let theta = fang + (idx as f64) * 2.0 * std::f64::consts::PI / (fsides as f64);
+                    let theta = corner_theta(idx);
                     let ox = (theta.cos() as f32) * thickness * aspectx as f32;
                     let oy = (theta.sin() as f32) * thickness * aspecty as f32;
                     border_vertices.push(GeometryVertex {
@@ -246,8 +253,7 @@ pub fn evaluate_shapes(
                     for j in 0..=fsides {
                         let idx = j % fsides;
                         let inner_pos = perimeter[idx].position;
-                        let theta =
-                            fang + (idx as f64) * 2.0 * std::f64::consts::PI / (fsides as f64);
+                        let theta = corner_theta(idx);
                         let ox = (theta.cos() as f32) * thick * aspectx as f32;
                         let oy = (theta.sin() as f32) * thick * aspecty as f32;
                         thick_vertices.push(GeometryVertex {

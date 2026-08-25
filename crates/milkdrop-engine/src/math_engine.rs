@@ -35,6 +35,10 @@ pub struct MathEngine {
     mid_att: f64,
     treble_att: f64,
     frame_count: f64,
+    /// q1..q32 as they stood after `per_frame_init` — MilkDrop re-seeds the
+    /// Q pool from these values at the START of every frame
+    /// (`LoadPerFrameEvallibVars`: `var_pf_q[i] = q_values_after_init_code[i]`).
+    q_values_after_init: [f64; 32],
     custom_wave_states: [Scope; 4],
     custom_shape_init_states: Vec<Scope>,
     custom_shape_states: Vec<Vec<Scope>>,
@@ -70,6 +74,7 @@ impl MathEngine {
         [[f64; 8]; 4],
         [Scope; 4],
         Vec<Scope>,
+        [f64; 32],
     ) {
         let per_frame_prog = parse_program_block(eq.per_frame);
         let per_vertex_prog = parse_program_block(eq.per_vertex);
@@ -116,9 +121,17 @@ impl MathEngine {
         }
 
         let per_frame_init_prog = parse_program_block(eq.per_frame_init);
-        Interpreter::new()
-            .eval_program(&per_frame_init_prog, &mut context)
-            .unwrap_or(0.0);
+        let init_errors = Interpreter::new()
+            .eval_program_tolerant(&per_frame_init_prog, &mut context);
+        for e in &init_errors {
+            tracing::warn!("per_frame_init statement error: {e}");
+        }
+
+        // Capture the Q pool as the init code left it: this snapshot re-seeds
+        // q1..q32 at the start of every frame (MilkDrop2 semantics).
+        let q_values_after_init = std::array::from_fn(|i| {
+            context.get_opt(&format!("q{}", i + 1)).unwrap_or(0.0)
+        });
 
         let mut custom_wave_t_vars = [[0.0; 8]; 4];
         let mut custom_wave_states = [Scope::new(), Scope::new(), Scope::new(), Scope::new()];
@@ -126,9 +139,14 @@ impl MathEngine {
 
         for w_idx in 0..4 {
             let wave_init_prog = parse_program_block(&eq.custom_wave_init[w_idx]);
-            Interpreter::new()
-                .eval_program_chained(&wave_init_prog, &mut custom_wave_states[w_idx], &context)
-                .unwrap_or(0.0);
+            let errs = Interpreter::new().eval_program_chained_tolerant(
+                &wave_init_prog,
+                &mut custom_wave_states[w_idx],
+                &context,
+            );
+            for e in &errs {
+                tracing::warn!("custom wave {w_idx} init statement error: {e}");
+            }
             for i in 1..=8 {
                 let t_name = format!("t{}", i);
                 custom_wave_t_vars[w_idx][i - 1] = custom_wave_states[w_idx].get(&t_name);
@@ -137,9 +155,14 @@ impl MathEngine {
 
         for (s_idx, state) in custom_shape_init_states.iter_mut().enumerate().take(4) {
             let shape_init_prog = parse_program_block(&eq.custom_shape_init[s_idx]);
-            Interpreter::new()
-                .eval_program_chained(&shape_init_prog, state, &context)
-                .unwrap_or(0.0);
+            let errs = Interpreter::new().eval_program_chained_tolerant(
+                &shape_init_prog,
+                state,
+                &context,
+            );
+            for e in &errs {
+                tracing::warn!("custom shape {s_idx} init statement error: {e}");
+            }
         }
 
         (
@@ -152,6 +175,7 @@ impl MathEngine {
             custom_wave_t_vars,
             custom_wave_states,
             custom_shape_init_states,
+            q_values_after_init,
         )
     }
 
@@ -245,6 +269,7 @@ impl MathEngine {
             custom_wave_t_vars,
             custom_wave_states,
             custom_shape_init_states,
+            q_values_after_init,
         ) = Self::build_programs(&eqs, &initial_params);
 
         let interpreter = match rand_seed {
@@ -267,6 +292,7 @@ impl MathEngine {
             mid_att: 0.0,
             treble_att: 0.0,
             frame_count: 0.0,
+            q_values_after_init,
             custom_wave_states,
             custom_shape_init_states,
             custom_shape_states,
@@ -312,6 +338,7 @@ impl MathEngine {
             custom_wave_t_vars,
             custom_wave_states,
             custom_shape_init_states,
+            q_values_after_init,
         ) = Self::build_programs(&eqs, &initial_params);
 
         self.per_frame_prog = per_frame_prog;
@@ -323,6 +350,7 @@ impl MathEngine {
         self.custom_wave_t_vars = custom_wave_t_vars;
         self.custom_wave_states = custom_wave_states;
         self.custom_shape_init_states = custom_shape_init_states;
+        self.q_values_after_init = q_values_after_init;
         self.custom_shape_states = vec![Vec::new(); 4];
         self.params = initial_params;
         self.bass_att = 0.0;
@@ -384,7 +412,10 @@ impl MathEngine {
         self.context.set("resolution_w", w);
         self.context.set("resolution_h", h);
 
-        // Reset standard parameters to default / preset initial values
+        // Reset standard parameters to default / preset initial values.
+        // Aliases mirror MilkDrop's preset-key ↔ per-frame-variable pairs:
+        // `wave_a`↔`fWaveAlpha`, `fdecay`↔`decay`, `fwavenwaveparam`↔
+        // `fWaveParam`, `bwaveusedots`↔`bWaveDots`.
         for &(name, def) in crate::defaults::MILKDROP_DEFAULTS {
             let val = if name == "wave_a" {
                 self.params
@@ -398,6 +429,18 @@ impl MathEngine {
                     .or_else(|| self.params.get("fdecay"))
                     .copied()
                     .unwrap_or(def as f32) as f64
+            } else if name == "fwavenwaveparam" {
+                self.params
+                    .get("fwaveparam")
+                    .or_else(|| self.params.get("fwavenwaveparam"))
+                    .copied()
+                    .unwrap_or(def as f32) as f64
+            } else if name == "bwaveusedots" {
+                self.params
+                    .get("bwavedots")
+                    .or_else(|| self.params.get("bwaveusedots"))
+                    .copied()
+                    .unwrap_or(def as f32) as f64
             } else {
                 self.params.get(name).copied().unwrap_or(def as f32) as f64
             };
@@ -408,6 +451,22 @@ impl MathEngine {
             if name == "wave_a" {
                 self.context.set("fwavealpha", val);
             }
+            if name == "fwavenwaveparam" {
+                // Per-frame equations read/write `wave_mystery`; seed it from
+                // the preset value so per-frame writes win naturally.
+                self.context.set("wave_mystery", val);
+            }
+            if name == "bwaveusedots" {
+                self.context.set("bwavedots", val);
+                self.context.set("wave_usedots", val);
+            }
+        }
+
+        // MilkDrop2 resets q1..q32 to their init-code values at the START of
+        // every frame (LoadPerFrameEvallibVars), so per-frame accumulators
+        // restart each frame while user variables persist.
+        for (i, qv) in self.q_values_after_init.iter().enumerate() {
+            self.context.set(&format!("q{}", i + 1), *qv);
         }
 
         // meshx/meshy for per-vertex context
@@ -415,10 +474,15 @@ impl MathEngine {
         self.context.set("meshy", 24.0);
 
         // Run per_frame equations on the nseel2 substrate (real loop/while,
-        // megabuf storage, full builtin set).
-        let _ = self
+        // megabuf storage, full builtin set). Tolerant: a statement that
+        // fails at eval time is logged and skipped instead of aborting the
+        // whole block — matching the WGSL backend's per-expression behavior.
+        let errors = self
             .interpreter
-            .eval_program(&self.per_frame_prog, &mut self.context);
+            .eval_program_tolerant(&self.per_frame_prog, &mut self.context);
+        for e in &errors {
+            tracing::warn!("per_frame statement error: {e}");
+        }
     }
     pub fn get_param_float(&self, name: &str, default: f64) -> f64 {
         let name_lower = name.to_lowercase();
@@ -953,15 +1017,19 @@ mod tests {
             ..Default::default()
         };
 
-        // Frame 1
+        // Frame 1 — lines are tessellated to 2n-1 = 7 points; original
+        // samples sit at even indices.
         engine.run_per_frame(&features, 1.0, 0.016, (800, 600));
         let mut vertices = Vec::new();
         let mut draw_calls = Vec::new();
         engine.evaluate_custom_geometry(&features, &mut vertices, &mut draw_calls);
 
-        assert_eq!(vertices.len(), 4);
+        assert_eq!(vertices.len(), 7);
         assert!((vertices[0].position[0] - 17.0).abs() < 1e-6);
-        assert!((vertices[3].position[0] - 23.0).abs() < 1e-6);
+        assert!((vertices[6].position[0] - 23.0).abs() < 1e-6);
+        // Midpoints carry the left sample's position value through the mix;
+        // spot-check that sample 1 lands at index 2.
+        assert!((vertices[2].position[0] - 19.0).abs() < 1e-6);
 
         // Frame 2
         vertices.clear();
@@ -969,9 +1037,86 @@ mod tests {
         engine.run_per_frame(&features, 2.0, 0.016, (800, 600));
         engine.evaluate_custom_geometry(&features, &mut vertices, &mut draw_calls);
 
-        assert_eq!(vertices.len(), 4);
+        assert_eq!(vertices.len(), 7);
         assert!((vertices[0].position[0] - 25.0).abs() < 1e-6);
-        assert!((vertices[3].position[0] - 31.0).abs() < 1e-6);
+        assert!((vertices[6].position[0] - 31.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn q_vars_reset_to_init_values_every_frame() {
+        let init = vec!["q1 = 7.0".to_string(), "base = 100.0".to_string()];
+        let per_frame = vec![
+            "q1 = q1 + 1.0;".to_string(),
+            "base = base + 1.0;".to_string(),
+        ];
+        let mut engine = MathEngine::new(
+            &init,
+            &per_frame,
+            &empty_strings(),
+            &empty_vecs(),
+            &empty_vecs(),
+            &empty_vecs(),
+            &empty_vecs(),
+            &empty_vecs(),
+            HashMap::new(),
+        );
+        let features = crate::EngineAudio::default();
+        for frame in 1..=3 {
+            engine.run_per_frame(&features, frame as f32, 0.016, (800, 600));
+            // Q restarts from the init value every frame...
+            assert_eq!(engine.get_q_values()[0], 8.0, "frame {frame}");
+            // ...while plain user variables persist across frames.
+            let base = engine.context_scope().get("base");
+            assert_eq!(base, 100.0 + frame as f64, "frame {frame}");
+        }
+    }
+
+    #[test]
+    fn preset_wave_param_and_dots_aliases_resolve() {
+        let mut initial = HashMap::new();
+        initial.insert("fwaveparam".to_string(), 0.5);
+        initial.insert("bwavedots".to_string(), 1.0);
+        let mut engine = MathEngine::new(
+            &empty_strings(),
+            &empty_strings(),
+            &empty_strings(),
+            &empty_vecs(),
+            &empty_vecs(),
+            &empty_vecs(),
+            &empty_vecs(),
+            &empty_vecs(),
+            initial,
+        );
+        let features = crate::EngineAudio::default();
+        engine.run_per_frame(&features, 1.0, 0.016, (800, 600));
+        let ctx = engine.context_scope();
+        // fWaveParam reaches the builtin wave under both spellings.
+        assert_eq!(ctx.get_opt("fwavenwaveparam"), Some(0.5));
+        assert_eq!(ctx.get_opt("wave_mystery"), Some(0.5));
+        // bWaveDots reaches the flag the builtin wave reads.
+        assert_eq!(ctx.get_opt("bwaveusedots"), Some(1.0));
+        assert_eq!(ctx.get_opt("wave_usedots"), Some(1.0));
+    }
+
+    #[test]
+    fn per_frame_write_to_wave_mystery_wins_over_preset() {
+        let mut initial = HashMap::new();
+        initial.insert("fwaveparam".to_string(), 0.5);
+        let pf = vec!["wave_mystery = wave_mystery * -2.0;".to_string()];
+        let mut engine = MathEngine::new(
+            &empty_strings(),
+            &pf,
+            &empty_strings(),
+            &empty_vecs(),
+            &empty_vecs(),
+            &empty_vecs(),
+            &empty_vecs(),
+            &empty_vecs(),
+            initial,
+        );
+        let features = crate::EngineAudio::default();
+        engine.run_per_frame(&features, 1.0, 0.016, (800, 600));
+        assert_eq!(engine.context_scope().get_opt("wave_mystery"), Some(-1.0));
     }
 
     fn empty_vecs() -> [Vec<String>; 4] {
@@ -1044,8 +1189,9 @@ mod tests {
         for _ in 0..5 {
             engine.run_per_frame(&features, 0.0, 0.016, (800, 600));
         }
-        // After running, q1 should be 5 and bass_att should be > 0
-        assert_eq!(engine.get_q_values()[0], 5.0);
+        // MilkDrop2 resets q1..q32 to their init values every frame, so the
+        // accumulator restarts: q1 is 1 after EVERY frame (not 5).
+        assert_eq!(engine.get_q_values()[0], 1.0);
         assert!(engine.bass_att > 0.0);
 
         // Reinit — q1 should reset to 0 + 1 = 1 (q1 starts at default 0),

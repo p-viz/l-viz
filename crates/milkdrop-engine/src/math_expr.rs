@@ -183,6 +183,13 @@ pub fn rewrite_buffer_expressions(eq: &str) -> String {
                         let rhs_end = find_rhs_end(&s, rhs_start);
                         let rhs_expr = s[rhs_start..rhs_end].trim().to_string();
 
+                        if rhs_expr.is_empty() {
+                            // Whole-RHS-commented equation (`lhs = //…`):
+                            // nothing to store; drop the construct.
+                            s.replace_range(i..rhs_end, "0");
+                            continue;
+                        }
+
                         let replacement = if is_global {
                             format!("assign_gmegabuf({}, {})", idx_expr, rhs_expr)
                         } else {
@@ -231,6 +238,12 @@ pub fn rewrite_buffer_expressions(eq: &str) -> String {
 
                 let replacement = if is_assign {
                     let rhs_expr = s[next_idx + 1..end_idx].trim().to_string();
+                    if rhs_expr.is_empty() {
+                        // Whole-RHS-commented equation: drop the construct.
+                        s.replace_range(base_start..end_idx, "0");
+                        i = base_start;
+                        continue;
+                    }
                     if is_global {
                         format!("assign_gmegabuf({}, {})", idx_expr, rhs_expr)
                     } else if idx_expr.is_empty() {

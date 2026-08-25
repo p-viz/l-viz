@@ -237,10 +237,65 @@ The first compute migration step exists end-to-end:
     textured variant. Gate: the golden-diff fixture now sets
     `textured=1 tex_zoom=1.3 tex_ang=0.7` and compares the full 8-float
     stream — positions, colors AND UVs — GPU ≡ CPU ≤1e-3.
+- **MilkDrop-fidelity pass landed (2026-08-26):** end-to-end audit against
+  MilkDrop2 (`vis_milk2`) + projectM sources fixed a batch of parse/codegen/
+  math divergences. Both CPU engine and WGSL kernels changed together, so
+  golden-diff parity holds throughout.
+  - EEL substrate: `;`-sequenced statements inside call arguments now parse
+    into `Expr::Block` (the multi-statement `if(cond, a;b, c)` idiom) instead
+    of flattening into extra arguments; `if`/`loop`/`while` accept blocks;
+    `assign(target, value)` (variable or megabuf slot) is a real builtin;
+    `shl/shr` clamp shift counts (debug panics); evaluation is TOLERANT per
+    top-level statement (`eval_program[_chained]_tolerant`) — an eval error
+    skips one statement instead of aborting the block, matching codegen.
+    Whole-corpus effect: 95 presets that silently lost their entire
+    per-frame/per-pixel block now run with ZERO statement-level errors.
+  - Statement-level `if` lowers to real WGSL `if/else` (branch assignments
+    store, untaken branch lazy) instead of `select()`; `exec2..5` emit their
+    earlier arguments as statements so stores survive; `assign(...)` stores.
+  - Q semantics matched to MilkDrop2: `per_frame_init` results are captured
+    and q1..q32 RE-SEED from them at the start of every frame, both paths
+    (`q_values_after_init_code` parity). GPU modules bake the init values as
+    literals; hosts compose via the new
+    `render_milkdrop_per_frame_wgsl_with_init(per_frame, per_frame_init,
+    params, per_vertex)` facade (the old entry point resets Q to zero).
+    Presets using q-accumulators now restart each frame, as in MilkDrop2.
+  - Builtin-wave parameter aliases fixed: preset `fWaveParam` reaches
+    `fwavenwaveparam`/`wave_mystery`, preset `bWaveDots` reaches
+    `bwaveusedots`/`wave_useddots`, and the per-frame spellings
+    (`wave_mystery/wave_usedots/wave_thick/wave_additive/wave_brighten`)
+    override the baked flags (first-present-wins).
+  - Custom-shape geometry matches MilkDrop's marked conventions: corners
+    rotated by `ang + PI/4`, radius used directly (the erroneous ×2 is gone),
+    textured UVs computed per corner as `0.5 ± 0.5·cos/sin(tex_ang + PI/4 +
+    t·2π)/tex_zoom` (U scaled by aspectY) instead of position-offset×zoom.
+    Identical formulas in CPU `evaluate_shapes` and the shape exec kernels.
+  - Builtin wave mode 0 closes its circle (1/(n−1) angle step + duplicated
+    vertex 0 → smoothed count 481), and the GPU kernel's mode 5 regained the
+    cross-product terms matching the CPU port.
+  - Custom waves tessellate like `SmoothWave`: line waves emit 2n−1 vertices
+    (Catmull-Rom over positions; midpoints carry the left point's color),
+    dots stay unsmoothed — CPU and `wave_exec_N` alike. **Consumer note:**
+    draw counts for non-dot custom waves double (samples → 2·samples−1);
+    dual-mode plans derive from CPU draw calls automatically, flip-mode
+    synthesizers must use the same formula. Builtin circle counts likewise
+    become 2n−1+1 after smoothing.
+  - Rewriter drops whole-RHS-commented equations (`lhs = //…`) instead of
+    emitting malformed `assign_megabuf` calls; per-vertex exec declares its
+    program's user variables (fixes naga failures on scratch names).
 - Remaining beyond P3: none for the equation hot path — per-frame,
   per-vertex, custom waves, custom shapes, builtin wave and motion vectors
   all execute against the contract on the GPU behind the flag, with the
   CPU MathEngine retained as the flag-off authority and parity reference.
+  Known remaining fidelity gaps vs MilkDrop2 (documented decisions, revisit
+  opportunistically): modulate-alpha-by-volume keeps alpha at vol≥end and
+  skips mode 3 (reference multiplies then clamps, all modes; mode 1 also
+  lacks its ×1.25); `rand()` is continuous rather than integer-modulo and
+  uses a different sequence than the CPU RNG; motion vectors use an analytic
+  zoom/dx/dy/rot displacement instead of inverse propagation through the
+  warp mesh; `progress`/`frame` are approximated (`fract(time)` /
+  `time·fps`) in compute modules; per-frame writes to `fshader` gate only
+  the CPU builtin wave (GPU bakes it at composition time).
 
 ## 3. Part A — Input Uniforms (`Uniforms`)
 

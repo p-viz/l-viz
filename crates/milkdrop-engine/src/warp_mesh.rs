@@ -52,7 +52,9 @@ pub fn generate_warp_mesh(
 
         // Reads chain to the parent scope; writes stay vertex-local.
         let mut interp = nseel2::Interpreter::new();
-        let _ = interp.eval_program_chained(per_vertex_prog, &mut local, context);
+        for e in interp.eval_program_chained_tolerant(per_vertex_prog, &mut local, context) {
+            tracing::warn!("per_vertex statement error: {e}");
+        }
 
         // Propagate per_vertex writes back to the parent scope so that
         // warp parameter changes (zoom, rot, dx, dy, sx, sy, cx, cy, warp)

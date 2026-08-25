@@ -403,21 +403,39 @@ impl Parser {
         if self.peek() == Some(&Tok::RParen) {
             return Ok(Vec::new());
         }
-        let mut args = vec![self.assign()?];
-        // NS-EEL2 shaders separate call arguments with `,` and often runs of
-        // `;` (embedded statement bodies, e.g. the multi-statement arms of
-        // `if (cond, then; else)`). Skip any run of separators.
+        let mut args = vec![self.arg()?];
         loop {
+            // Arguments are separated by `,`. A run of `,` is tolerated
+            // (empty argument degrades to nothing rather than an error).
             let mut advanced = false;
-            while self.eat(&Tok::Comma) || self.eat(&Tok::Semi) {
+            while self.eat(&Tok::Comma) {
                 advanced = true;
             }
             if !advanced || self.peek() == Some(&Tok::RParen) {
                 break;
             }
-            args.push(self.assign()?);
+            args.push(self.arg()?);
         }
         Ok(args)
+    }
+
+    /// One call argument. Semicolons sequence statements WITHIN the argument:
+    /// `if (cond, a; b, c)` parses as `if(cond, Block[a, b], c)` — the EEL
+    /// idiom for multi-statement branches (projectM-eval parity).
+    fn arg(&mut self) -> Result<Expr, ParseError> {
+        let mut items = vec![self.assign()?];
+        while self.eat(&Tok::Semi) {
+            // Tolerate a trailing `;` before `,` or `)` (empty tail item).
+            if matches!(self.peek(), Some(Tok::RParen) | Some(Tok::Comma)) {
+                break;
+            }
+            items.push(self.assign()?);
+        }
+        if items.len() == 1 {
+            Ok(items.pop().expect("checked len"))
+        } else {
+            Ok(Expr::Block(items))
+        }
     }
 }
 

@@ -13,6 +13,17 @@ fn normalize_mystery(val: f64) -> f64 {
     }
 }
 
+/// Boolean read across alias names: the FIRST present key wins (later names
+/// are fallbacks, typically the always-seeded preset-flag spelling).
+fn flag_of(context: &nseel2::Scope, names: &[&str]) -> bool {
+    for name in names {
+        if let Some(v) = context.get_opt(name) {
+            return v != 0.0;
+        }
+    }
+    false
+}
+
 fn smooth_wave(input_vertices: &[[f64; 2]], samples: usize) -> Vec<[f64; 2]> {
     if input_vertices.is_empty() {
         return Vec::new();
@@ -158,19 +169,20 @@ pub fn evaluate_builtin_wave(
     let wave_x = scope_get_or(context, "wave_x", 0.5);
     let wave_y = scope_get_or(context, "wave_y", 0.5);
     let wave_scale = scope_get_or(context, "fwavescale", 1.0);
+    // `wave_mystery` is the per-frame-writable name MilkDrop exposes (seeded
+    // from fWaveParam); check it first so per-frame writes win over the baked
+    // preset parameter.
     let mut wave_mystery = scope_get_or(
         context,
-        "fwavenwaveparam",
-        scope_get_or(context, "wave_mystery", 0.0),
+        "wave_mystery",
+        scope_get_or(context, "fwavenwaveparam", 0.0),
     );
-    let b_maximize = scope_get_or(context, "bmaximizewavecolor", 1.0) != 0.0;
-    let b_additive = scope_get_or(
-        context,
-        "badditivewaves",
-        scope_get_or(context, "badditivewave", 0.0),
-    ) != 0.0;
-    let b_dots = scope_get_or(context, "bwaveusedots", 0.0) != 0.0;
-    let b_wave_thick = scope_get_or(context, "bwavethick", 0.0) != 0.0;
+    let b_maximize = flag_of(context, &["wave_brighten", "bmaximizewavecolor"]);
+    // Additive/dots/thick have per-frame spellings (`wave_additive`,
+    // `wave_usedots`, `wave_thick`) that must override the baked preset flags.
+    let b_additive = flag_of(context, &["wave_additive", "badditivewaves", "badditivewave"]);
+    let b_dots = flag_of(context, &["wave_usedots", "bwavedots", "bwaveusedots"]);
+    let b_wave_thick = flag_of(context, &["wave_thick", "bwavethick"]);
     let b_mod_alpha = scope_get_or(context, "bmodwavealphabyvolume", 0.0) != 0.0;
     let wave_smoothing = scope_get_or(context, "fwavesmoothing", 0.75).clamp(0.0, 1.0);
     let time = scope_get_or(context, "time", 0.0);
@@ -294,7 +306,9 @@ pub fn evaluate_builtin_wave(
             // Circle
             let samples = 240;
             let sample_offset = (480 - samples) / 2;
-            let inverse_samples = 1.0 / samples as f64;
+            // MilkDrop divides by n-1 and duplicates vertex 0 afterwards so
+            // the smoothed line strip closes seamlessly.
+            let inverse_samples = 1.0 / (samples - 1) as f64;
 
             for i in 0..samples {
                 let mut radius = 0.5 + 0.4 * pcm_data_r[i + sample_offset] + wave_mystery;
@@ -310,6 +324,9 @@ pub fn evaluate_builtin_wave(
                 let x = radius * angle.cos() * aspectx + m_wave_x;
                 let y = radius * angle.sin() * aspecty + m_wave_y;
                 wave1_raw.push([x, y]);
+            }
+            if let Some(first) = wave1_raw.first().copied() {
+                wave1_raw.push(first);
             }
         }
         1 => {
