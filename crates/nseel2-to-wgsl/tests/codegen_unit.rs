@@ -61,9 +61,13 @@ fn lowers_pow_log10_int() {
 
 #[test]
 fn rand_uses_rng_helper() {
+    // EEL semantics: random integer modulo x → floor of the unit variate.
     let s = stmts("x=rand(10);");
-    assert_eq!(s[0], "vars.x = (_rand_next() * (10.0));");
-    assert_eq!(stmts("x=rand(1,2);")[0], "vars.x = (_rand_next() * (1.0));");
+    assert_eq!(s[0], "vars.x = floor(_rand_next() * (10.0));");
+    assert_eq!(
+        stmts("x=rand(1,2);")[0],
+        "vars.x = floor(_rand_next() * (1.0));"
+    );
     assert_eq!(stmts("x=rand();")[0], "vars.x = _rand_next();");
 }
 
@@ -89,7 +93,10 @@ fn loop_body_is_emitted() {
 
 #[test]
 fn rand_variants() {
-    assert_eq!(stmts("x=rand(10);")[0], "vars.x = (_rand_next() * (10.0));");
+    assert_eq!(
+        stmts("x=rand(10);")[0],
+        "vars.x = floor(_rand_next() * (10.0));"
+    );
 }
 
 // ---- `;`-block arguments lower to real WGSL branches ----

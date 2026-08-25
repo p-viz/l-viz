@@ -283,19 +283,39 @@ The first compute migration step exists end-to-end:
   - Rewriter drops whole-RHS-commented equations (`lhs = //…`) instead of
     emitting malformed `assign_megabuf` calls; per-vertex exec declares its
     program's user variables (fixes naga failures on scratch names).
+- **P1 fidelity batch landed (2026-08-26, afternoon):** three more
+  reference-parity fixes across CPU engine + WGSL kernels.
+  - Builtin-wave alpha matches `DrawWave` exactly now: wave color is clamped
+    to [0,1] before processing; mode 1 gets its ×1.25 boost; and
+    modulate-alpha-by-volume multiplies by the UNCLAMPED
+    `(vol-start)/(end-start)` ratio then clamps — loud passages push alpha
+    toward 1 instead of holding stale values, and mode 3 participates like
+    every other mode.
+  - `rand(x)` returns a random INTEGER in `[0, x)` (EEL "random integer
+    modulo x"), both in the interpreter and in emitted WGSL
+    (`floor(_rand_next() * x)`); sequences remain deterministic via seeds,
+    and still differ between CPU xorshift and GPU PCG by design.
+  - Motion vectors rebuilt to `DrawMotionVectors` conventions: inset grid at
+    `(i+0.25)/(n+frac+0.25−1)` with fractional mv_x/mv_y folded into the
+    denominator (counts clamped 64×48, fractions clamped [0,1]), mv_dx adds
+    while mv_dy SUBTRACTS, out-of-range vectors collapse to zero-length
+    segments (pair count stays mx·my so GPU plan synthesis stays exact),
+    trails point AGAINST the flow (where the pixel came from), sub-texel
+    trails stretch to one texel of resolution_w, and positions map straight
+    to NDC without aspect correction.
 - Remaining beyond P3: none for the equation hot path — per-frame,
   per-vertex, custom waves, custom shapes, builtin wave and motion vectors
   all execute against the contract on the GPU behind the flag, with the
   CPU MathEngine retained as the flag-off authority and parity reference.
   Known remaining fidelity gaps vs MilkDrop2 (documented decisions, revisit
-  opportunistically): modulate-alpha-by-volume keeps alpha at vol≥end and
-  skips mode 3 (reference multiplies then clamps, all modes; mode 1 also
-  lacks its ×1.25); `rand()` is continuous rather than integer-modulo and
-  uses a different sequence than the CPU RNG; motion vectors use an analytic
-  zoom/dx/dy/rot displacement instead of inverse propagation through the
-  warp mesh; `progress`/`frame` are approximated (`fract(time)` /
-  `time·fps`) in compute modules; per-frame writes to `fshader` gate only
-  the CPU builtin wave (GPU bakes it at composition time).
+  opportunistically): the texsize alpha ladders follow projectM's ≤-ladder
+  form rather than MilkDrop2's exact-match switches (sensible at modern
+  non-power-of-two sizes); motion-vector propagation uses the analytic
+  inverse of the first-order warp flow rather than bilinear interpolation of
+  a real warp mesh (D-02 keeps the mesh a static quad); `progress`/`frame`
+  are approximated (`fract(time)` / `time·fps`) in compute modules; and
+  per-frame writes to `fshader` gate only the CPU builtin wave (GPU bakes it
+  at composition time).
 
 ## 3. Part A — Input Uniforms (`Uniforms`)
 

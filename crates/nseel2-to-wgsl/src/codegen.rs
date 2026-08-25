@@ -682,7 +682,7 @@ fn call(name: &str, args: &[Expr]) -> Result<String, GenError> {
         "rand" => {
             if let Some(a0) = args.first() {
                 let n = expr(a0)?;
-                write!(out, "(_rand_next() * ({n}))").unwrap();
+                write!(out, "floor(_rand_next() * ({n}))").unwrap();
             } else {
                 write!(out, "_rand_next()").unwrap();
             }
@@ -1256,7 +1256,7 @@ fn call_local(name: &str, args: &[Expr]) -> Result<String, GenError> {
         "rand" => {
             if let Some(a0) = args.first() {
                 let n = expr_local(a0)?;
-                write!(out, "(_rand_next() * ({n}))").unwrap();
+                write!(out, "floor(_rand_next() * ({n}))").unwrap();
             } else {
                 write!(out, "_rand_next()").unwrap();
             }
@@ -3060,9 +3060,10 @@ fn builtin_wave_exec(base_vtx: u32) {
     if (wave_a_in <= 0.0) { return; }
 
     let mode = u32(max(trunc(geom_consts[16]), 0.0)) % 16u;
-    var cr = geom_consts[17];
-    var cg = geom_consts[18];
-    var cb = geom_consts[19];
+    // Wave color is clamped to [0,1] before any processing (DrawWave parity).
+    var cr = clamp(geom_consts[17], 0.0, 1.0);
+    var cg = clamp(geom_consts[18], 0.0, 1.0);
+    var cb = clamp(geom_consts[19], 0.0, 1.0);
     let wave_x = geom_consts[20];
     let wave_y = geom_consts[21];
     let wave_scale = geom_consts[2];
@@ -3087,17 +3088,18 @@ fn builtin_wave_exec(base_vtx: u32) {
         var am = 0.44;
         if (texsize <= 256.0) { am = 0.075; } else if (texsize <= 512.0) { am = 0.15; } else if (texsize <= 1024.0) { am = 0.22; } else if (texsize <= 2048.0) { am = 0.33; }
         final_alpha *= am * 1.3 * pow(geom_consts[35], 2.0);
+    } else if (mode == 1u) {
+        // MilkDrop boosts the spiral's alpha before volume modulation.
+        final_alpha *= 1.25;
     }
 
-    if ((geom_consts[29] != 0.0) && (mode != 3u)) {
+    // Modulate opacity by volume: multiply by the UNCLAMPED ratio, then
+    // clamp below — loud passages push alpha toward 1 in every mode.
+    if (geom_consts[29] != 0.0) {
         let vol = geom_consts[33];
         let startv = geom_consts[31];
         let endv = geom_consts[32];
-        if (vol <= startv) {
-            final_alpha = 0.0;
-        } else if (vol < endv) {
-            final_alpha *= (vol - startv) / (endv - startv);
-        }
+        final_alpha *= (vol - startv) / (endv - startv);
     }
     final_alpha = clamp(final_alpha, 0.0, 1.0);
 
@@ -3380,16 +3382,31 @@ fn builtin_wave_exec(base_vtx: u32) {
 }
 "#;
 
-/// Hand-written WGSL port of motion vectors: parametric lines over an
-/// mv_x × mv_y grid. Warp displacements read the nine per-frame params from
-/// the q storage (slots 32..40 are exactly dx,dy,cx,cy,sx,sy,warp,zoom,rot).
+/// Hand-written WGSL port of motion vectors, matching MilkDrop's
+/// `DrawMotionVectors`: inset grid positions with fractional counts folded
+/// into the denominator, reverse-direction trails scaled by mv_l with a
+/// one-texel minimum length, and out-of-range vectors collapsed to
+/// zero-length segments so the pair count stays mx*my (plan parity with the
+/// CPU emitter). Runtime warp params read the Q storage (slots 32..40 are
+/// exactly dx,dy,cx,cy,sx,sy,warp,zoom,rot).
 const MOTION_VECTORS_WGSL: &str = r#"
 fn motion_vectors_exec(base_vtx: u32) {
     let mv_a = geom_consts[46];
-    if (mv_a <= 0.0) { return; }
-    let mx = u32(max(trunc(geom_consts[40]), 0.0));
-    let my = u32(max(trunc(geom_consts[41]), 0.0));
-    if ((mx == 0u) || (my == 0u)) { return; }
+    if (mv_a < 0.001) { return; }
+    let mv_x_raw = max(geom_consts[40], 0.0);
+    let mv_y_raw = max(geom_consts[41], 0.0);
+    var n_xf = trunc(mv_x_raw);
+    var n_yf = trunc(mv_y_raw);
+    var frac_x = mv_x_raw - n_xf;
+    var frac_y = mv_y_raw - n_yf;
+    if (n_xf > 64.0) { n_xf = 64.0; frac_x = 0.0; }
+    if (n_yf > 48.0) { n_yf = 48.0; frac_y = 0.0; }
+    // Reference clamps the fractional remainders into [0,1].
+    frac_x = clamp(frac_x, 0.0, 1.0);
+    frac_y = clamp(frac_y, 0.0, 1.0);
+    if ((n_xf < 1.0) || (n_yf < 1.0)) { return; }
+    let mx = u32(n_xf);
+    let my = u32(n_yf);
     let mv_l = geom_consts[42];
     let mr = geom_consts[43];
     let mg = geom_consts[44];
@@ -3405,35 +3422,66 @@ fn motion_vectors_exec(base_vtx: u32) {
     let rot = q_vars[40];
     let mv_dx = geom_consts[47];
     let mv_dy = geom_consts[48];
-    let aspectx = geom_consts[0];
-    let aspecty = geom_consts[1];
+
+    // Minimum trail length: one texel of the render target.
+    let min_len = 1.0 / max(geom_consts[3], 1.0);
 
     var vi = base_vtx * 8u;
     for (var gy: u32 = 0u; gy < my; gy++) {
-        let yb = select(0.5, f32(gy) / f32(my - 1u), my > 1u);
-        let y = clamp(yb + mv_dy, 0.0, 1.0);
+        let fy = (f32(gy) + 0.25) / (n_yf + frac_y + 0.25 - 1.0) - mv_dy;
+        let row_visible = (fy > 0.0001) && (fy < 0.9999);
         for (var gx: u32 = 0u; gx < mx; gx++) {
-            let xb = select(0.5, f32(gx) / f32(mx - 1u), mx > 1u);
-            let x = clamp(xb + mv_dx, 0.0, 1.0);
+            let fx = (f32(gx) + 0.25) / (n_xf + frac_x + 0.25 - 1.0) + mv_dx;
 
-            let vx = dx + (x - cxp) * (zoom - 1.0) - (y - cyp) * rot;
-            let vy = dy + (y - cyp) * (zoom - 1.0) + (x - cxp) * rot;
+            if ((!row_visible) || (fx <= 0.0001) || (fx >= 0.9999)) {
+                // Collapsed (degenerate) segment: keeps counts deterministic.
+                geom_vertices[vi] = fx * 2.0 - 1.0; vi++;
+                geom_vertices[vi] = fy * 2.0 - 1.0; vi++;
+                geom_vertices[vi] = mr; vi++;
+                geom_vertices[vi] = mg; vi++;
+                geom_vertices[vi] = mb; vi++;
+                geom_vertices[vi] = mv_a; vi++;
+                geom_vertices[vi] = 0.0; vi++;
+                geom_vertices[vi] = 0.0; vi++;
+                geom_vertices[vi] = fx * 2.0 - 1.0; vi++;
+                geom_vertices[vi] = fy * 2.0 - 1.0; vi++;
+                geom_vertices[vi] = mr; vi++;
+                geom_vertices[vi] = mg; vi++;
+                geom_vertices[vi] = mb; vi++;
+                geom_vertices[vi] = mv_a; vi++;
+                geom_vertices[vi] = 0.0; vi++;
+                geom_vertices[vi] = 0.0; vi++;
+                continue;
+            }
 
-            let sx = (x * 2.0 - 1.0) * aspectx;
-            let sy = (y * 2.0 - 1.0) * aspecty;
-            let ex = ((x + vx * mv_l) * 2.0 - 1.0) * aspectx;
-            let ey = ((y + vy * mv_l) * 2.0 - 1.0) * aspecty;
+            // Reverse flow: trails point where the pixel CAME FROM
+            // (CPU parity), scaled by mv_l with a one-texel minimum.
+            let flow_x = dx + (fx - cxp) * (zoom - 1.0) - (fy - cyp) * rot;
+            let flow_y = dy + (fy - cyp) * (zoom - 1.0) + (fx - cxp) * rot;
+            var d_x = -flow_x * mv_l;
+            var d_y = -flow_y * mv_l;
+            let len = sqrt(d_x * d_x + d_y * d_y);
+            if (len <= min_len) {
+                if (len > 1e-8) {
+                    let s = min_len / len;
+                    d_x *= s;
+                    d_y *= s;
+                } else {
+                    d_x = min_len;
+                    d_y = min_len;
+                }
+            }
 
-            geom_vertices[vi] = sx; vi++;
-            geom_vertices[vi] = sy; vi++;
+            geom_vertices[vi] = fx * 2.0 - 1.0; vi++;
+            geom_vertices[vi] = fy * 2.0 - 1.0; vi++;
             geom_vertices[vi] = mr; vi++;
             geom_vertices[vi] = mg; vi++;
             geom_vertices[vi] = mb; vi++;
             geom_vertices[vi] = mv_a; vi++;
             geom_vertices[vi] = 0.0; vi++;
             geom_vertices[vi] = 0.0; vi++;
-            geom_vertices[vi] = ex; vi++;
-            geom_vertices[vi] = ey; vi++;
+            geom_vertices[vi] = (fx + d_x) * 2.0 - 1.0; vi++;
+            geom_vertices[vi] = (fy + d_y) * 2.0 - 1.0; vi++;
             geom_vertices[vi] = mr; vi++;
             geom_vertices[vi] = mg; vi++;
             geom_vertices[vi] = mb; vi++;
@@ -3444,6 +3492,7 @@ fn motion_vectors_exec(base_vtx: u32) {
     }
 }
 "#;
+
 
 
 

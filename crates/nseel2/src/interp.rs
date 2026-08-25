@@ -785,9 +785,9 @@ impl Interpreter {
                 (a < b) as u8 as f64
             }
             // Conditional `if` is handled lazily above.
-            // `rand(x)` -> continuous value in `[0, x)` (xorshift-scaled);
-            // production runtime uses the thread RNG, deterministic hosts
-            // seed via [`Interpreter::with_seed`].
+            // `rand(x)` -> random INTEGER in [0, x) (EEL "random integer
+            // modulo x" semantics); deterministic hosts seed the xorshift
+            // via [`Interpreter::with_seed`].
             "rand" => {
                 arity!(1);
                 let n = arg!(0);
@@ -795,7 +795,7 @@ impl Interpreter {
                     0.0
                 } else {
                     let r = (self.next_rand() >> 11) as f64 / (1u64 << 53) as f64;
-                    r * n
+                    (r * n).floor()
                 }
             }
             // ---- megabuffers: call-form reads + rewriter spellings ----
@@ -966,6 +966,25 @@ mod tests {
     }
 
     // ---- assign(target, value) idiom ----
+
+    #[test]
+    fn rand_is_integer_modulo() {
+        let program = parse("a = rand(5); b = rand(5); c = rand(5); d = rand(5); e = rand(5);")
+            .unwrap();
+        let mut scope = Scope::new();
+        Interpreter::with_seed(7)
+            .eval_program(&program, &mut scope)
+            .unwrap();
+        for name in ["a", "b", "c", "d", "e"] {
+            let v = scope.get(name);
+            assert!(
+                (0.0..5.0).contains(&v) && v.fract() == 0.0,
+                "{name}={v} must be an integer in [0,5)"
+            );
+        }
+        assert_var("x = rand(1);", "x", 0.0);
+        assert_var("x = rand(0);", "x", 0.0);
+    }
 
     #[test]
     fn assign_stores_into_variable_and_yields_value() {

@@ -163,9 +163,10 @@ pub fn evaluate_builtin_wave(
     }
 
     let wave_mode = (scope_get_or(context, "nwavemode", 0.0) as usize) % 16;
-    let mut wave_r = scope_get_or(context, "wave_r", 1.0);
-    let mut wave_g = scope_get_or(context, "wave_g", 1.0);
-    let mut wave_b = scope_get_or(context, "wave_b", 1.0);
+    // MilkDrop clamps the wave color to [0,1] before any processing.
+    let mut wave_r = scope_get_or(context, "wave_r", 1.0).clamp(0.0, 1.0);
+    let mut wave_g = scope_get_or(context, "wave_g", 1.0).clamp(0.0, 1.0);
+    let mut wave_b = scope_get_or(context, "wave_b", 1.0).clamp(0.0, 1.0);
     let wave_x = scope_get_or(context, "wave_x", 0.5);
     let wave_y = scope_get_or(context, "wave_y", 0.5);
     let wave_scale = scope_get_or(context, "fwavescale", 1.0);
@@ -225,9 +226,15 @@ pub fn evaluate_builtin_wave(
         };
         let treb = scope_get_or(context, "treb", features.treble_rel as f64);
         final_alpha *= alpha_mul * 1.3 * treb.powi(2);
+    } else if wave_mode == 1 {
+        // MilkDrop boosts the spiral's alpha before volume modulation.
+        final_alpha *= 1.25;
     }
 
-    if b_mod_alpha && wave_mode != 3 {
+    // Modulate opacity by volume: multiply by the UNCLAMPED ratio, then
+    // clamp below — loud passages (vol >= end) push alpha toward 1 exactly
+    // like DrawWave does. Applies to every mode, mode 3 included.
+    if b_mod_alpha {
         let vol = scope_get_or(
             context,
             "volume",
@@ -235,13 +242,7 @@ pub fn evaluate_builtin_wave(
         );
         let start = scope_get_or(context, "modwavealphastart", 0.75);
         let end = scope_get_or(context, "modwavealphaend", 0.95);
-        if vol <= start {
-            final_alpha = 0.0;
-        } else if vol >= end {
-            // Keep current alpha
-        } else {
-            final_alpha *= (vol - start) / (end - start);
-        }
+        final_alpha *= (vol - start) / (end - start);
     }
     final_alpha = final_alpha.clamp(0.0, 1.0);
 
