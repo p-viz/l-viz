@@ -11,6 +11,7 @@ pub fn evaluate_shapes(
     shape_states: &mut [Vec<nseel2::Scope>],
     out_vertices: &mut Vec<GeometryVertex>,
     out_draw_calls: &mut Vec<DynamicDrawCall>,
+    sources: &mut Vec<crate::math_engine::GeomDrawSource>,
 ) {
     let aspectx = scope_get_or(context, "aspectx", 1.0);
     let aspecty = scope_get_or(context, "aspecty", 1.0);
@@ -162,6 +163,7 @@ pub fn evaluate_shapes(
                 vertex_offset: fill_offset,
                 vertex_count: fill_count,
             });
+            sources.push(crate::math_engine::GeomDrawSource::Shape(s_idx));
 
             if fborder_a > 0.0 {
                 // project-m draws shape borders as a closed triangle strip wrapping

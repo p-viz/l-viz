@@ -7,6 +7,7 @@ pub fn evaluate_motion_vectors(
     aspecty: f64,
     out_vertices: &mut Vec<GeometryVertex>,
     out_draw_calls: &mut Vec<DynamicDrawCall>,
+    sources: &mut Vec<crate::math_engine::GeomDrawSource>,
 ) {
     let mv_a = scope_get_or(
         context,
@@ -122,5 +123,6 @@ pub fn evaluate_motion_vectors(
             vertex_offset: start_offset,
             vertex_count: count,
         });
+        sources.push(crate::math_engine::GeomDrawSource::MotionVectors);
     }
 }

@@ -139,6 +139,7 @@ pub fn evaluate_builtin_wave(
     aspecty: f64,
     out_vertices: &mut Vec<GeometryVertex>,
     out_draw_calls: &mut Vec<DynamicDrawCall>,
+    sources: &mut Vec<crate::math_engine::GeomDrawSource>,
 ) {
     let fshader = scope_get_or(context, "fshader", 0.0);
     if fshader >= 1.0 {
@@ -591,6 +592,7 @@ pub fn evaluate_builtin_wave(
             vertex_offset: offset,
             vertex_count: count,
         });
+        sources.push(crate::math_engine::GeomDrawSource::BuiltinWave);
 
         if b_wave_thick && !b_dots {
             out_draw_calls.push(DynamicDrawCall {
@@ -598,6 +600,7 @@ pub fn evaluate_builtin_wave(
                 vertex_offset: offset,
                 vertex_count: count,
             });
+            sources.push(crate::math_engine::GeomDrawSource::BuiltinWave);
         }
     };
 

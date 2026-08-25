@@ -1620,6 +1620,8 @@ pub fn render_geometry_contract_wgsl(
 @group(0) @binding(30) var<storage, read_write> geom_plan: array<u32>;
 @group(0) @binding(31) var<storage, read_write> geom_consts: array<f32>;
 @group(0) @binding(32) var<storage, read_write> shape_state: array<f32>;
+@group(0) @binding(33) var<storage, read_write> wave_data: array<f32, 2048>;
+@group(0) @binding(34) var<storage, read_write> wave_state: array<f32>;
 
 var<private> _rng_state: u32 = 0u;
 fn _rand_next() -> f32 {

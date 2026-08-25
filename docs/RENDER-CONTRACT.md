@@ -110,10 +110,18 @@ The first compute migration step exists end-to-end:
   `t-viz/tests/milkdrop_geometry_golden.rs` — GPU shape vertex stream vs
   CPU engine over 6 frames with state accumulation, borders, thick outline,
   multiple instances (≤1e-3 tolerance).
-- Remaining for full GPU geometry: builtin wave modes (pure fixed math —
-  mechanical port) and custom-wave audio sampling (needs waveform/bins
-  upload into a contract storage binding); both follow the same pattern
-  proven here.
+- **P2/P3 status (2026-08-24):** shapes are fully on GPU (above). The
+  remaining flip — custom-wave audio sampling and the builtin wave — is
+  designed and scoped: binding 33 `wave_data: array<f32, 2048>`
+  ([bins_l][bins_r][wave_l][wave_r]) uploaded from EngineAudio each frame;
+  per-wave exec functions with baked `wavecode_N_*` seeds, sequential
+  sample+smooth+per-point loop (single-invocation, exact CPU semantics),
+  persistent wave state via a `wave_state` buffer; builtin wave as a
+  hand-written WGSL port of all 16 modes (fixed math, no EEL); motion
+  vectors as parametric line emission. `GeomDrawSource` plumbing landed in
+  the engine so hosts can build plan entries for every generator kind.
+- Next session: implement the four pieces above against the proven pattern,
+  then flip the CPU engine to fallback-only behind `T_VIZ_GPU_PER_FRAME`.
 - Next: P2/P3 (builtin wave / custom waves+shapes WGSL compute against the
   same contract), then flip the CPU engine to fallback-only behind the flag.
 

@@ -25,6 +25,6 @@ pub mod warp_mesh;
 mod audio;
 
 pub use audio::EngineAudio;
-pub use math_engine::MathEngine;
+pub use math_engine::{GeomDrawSource, MathEngine};
 pub use vertex_context::VertexContext;
 pub use vertex_types::{DynamicDrawCall, GeometryVertex, WarpVertex};

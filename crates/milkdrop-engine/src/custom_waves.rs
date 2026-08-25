@@ -15,6 +15,7 @@ pub fn evaluate_waves(
     custom_wave_t_vars: &mut [[f64; 8]; 4],
     out_vertices: &mut Vec<GeometryVertex>,
     out_draw_calls: &mut Vec<DynamicDrawCall>,
+    sources: &mut Vec<crate::math_engine::GeomDrawSource>,
 ) {
     for w_idx in 0..4 {
         let enabled_key = format!("wavecode_{}_enabled", w_idx);
@@ -245,6 +246,7 @@ pub fn evaluate_waves(
                 vertex_offset: offset,
                 vertex_count: count,
             });
+            sources.push(crate::math_engine::GeomDrawSource::Wave(w_idx));
 
             if b_draw_thick && !b_use_dots {
                 out_draw_calls.push(DynamicDrawCall {
@@ -252,6 +254,7 @@ pub fn evaluate_waves(
                     vertex_offset: offset,
                     vertex_count: count,
                 });
+                sources.push(crate::math_engine::GeomDrawSource::Wave(w_idx));
             }
         }
     }
@@ -320,6 +323,7 @@ mod tests {
             &mut t_vars,
             &mut vertices,
             &mut draw_calls,
+            &mut Vec::new(),
         );
         // smoothing=0 → smoothed = 0.7, value1 = 0.7 * 0.004 * 128.0 = 0.3584
         // x = 0.3584, position = (0.3584 * 2.0 - 1.0) = -0.2832
@@ -359,6 +363,7 @@ mod tests {
             &mut t_vars,
             &mut vertices,
             &mut draw_calls,
+            &mut Vec::new(),
         );
         // First sample seeded with raw=0.5, value1 = 0.5 * 0.004 * 128.0 = 0.256
         // x=0.256, position = (0.256 * 2.0 - 1.0) = -0.488

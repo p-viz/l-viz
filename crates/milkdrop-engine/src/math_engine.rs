@@ -11,6 +11,16 @@ use crate::warp_mesh;
 
 pub use crate::vertex_types::{DynamicDrawCall, GeometryVertex, WarpVertex};
 
+/// Identifies which generator produced each draw call appended by the
+/// geometry evaluators (used for GPU plan building).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GeomDrawSource {
+    Shape(usize),
+    Wave(usize),
+    BuiltinWave,
+    MotionVectors,
+}
+
 pub struct MathEngine {
     per_frame_prog: Program,
     per_vertex_prog: Program,
@@ -542,11 +552,12 @@ impl MathEngine {
         warp_mesh::generate_warp_mesh(&self.per_vertex_prog, &mut self.context, grid_w, grid_h)
     }
 
-    pub fn evaluate_custom_geometry(
+    pub fn evaluate_custom_geometry_with_sources(
         &mut self,
         features: &crate::EngineAudio,
         out_vertices: &mut Vec<GeometryVertex>,
         out_draw_calls: &mut Vec<DynamicDrawCall>,
+        sources: &mut Vec<GeomDrawSource>,
     ) {
         let aspectx = scope_get_or(&self.context, "aspectx", 1.0);
         let aspecty = scope_get_or(&self.context, "aspecty", 1.0);
@@ -560,6 +571,7 @@ impl MathEngine {
             &mut self.custom_shape_states,
             out_vertices,
             out_draw_calls,
+            sources,
         );
 
         // 2. Evaluate custom waves
@@ -573,6 +585,7 @@ impl MathEngine {
             &mut self.custom_wave_t_vars,
             out_vertices,
             out_draw_calls,
+            sources,
         );
 
         // 3. Evaluate built-in wave
@@ -583,6 +596,7 @@ impl MathEngine {
             aspecty,
             out_vertices,
             out_draw_calls,
+            sources,
         );
 
         // 4. Evaluate motion vectors
@@ -592,6 +606,23 @@ impl MathEngine {
             aspecty,
             out_vertices,
             out_draw_calls,
+            sources,
+        );
+    }
+
+    /// Back-compat wrapper without source tracking.
+    pub fn evaluate_custom_geometry(
+        &mut self,
+        features: &crate::EngineAudio,
+        out_vertices: &mut Vec<GeometryVertex>,
+        out_draw_calls: &mut Vec<DynamicDrawCall>,
+    ) {
+        let mut sources = Vec::new();
+        self.evaluate_custom_geometry_with_sources(
+            features,
+            out_vertices,
+            out_draw_calls,
+            &mut sources,
         );
     }
 }
