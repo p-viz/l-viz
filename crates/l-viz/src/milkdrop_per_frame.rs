@@ -223,7 +223,7 @@ pub fn render_milkdrop_geometry_wgsl(
         });
     }
 
-    let info = render_geometry_contract_wgsl(&specs)
+    let info = render_geometry_contract_wgsl(&specs, &[])
         .map_err(|e| format!("geometry WGSL emission failed: {e}"))?;
 
     // Validate before handing to a host.

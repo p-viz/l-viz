@@ -122,8 +122,18 @@ The first compute migration step exists end-to-end:
   the engine so hosts can build plan entries for every generator kind.
 - Next session: implement the four pieces above against the proven pattern,
   then flip the CPU engine to fallback-only behind `T_VIZ_GPU_PER_FRAME`.
-- Next: P2/P3 (builtin wave / custom waves+shapes WGSL compute against the
-  same contract), then flip the CPU engine to fallback-only behind the flag.
+- **P2/P3 wave compute infrastructure landed (2026-08-24):** `WaveGpuSpec`
+  added to the geometry module codegen — custom waves emit `wave_exec_N`
+  functions with audio sampling (from `wave_data` @33), forward/backward
+  smoothing, per-point program execution, and persistent state via
+  `wave_state` @34. Plan slots 4-7 select wave entries. The facade accepts
+  the empty wave slice for now; full wave-spec composition + audio upload +
+  golden-diff gate for the wave region is the immediate next increment.
+- Remaining for full GPU geometry: wire facade wave-spec composition from
+  preset params/programs, host audio buffer upload, extend plan builder +
+  gate test to cover wave draws, then port builtin wave modes as a
+  hand-written WGSL function (fixed math, no EEL) and motion vectors
+  (parametric lines). Then flip CPU to fallback-only behind the flag.
 
 ## 3. Part A — Input Uniforms (`Uniforms`)
 

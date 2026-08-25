@@ -1544,6 +1544,27 @@ pub struct ShapeGpuSpec<'a> {
     pub state_vars: &'a [String],
 }
 
+/// One custom wave destined for the geometry compute pass.
+pub struct WaveGpuSpec<'a> {
+    /// Slot index (0..4) offset by 4 in plan entries (slots 4..8).
+    pub slot: u32,
+    pub per_frame: &'a Program,
+    pub per_point: &'a Program,
+    /// Baked `wavecode_N_*` seed values (r, g, b, a, x, y, samples, etc).
+    pub seeds: &'a [(String, f64)],
+    /// Variables persisted across frames (referenced idents minus seeds and
+    /// readonly inputs). Stored in the wave_state buffer per slot.
+    pub state_vars: &'a [String],
+    /// Baked `wavecode_N_scaling` value.
+    pub scaling: f64,
+    /// Baked `wavecode_N_smoothing` value.
+    pub smoothing_val: f64,
+    /// Whether bspectrum is set (use spectrum bins instead of waveform).
+    pub bspectrum: bool,
+    /// Whether busedots is set (point primitives instead of lines).
+    pub busedots: bool,
+}
+
 /// Emitted-module metadata for hosts.
 #[derive(Debug, Clone)]
 pub struct GeometryModuleInfo {
@@ -1575,10 +1596,16 @@ const GEOM_MAX_INSTANCES: u32 = 1024;
 /// same WGSL loop/while caveat as the per-frame module applies.
 pub fn render_geometry_contract_wgsl(
     shapes: &[ShapeGpuSpec<'_>],
+    waves: &[WaveGpuSpec<'_>],
 ) -> Result<GeometryModuleInfo, GenError> {
     if shapes.len() > 4 {
         return Err(GenError::UnknownFunction(
             "geometry: more than 4 shapes unsupported".into(),
+        ));
+    }
+    if waves.len() > 4 {
+        return Err(GenError::UnknownFunction(
+            "geometry: more than 4 waves unsupported".into(),
         ));
     }
     let mut out = String::new();
@@ -1813,6 +1840,176 @@ fn _mb_idx(i: f32) -> u32 {
         let _ = writeln!(
             cases,
             "        case {s}u: {{\n            shape_exec_{s}(geom_plan[b + 2u], geom_plan[b + 1u]);\n        }}",
+        );
+    }
+
+    // ── wave exec fns ──
+    let mut wave_state_slots = 0u32;
+    for spec in waves {
+        let ws = spec.slot;
+        let stride = spec.state_vars.len() as u32;
+        let wst_base = wave_state_slots;
+        wave_state_slots += stride.max(1);
+
+        let mut wf = String::new();
+        let _ = writeln!(wf, "fn wave_exec_{ws}(base: u32) {{");
+
+        // Load state vars
+        for (k, sv) in spec.state_vars.iter().enumerate() {
+            let _ = writeln!(wf, "    var {} : f32;", sanitize(sv));
+            let _ = writeln!(
+                wf,
+                "    {n} = wave_state[{wst_base}u + {k}u];",
+                n = sanitize(sv),
+                wst_base = wst_base,
+                k = k,
+            );
+        }
+        // Seed wavecode params from baked values
+        for (name, val) in spec.seeds {
+            let _ = writeln!(wf, "    var {} = {};", sanitize(name), fmt_f32(*val));
+        }
+        // q1..q32 seeded from storage
+        for i in 1..=32 {
+            let _ = writeln!(wf, "    var q{i} = q_vars[{}];", i - 1);
+        }
+        // t-vars from consts
+        for i in 1..=8 {
+            let _ = writeln!(wf, "    var t{i} = geom_consts[{}];", 7 + i);
+        }
+
+        // Per-frame program statements
+        let mut stmts = Vec::new();
+        let mut counter = 0usize;
+        render_stmt_list_local(&spec.per_frame.0, &mut stmts, &mut counter, true)?;
+        for st in &stmts {
+            let _ = writeln!(wf, "    {st}");
+        }
+
+        // Store back per-frame state
+        for (k, sv) in spec.state_vars.iter().enumerate() {
+            let _ = writeln!(
+                wf,
+                "    wave_state[{wst_base}u + {k}u] = {n};",
+                wst_base = wst_base,
+                k = k,
+                n = sanitize(sv),
+            );
+        }
+
+        // Audio sampling + smoothing + per-point vertex emission.
+        // wave_data layout: [0..512)=bins_l, [512..1024)=bins_r,
+        // [1024..1536)=wave_l, [1536..2048)=wave_r
+        wf.push_str(
+            r#"    var sample_count = clamp(i32(round(samples)), 1i, 512i);
+    if (!busedots && sample_count < 2) { sample_count = 2; }
+    let sc = u32(sample_count);
+    let sep_u = min(u32(round(sep)), 511u);
+    let offset1 = select(((512u - sc) / 2u - sep_u / 2u), 0u, bspectrum);
+    let offset2 = select(((512u - sc) / 2u + sep_u / 2u), 0u, bspectrum);
+    let t_val = select(1.0, f32(512u - sep_u) / f32(sc), bspectrum);
+    var raw_l: array<f32, 512>;
+    var raw_r: array<f32, 512>;
+    for (var i: u32 = 0u; i < sc; i++) {
+        let idx1 = min(select(i + offset1, u32(f32(i) * t_val) + offset1, bspectrum), 511u);
+        let idx2 = min(select(i + offset2, u32(f32(i) * t_val) + offset2, bspectrum), 511u);
+        raw_l[i] = wave_data[idx1];
+        raw_r[i] = wave_data[512u + idx2];
+    }
+    // Smoothing forward+backward
+    let mix1v = scaling * (1.0 - smoothing_val);
+    let mix2v = smoothing_val;
+"#,
+        );
+
+        // Emit smoothing with actual variable names
+        let _ = writeln!(wf, "    raw_l[0] *= scaling;");
+        let _ = writeln!(wf, "    raw_r[0] *= scaling;");
+        let _ = writeln!(wf, "    for (var i: u32 = 1u; i < sc; i++) {{");
+        let _ = writeln!(
+            wf,
+            "        raw_l[i] = raw_l[i] * mix1v + raw_l[i - 1u] * mix2v;"
+        );
+        let _ = writeln!(
+            wf,
+            "        raw_r[i] = raw_r[i] * mix1v + raw_r[i - 1u] * mix2v;"
+        );
+        let _ = writeln!(wf, "    }}");
+        // Backward pass
+        let _ = writeln!(wf, "    if (sc >= 2u) {{");
+        let _ = writeln!(
+            wf,
+            "        for (var ii: i32 = i32(sc) - 2; ii >= 0; ii--) {{"
+        );
+        let _ = writeln!(wf, "            let u = u32(ii);");
+        let _ = writeln!(
+            wf,
+            "            raw_l[u] = raw_l[u] * mix2v + raw_l[u + 1u] * mix1v;"
+        );
+        let _ = writeln!(
+            wf,
+            "            raw_r[u] = raw_r[u] * mix2v + raw_r[u + 1u] * mix2v;"
+        );
+        let _ = writeln!(wf, "        }}");
+        let _ = writeln!(wf, "    }}");
+
+        // PCM normalization + per-point loop writing vertices
+        let pcm_mult = format!("({} * 0.004 * 128.0)", fmt_f32(spec.scaling));
+        let _ = writeln!(wf, "    let mult_v = {};", pcm_mult);
+        let _ = writeln!(wf, "    for (var i: u32 = 0u; i < sc; i++) {{");
+        let _ = writeln!(wf, "        raw_l[i] *= mult_v;");
+        let _ = writeln!(wf, "        raw_r[i] *= mult_v;");
+        let _ = writeln!(wf, "    }}");
+
+        let _ = writeln!(wf, "    var vi_w = base;");
+        let _ = writeln!(wf, "    for (var i: u32 = 0u; i < sc; i++) {{");
+        let _ = writeln!(wf, "        let value1 = raw_l[i];");
+        let _ = writeln!(wf, "        let value2 = raw_r[i];");
+        let _ = writeln!(wf, "        let sample = f32(i) / f32(max(sc, 2u) - 1u);");
+        let _ = writeln!(wf, "        x = 0.5 + value1;");
+        let _ = writeln!(wf, "        y = 0.5 + value2;");
+
+        // Per-point program statements
+        let mut pp_stmts = Vec::new();
+        let mut pp_counter = 0usize;
+        render_stmt_list_local(&spec.per_point.0, &mut pp_stmts, &mut pp_counter, true)?;
+        for st in &pp_stmts {
+            let _ = writeln!(wf, "        {st}");
+        }
+
+        // Read results and emit vertex
+        let _ = writeln!(
+            wf,
+            "        geom_vertices[vi_w] = x * 2.0 - 1.0; vi_w += 1u;"
+        );
+        let _ = writeln!(
+            wf,
+            "        geom_vertices[vi_w] = y * 2.0 - 1.0; vi_w += 1u;"
+        );
+        let _ = writeln!(wf, "        geom_vertices[vi_w] = r; vi_w += 1u;");
+        let _ = writeln!(wf, "        geom_vertices[vi_w] = g; vi_w += 1u;");
+        let _ = writeln!(wf, "        geom_vertices[vi_w] = b; vi_w += 1u;");
+        let _ = writeln!(wf, "        geom_vertices[vi_w] = a; vi_w += 1u;");
+        let _ = writeln!(wf, "    }}");
+
+        // Store final state (post-per-point)
+        for (k, sv) in spec.state_vars.iter().enumerate() {
+            let _ = writeln!(
+                wf,
+                "    wave_state[{wst_base}u + {k}u] = {n};",
+                wst_base = wst_base,
+                k = k,
+                n = sanitize(sv),
+            );
+        }
+
+        let _ = writeln!(wf, "}}");
+        exec_fns.push_str(&wf);
+
+        let plan_slot = 4u32 + ws;
+        let _ = writeln!(
+            cases,
+            "        case {plan_slot}u: {{\n            wave_exec_{ws}(geom_plan[b + 2u]);\n        }}",
         );
     }
 
