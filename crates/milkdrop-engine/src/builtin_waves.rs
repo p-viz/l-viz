@@ -572,6 +572,7 @@ pub fn evaluate_builtin_wave(
             .map(|[x, y]| GeometryVertex {
                 position: [x as f32, y as f32],
                 color: [cr as f32, cg as f32, cb as f32, final_alpha as f32],
+                uv: [0.0, 0.0],
             })
             .collect()
     };

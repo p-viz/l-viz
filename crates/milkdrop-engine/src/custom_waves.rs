@@ -222,6 +222,7 @@ pub fn evaluate_waves(
             wave_vertices.push(GeometryVertex {
                 position: [position_x, position_y],
                 color: [pr as f32, pg as f32, pb as f32, pa as f32],
+                uv: [0.0, 0.0],
             });
         }
 

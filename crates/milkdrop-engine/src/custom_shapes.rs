@@ -118,17 +118,38 @@ pub fn evaluate_shapes(
             let fborder_a = scope_get_or(&local_vars, "border_a", s_border_a);
             let fsides = scope_get_or(&local_vars, "sides", sides as f64) as usize;
             let fsides = fsides.clamp(3, 100);
-            let _ftextured =
+            let ftextured =
                 scope_get_or(&local_vars, "textured", if s_textured { 1.0 } else { 0.0 }) != 0.0;
-            let _ftex_ang = scope_get_or(&local_vars, "tex_ang", s_tex_ang);
-            let _ftex_zoom = scope_get_or(&local_vars, "tex_zoom", s_tex_zoom);
+            let ftex_ang = scope_get_or(&local_vars, "tex_ang", s_tex_ang);
+            let ftex_zoom = scope_get_or(&local_vars, "tex_zoom", s_tex_zoom);
 
             let cx = fx * 2.0 - 1.0;
             let cy = fy * 2.0 - 1.0;
 
+            // Textured fills map the feedback texture around the shape
+            // center: the vertex offset from the center is rotated by
+            // tex_ang, scaled by tex_zoom, and re-centered at 0.5 — the
+            // same convention on both CPU and GPU paths.
+            let (tex_cos, tex_sin) = if ftextured {
+                (ftex_ang.cos(), ftex_ang.sin())
+            } else {
+                (1.0, 0.0)
+            };
+            let shape_uv = |vx: f64, vy: f64| -> [f32; 2] {
+                if !ftextured {
+                    return [0.0, 0.0];
+                }
+                let dx = vx - cx;
+                let dy = vy - cy;
+                let u = 0.5 + (dx * tex_cos - dy * tex_sin) * ftex_zoom;
+                let v = 0.5 + (dx * tex_sin + dy * tex_cos) * ftex_zoom;
+                [u as f32, v as f32]
+            };
+
             let center_vertex = GeometryVertex {
                 position: [cx as f32, cy as f32],
                 color: [fr as f32, fg as f32, fb as f32, fa as f32],
+                uv: shape_uv(cx, cy),
             };
 
             let mut perimeter = Vec::with_capacity(fsides);
@@ -139,6 +160,7 @@ pub fn evaluate_shapes(
                 perimeter.push(GeometryVertex {
                     position: [vx as f32, vy as f32],
                     color: [fr2 as f32, fg2 as f32, fb2 as f32, fa2 as f32],
+                    uv: shape_uv(vx, vy),
                 });
             }
 
@@ -149,10 +171,11 @@ pub fn evaluate_shapes(
                 shape_vertices.push(perimeter[(j + 1) % fsides]);
             }
 
-            let fill_pipeline = if additive {
-                "shape_fill_additive"
-            } else {
-                "shape_fill"
+            let fill_pipeline = match (ftextured, additive) {
+                (true, true) => "shape_fill_textured_additive",
+                (true, false) => "shape_fill_textured",
+                (false, true) => "shape_fill_additive",
+                (false, false) => "shape_fill",
             };
             let fill_offset = out_vertices.len() as u32;
             let fill_count = shape_vertices.len() as u32;
@@ -188,10 +211,12 @@ pub fn evaluate_shapes(
                     border_vertices.push(GeometryVertex {
                         position: [inner_pos[0], inner_pos[1]],
                         color: border_color,
+                        uv: [0.0, 0.0],
                     });
                     border_vertices.push(GeometryVertex {
                         position: [inner_pos[0] + ox, inner_pos[1] + oy],
                         color: border_color,
+                        uv: [0.0, 0.0],
                     });
                 }
 
@@ -228,10 +253,12 @@ pub fn evaluate_shapes(
                         thick_vertices.push(GeometryVertex {
                             position: [inner_pos[0] + ox, inner_pos[1] + oy],
                             color: border_color,
+                            uv: [0.0, 0.0],
                         });
                         thick_vertices.push(GeometryVertex {
                             position: [inner_pos[0] + ox * 1.5, inner_pos[1] + oy * 1.5],
                             color: border_color,
+                            uv: [0.0, 0.0],
                         });
                     }
                     let thick_offset = out_vertices.len() as u32;

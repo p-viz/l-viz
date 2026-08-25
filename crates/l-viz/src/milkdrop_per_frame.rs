@@ -248,6 +248,9 @@ pub fn render_milkdrop_geometry_wgsl(
             program: prog,
             seeds: &seeds_store[slot],
             state_vars: &state_store[slot],
+            textured: seeds_store[slot]
+                .iter()
+                .any(|(n, v)| n == "textured" && *v != 0.0),
         });
     }
 
@@ -375,10 +378,14 @@ pub fn render_milkdrop_geometry_wgsl(
     for slot in 0..4usize {
         if let Some(prog) = parsed[slot].as_ref() {
             let assigned = nseel2_to_wgsl::codegen::assigned_variables(prog);
-            if assigned
-                .iter()
-                .any(|n| matches!(n.as_str(), "sides" | "border_a" | "thickoutline"))
-            {
+            // `textured` selects the fill pipeline (and UV emission), so a
+            // program assigning it at runtime destabilizes the flip.
+            if assigned.iter().any(|n| {
+                matches!(
+                    n.as_str(),
+                    "sides" | "border_a" | "thickoutline" | "textured"
+                )
+            }) {
                 structure_static = false;
             }
         }

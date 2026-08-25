@@ -1696,6 +1696,9 @@ pub struct ShapeGpuSpec<'a> {
     /// Variables persisted across frames, in a stable order. Layout in the
     /// state buffer is `(shape block base) + instance * len + k`.
     pub state_vars: &'a [String],
+    /// Baked `textured` flag: selects UV emission and (host-side) the
+    /// textured fill pipeline.
+    pub textured: bool,
 }
 
 /// One custom wave destined for the geometry compute pass.
@@ -1749,8 +1752,10 @@ const GEOM_MAX_INSTANCES: u32 = 1024;
 /// driven by a CPU-authored draw plan.
 ///
 /// Binding layout (contract extension on top of the per-frame module):
-/// - 29 `geom_vertices`: `array<f32>` — interleaved [x,y,r,g,b,a] vertex
-///   stream, identical ordering/striding to the CPU generator.
+/// - 29 `geom_vertices`: `array<f32>` — interleaved [x,y,r,g,b,a,u,v] vertex
+///   stream (8 floats/vertex), identical ordering/striding to the CPU
+///   generator. UVs are emitted for textured shape fills; every other
+///   generator writes [0,0].
 /// - 30 `geom_plan`: `array<u32>` — `[entry_count, (slot, instance,
 ///   base_vertex, reserved)*entry_count]`. The host derives entries from the
 ///   CPU engine's authoritative draw-call list, so GPU output lands at
@@ -1904,8 +1909,8 @@ fn _mb_idx(i: f32) -> u32 {
         let _ = writeln!(
             f,
             "fn shape_exec_{s}(base_vtx: u32, inst: u32) {{
-    // Convert vertex offset -> float offset (6 floats per vertex).
-    let base = base_vtx * 6u;"
+    // Convert vertex offset -> float offset (8 floats per vertex).
+    let base = base_vtx * 8u;"
         );
 
         // Seeds as locals
@@ -1958,6 +1963,9 @@ fn _mb_idx(i: f32) -> u32 {
         }
 
         // Geometry tail — mirrors evaluate_shapes' emission exactly.
+        // Textured fills map the feedback texture around the shape center:
+        // the vertex offset from the center is rotated by tex_ang, scaled
+        // by tex_zoom and re-centered at 0.5 (CPU `shape_uv` parity).
         f.push_str(
             r#"    let aspectx_g = geom_consts[0];
     let aspecty_g = geom_consts[1];
@@ -1966,33 +1974,85 @@ fn _mb_idx(i: f32) -> u32 {
     let fsides_i = clamp(i32(round(sides)), 3, 100);
     let fsides_u = u32(fsides_i);
     let fradv = rad * 2.0;
+"#,
+        );
+        if spec.textured {
+            f.push_str(
+                r#"    let tex_ca = cos(tex_ang);
+    let tex_sa = sin(tex_ang);
     // Triangle fan: each triangle emits [center, P(j), P(j+1)] - matching
     // the CPU emitter exactly (center is repeated per triangle).
     for (var j: u32 = 0u; j < fsides_u; j++) {
         let theta_j = ang + f32(j) * 6.283185307179586 / f32(fsides_u);
         let theta_n = ang + f32((j + 1u) % fsides_u) * 6.283185307179586 / f32(fsides_u);
-        let tbase = base + j * 18u;
+        let dxj = fradv * cos(theta_j) * aspectx_g;
+        let dyj = fradv * sin(theta_j) * aspecty_g;
+        let dxn = fradv * cos(theta_n) * aspectx_g;
+        let dyn = fradv * sin(theta_n) * aspecty_g;
+        let tbase = base + j * 24u;
         geom_vertices[tbase] = cxg;
         geom_vertices[tbase + 1u] = cyg;
         geom_vertices[tbase + 2u] = r;
         geom_vertices[tbase + 3u] = g;
         geom_vertices[tbase + 4u] = b;
         geom_vertices[tbase + 5u] = a;
-        geom_vertices[tbase + 6u] = cxg + fradv * cos(theta_j) * aspectx_g;
-        geom_vertices[tbase + 7u] = cyg + fradv * sin(theta_j) * aspecty_g;
-        geom_vertices[tbase + 8u] = r2;
-        geom_vertices[tbase + 9u] = g2;
-        geom_vertices[tbase + 10u] = b2;
-        geom_vertices[tbase + 11u] = a2;
-        geom_vertices[tbase + 12u] = cxg + fradv * cos(theta_n) * aspectx_g;
-        geom_vertices[tbase + 13u] = cyg + fradv * sin(theta_n) * aspecty_g;
-        geom_vertices[tbase + 14u] = r2;
-        geom_vertices[tbase + 15u] = g2;
-        geom_vertices[tbase + 16u] = b2;
-        geom_vertices[tbase + 17u] = a2;
-    }    if (border_a > 0.0) {
+        geom_vertices[tbase + 6u] = 0.5; geom_vertices[tbase + 7u] = 0.5;
+        geom_vertices[tbase + 8u] = cxg + dxj;
+        geom_vertices[tbase + 9u] = cyg + dyj;
+        geom_vertices[tbase + 10u] = r2;
+        geom_vertices[tbase + 11u] = g2;
+        geom_vertices[tbase + 12u] = b2;
+        geom_vertices[tbase + 13u] = a2;
+        geom_vertices[tbase + 14u] = 0.5 + (dxj * tex_ca - dyj * tex_sa) * tex_zoom;
+        geom_vertices[tbase + 15u] = 0.5 + (dxj * tex_sa + dyj * tex_ca) * tex_zoom;
+        geom_vertices[tbase + 16u] = cxg + dxn;
+        geom_vertices[tbase + 17u] = cyg + dyn;
+        geom_vertices[tbase + 18u] = r2;
+        geom_vertices[tbase + 19u] = g2;
+        geom_vertices[tbase + 20u] = b2;
+        geom_vertices[tbase + 21u] = a2;
+        geom_vertices[tbase + 22u] = 0.5 + (dxn * tex_ca - dyn * tex_sa) * tex_zoom;
+        geom_vertices[tbase + 23u] = 0.5 + (dxn * tex_sa + dyn * tex_ca) * tex_zoom;
+    }
+"#,
+            );
+        } else {
+            f.push_str(
+                r#"    // Triangle fan: each triangle emits [center, P(j), P(j+1)] - matching
+    // the CPU emitter exactly (center is repeated per triangle).
+    for (var j: u32 = 0u; j < fsides_u; j++) {
+        let theta_j = ang + f32(j) * 6.283185307179586 / f32(fsides_u);
+        let theta_n = ang + f32((j + 1u) % fsides_u) * 6.283185307179586 / f32(fsides_u);
+        let tbase = base + j * 24u;
+        geom_vertices[tbase] = cxg;
+        geom_vertices[tbase + 1u] = cyg;
+        geom_vertices[tbase + 2u] = r;
+        geom_vertices[tbase + 3u] = g;
+        geom_vertices[tbase + 4u] = b;
+        geom_vertices[tbase + 5u] = a;
+        geom_vertices[tbase + 6u] = 0.0; geom_vertices[tbase + 7u] = 0.0;
+        geom_vertices[tbase + 8u] = cxg + fradv * cos(theta_j) * aspectx_g;
+        geom_vertices[tbase + 9u] = cyg + fradv * sin(theta_j) * aspecty_g;
+        geom_vertices[tbase + 10u] = r2;
+        geom_vertices[tbase + 11u] = g2;
+        geom_vertices[tbase + 12u] = b2;
+        geom_vertices[tbase + 13u] = a2;
+        geom_vertices[tbase + 14u] = 0.0; geom_vertices[tbase + 15u] = 0.0;
+        geom_vertices[tbase + 16u] = cxg + fradv * cos(theta_n) * aspectx_g;
+        geom_vertices[tbase + 17u] = cyg + fradv * sin(theta_n) * aspecty_g;
+        geom_vertices[tbase + 18u] = r2;
+        geom_vertices[tbase + 19u] = g2;
+        geom_vertices[tbase + 20u] = b2;
+        geom_vertices[tbase + 21u] = a2;
+        geom_vertices[tbase + 22u] = 0.0; geom_vertices[tbase + 23u] = 0.0;
+    }
+"#,
+            );
+        }
+        f.push_str(
+            r#"    if (border_a > 0.0) {
         // Border strip starts after the fill triangles.
-        var vi = base + fsides_u * 18u;
+        var vi = base + fsides_u * 24u;
         let thickness = max(f32(rad * 0.05), 0.002);
         for (var j: u32 = 0u; j <= fsides_u; j++) {
             let idx = j % fsides_u;
@@ -2007,12 +2067,16 @@ fn _mb_idx(i: f32) -> u32 {
             geom_vertices[vi] = border_g; vi += 1u;
             geom_vertices[vi] = border_b; vi += 1u;
             geom_vertices[vi] = border_a; vi += 1u;
+            geom_vertices[vi] = 0.0; vi += 1u;
+            geom_vertices[vi] = 0.0; vi += 1u;
             geom_vertices[vi] = ix + ox; vi += 1u;
             geom_vertices[vi] = iy + oy; vi += 1u;
             geom_vertices[vi] = border_r; vi += 1u;
             geom_vertices[vi] = border_g; vi += 1u;
             geom_vertices[vi] = border_b; vi += 1u;
             geom_vertices[vi] = border_a; vi += 1u;
+            geom_vertices[vi] = 0.0; vi += 1u;
+            geom_vertices[vi] = 0.0; vi += 1u;
         }
         if (thickoutline == 1.0) {
             let thick = thickness * 2.0;
@@ -2029,12 +2093,16 @@ fn _mb_idx(i: f32) -> u32 {
                 geom_vertices[vi] = border_g; vi += 1u;
                 geom_vertices[vi] = border_b; vi += 1u;
                 geom_vertices[vi] = border_a; vi += 1u;
+                geom_vertices[vi] = 0.0; vi += 1u;
+                geom_vertices[vi] = 0.0; vi += 1u;
                 geom_vertices[vi] = ix + ox * 1.5; vi += 1u;
                 geom_vertices[vi] = iy + oy * 1.5; vi += 1u;
                 geom_vertices[vi] = border_r; vi += 1u;
                 geom_vertices[vi] = border_g; vi += 1u;
                 geom_vertices[vi] = border_b; vi += 1u;
                 geom_vertices[vi] = border_a; vi += 1u;
+                geom_vertices[vi] = 0.0; vi += 1u;
+                geom_vertices[vi] = 0.0; vi += 1u;
             }
         }
     }
@@ -2193,7 +2261,7 @@ fn _mb_idx(i: f32) -> u32 {
 
         // Plan entries carry a VERTEX offset (same convention as shapes);
         // convert to the f32 stream stride here.
-        let _ = writeln!(wf, "    var vi_w = base * 6u;");
+        let _ = writeln!(wf, "    var vi_w = base * 8u;");
         let _ = writeln!(wf, "    for (var i: u32 = 0u; i < sc; i++) {{");
         // Per-point readonly inputs, declared with the same sanitizer the
         // statement renderer uses (`sample` is a WGSL reserved word).
@@ -2232,6 +2300,8 @@ fn _mb_idx(i: f32) -> u32 {
         let _ = writeln!(wf, "        geom_vertices[vi_w] = g; vi_w += 1u;");
         let _ = writeln!(wf, "        geom_vertices[vi_w] = b; vi_w += 1u;");
         let _ = writeln!(wf, "        geom_vertices[vi_w] = a; vi_w += 1u;");
+        let _ = writeln!(wf, "        geom_vertices[vi_w] = 0.0; vi_w += 1u;");
+        let _ = writeln!(wf, "        geom_vertices[vi_w] = 0.0; vi_w += 1u;");
         let _ = writeln!(wf, "    }}");
 
         // Store final state (post-per-point)
@@ -2693,7 +2763,7 @@ fn builtin_wave_exec(base_vtx: u32) {
 
     var sm1: array<vec2<f32>, 960>;
     var sm2: array<vec2<f32>, 960>;
-    var vi = base_vtx * 6u;
+    var vi = base_vtx * 8u;
     let c1s = _bw_smooth(&w1, &sm1, n1);
     for (var k: u32 = 0u; k < c1s; k++) {
         geom_vertices[vi] = sm1[k].x; vi++;
@@ -2702,6 +2772,8 @@ fn builtin_wave_exec(base_vtx: u32) {
         geom_vertices[vi] = cg; vi++;
         geom_vertices[vi] = cb; vi++;
         geom_vertices[vi] = final_alpha; vi++;
+        geom_vertices[vi] = 0.0; vi++;
+        geom_vertices[vi] = 0.0; vi++;
     }
     let c2s = _bw_smooth(&w2, &sm2, n2);
     for (var k: u32 = 0u; k < c2s; k++) {
@@ -2711,6 +2783,8 @@ fn builtin_wave_exec(base_vtx: u32) {
         geom_vertices[vi] = cg; vi++;
         geom_vertices[vi] = cb; vi++;
         geom_vertices[vi] = final_alpha; vi++;
+        geom_vertices[vi] = 0.0; vi++;
+        geom_vertices[vi] = 0.0; vi++;
     }
 }
 "#;
@@ -2743,7 +2817,7 @@ fn motion_vectors_exec(base_vtx: u32) {
     let aspectx = geom_consts[0];
     let aspecty = geom_consts[1];
 
-    var vi = base_vtx * 6u;
+    var vi = base_vtx * 8u;
     for (var gy: u32 = 0u; gy < my; gy++) {
         let yb = select(0.5, f32(gy) / f32(my - 1u), my > 1u);
         let y = clamp(yb + mv_dy, 0.0, 1.0);
@@ -2765,12 +2839,16 @@ fn motion_vectors_exec(base_vtx: u32) {
             geom_vertices[vi] = mg; vi++;
             geom_vertices[vi] = mb; vi++;
             geom_vertices[vi] = mv_a; vi++;
+            geom_vertices[vi] = 0.0; vi++;
+            geom_vertices[vi] = 0.0; vi++;
             geom_vertices[vi] = ex; vi++;
             geom_vertices[vi] = ey; vi++;
             geom_vertices[vi] = mr; vi++;
             geom_vertices[vi] = mg; vi++;
             geom_vertices[vi] = mb; vi++;
             geom_vertices[vi] = mv_a; vi++;
+            geom_vertices[vi] = 0.0; vi++;
+            geom_vertices[vi] = 0.0; vi++;
         }
     }
 }

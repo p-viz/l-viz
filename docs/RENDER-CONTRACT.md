@@ -217,6 +217,26 @@ The first compute migration step exists end-to-end:
   golden-diff fixture now carries `per_vertex_*` equations; the CPU
   reference runs `run_per_frame` + `generate_warp_mesh` before each
   snapshot, and the full 44-f32 Q block matches ≤1e-4 over 8 frames.
+- **Textured custom shapes landed (2026-08-25):** `shapecode_N_textured`
+  is now live on both paths (it was previously parsed and discarded).
+  - Vertex stream widened to 8 floats/vertex: [x,y,r,g,b,a,u,v]. Untextured
+    generators emit uv = [0,0]; textured shape fills emit per-vertex UVs
+    computed from the vertex's NDC offset to the shape center, rotated by
+    `tex_ang`, scaled by `tex_zoom` and re-centered at 0.5 — identical
+    formula in the CPU engine and the GPU kernel (post-per-frame
+    `tex_ang`/`tex_zoom` values; a program assigning `textured` itself is
+    treated as structure-mutating and disables the fallback-only flip).
+  - Render side: two new pipelines (`shape_fill_textured[_additive]`)
+    sample the feedback texture (@3 + sampler @24, contract bindings) with
+    interpolated UVs and multiply by vertex color. All geometry pipelines
+    share one bind group layout so draws interleave without rebinding; the
+    group lives behind an Arc<Mutex<>> handle refreshed by
+    `recreate_milkdrop_bind_groups` whenever the feedback view changes.
+  - Plan slots / draw counts are unchanged (textured affects only pipeline
+    selection and UV emission); the flip-mode synthesizer picks the baked
+    textured variant. Gate: the golden-diff fixture now sets
+    `textured=1 tex_zoom=1.3 tex_ang=0.7` and compares the full 8-float
+    stream — positions, colors AND UVs — GPU ≡ CPU ≤1e-3.
 - Remaining beyond P3: none for the equation hot path — per-frame,
   per-vertex, custom waves, custom shapes, builtin wave and motion vectors
   all execute against the contract on the GPU behind the flag, with the

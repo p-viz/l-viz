@@ -10,6 +10,10 @@ pub struct WarpVertex {
 pub struct GeometryVertex {
     pub position: [f32; 2],
     pub color: [f32; 4],
+    /// Texture coordinates for textured custom shapes; unused generators
+    /// emit [0, 0]. Sampled against the feedback texture when the fill
+    /// pipeline is one of the textured variants.
+    pub uv: [f32; 2],
 }
 
 #[derive(Debug, Clone)]

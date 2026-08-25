@@ -107,10 +107,12 @@ pub fn evaluate_motion_vectors(
             out_vertices.push(GeometryVertex {
                 position: [start_x as f32, start_y as f32],
                 color: [mv_r, mv_g, mv_b, mv_a],
+                uv: [0.0, 0.0],
             });
             out_vertices.push(GeometryVertex {
                 position: [end_x as f32, end_y as f32],
                 color: [mv_r, mv_g, mv_b, mv_a],
+                uv: [0.0, 0.0],
             });
         }
     }
