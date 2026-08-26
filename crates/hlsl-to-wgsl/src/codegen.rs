@@ -2367,6 +2367,14 @@ pub fn render_contract_wgsl(
             "@group(0) @binding(25)\nvar<storage, read_write> q_vars: array<f32, 44>;\n\n",
         );
     }
+    // D-02(A): geometry consts buffer (binding 31, 1600 floats) — tail
+    // holds the per-vertex warp displacement field sampled by the warp FS
+    // when a per_vertex program is present (flag at [49]).
+    if kind == FragmentKind::Warp {
+        wgsl.push_str(
+            "@group(0) @binding(31) var<storage, read> geom_consts: array<f32>;\n\n",
+        );
+    }
 
     let shape_ty = |sh: Shape| match sh {
         Shape::V2 => "vec2f",
@@ -2454,24 +2462,60 @@ pub fn render_contract_wgsl(
         wgsl.push_str("    uv_orig = vs_uv_orig;\n");
     }
     if kind == FragmentKind::Warp {
-        // Standard MilkDrop warp UV transform (projectM parity): the warp grid
-        // is zoomed/rotated/stretched by per-frame q_vars before the shader
-        // samples. The rewriter injects this boilerplate; without it, any
-        // preset that animates zoom/rotate via per_frame diverges.
+        // D-02(A): Mesh-equivalent warp via the per-vertex displacement field
+        // when the preset has a per_vertex program (flag at geom_consts[49]),
+        // otherwise the classic analytic (projectM parity) from uniform q_vars.
+        // The field is the 32x24 grid built by the per-frame compute module
+        // (binding 31 alias at 35, float offset 64, 1536 values) and
+        // bilinearly sampled exactly like the motion-vector kernel.
         wgsl.push_str(
             r#"    {
-        let tw = uv - vec2f(q_vars[34], q_vars[35]);
-        let tc = cos(q_vars[40]);
-        let ts = sin(q_vars[40]);
-        let trot = vec2f((tw.x * tc - tw.y * ts), (tw.x * ts + tw.y * tc));
-        var tzoom = trot / max(q_vars[39], 0.001);
-        if (q_vars[36] != 0.0) { tzoom.x /= q_vars[36]; }
-        if (q_vars[37] != 0.0) { tzoom.y /= q_vars[37]; }
-        if (q_vars[38] > 0.0) {
-            tzoom.x += (sin((uv.x * 30.0 + uv.y * 25.0)) * 0.002 * q_vars[38]);
-            tzoom.y += (cos((uv.x * 25.0 + uv.y * 30.0)) * 0.002 * q_vars[38]);
+        if (geom_consts[49] >= 0.5) {
+            let u = clamp(uv.x, 0.0, 1.0) * 31.0;
+            let v = clamp(uv.y, 0.0, 1.0) * 23.0;
+            let iu = min(u32(floor(u)), 30u);
+            let iv = min(u32(floor(v)), 22u);
+            let du = u - f32(iu);
+            let dv = v - f32(iv);
+            let b00 = (iv * 32u + iu) * 2u;
+            let b10 = (iv * 32u + iu + 1u) * 2u;
+            let b01 = ((iv + 1u) * 32u + iu) * 2u;
+            let b11 = ((iv + 1u) * 32u + iu + 1u) * 2u;
+            let a0 = geom_consts[64u + b00];
+            let a1 = geom_consts[65u + b00];
+            let b0 = geom_consts[64u + b10];
+            let b1 = geom_consts[65u + b10];
+            let c0 = geom_consts[64u + b01];
+            let c1 = geom_consts[65u + b01];
+            let d0 = geom_consts[64u + b11];
+            let d1 = geom_consts[65u + b11];
+            let top0 = a0 * (1.0 - du) + b0 * du;
+            let top1 = a1 * (1.0 - du) + b1 * du;
+            let bot0 = c0 * (1.0 - du) + d0 * du;
+            let bot1 = c1 * (1.0 - du) + d1 * du;
+            let flow_x = top0 * (1.0 - dv) + bot0 * dv;
+            let flow_y = top1 * (1.0 - dv) + bot1 * dv;
+            uv = vec2f(uv.x - flow_x, uv.y - flow_y);
+            if (q_vars[38] > 0.0) {
+                uv.x += sin((uv.x * 30.0 + uv.y * 25.0)) * 0.002 * q_vars[38];
+                uv.y += cos((uv.x * 25.0 + uv.y * 30.0)) * 0.002 * q_vars[38];
+            }
+            if (q_vars[36] != 0.0) { uv.x = (uv.x - q_vars[34]) / q_vars[36] + q_vars[34]; }
+            if (q_vars[37] != 0.0) { uv.y = (uv.y - q_vars[35]) / q_vars[37] + q_vars[35]; }
+        } else {
+            let tw = uv - vec2f(q_vars[34], q_vars[35]);
+            let tc = cos(q_vars[40]);
+            let ts = sin(q_vars[40]);
+            let trot = vec2f((tw.x * tc - tw.y * ts), (tw.x * ts + tw.y * tc));
+            var tzoom = trot / max(q_vars[39], 0.001);
+            if (q_vars[36] != 0.0) { tzoom.x /= q_vars[36]; }
+            if (q_vars[37] != 0.0) { tzoom.y /= q_vars[37]; }
+            if (q_vars[38] > 0.0) {
+                tzoom.x += sin((uv.x * 30.0 + uv.y * 25.0)) * 0.002 * q_vars[38];
+                tzoom.y += cos((uv.x * 25.0 + uv.y * 30.0)) * 0.002 * q_vars[38];
+            }
+            uv = tzoom + vec2f(q_vars[34], q_vars[35]) - vec2f(q_vars[32], -q_vars[33]);
         }
-        uv = (tzoom + vec2f(q_vars[34], q_vars[35]) - vec2f(q_vars[32], -q_vars[33]));
     }
 "#,
         );

@@ -343,18 +343,20 @@ The first compute migration step exists end-to-end:
   all execute against the contract on the GPU behind the flag, with the
    CPU MathEngine retained as the flag-off authority and parity reference.
    Known remaining fidelity gaps vs MilkDrop2 (documented decisions, revisit
-   opportunistically): **(1) PIXEL WARPING still follows D-02** (analytic warp
-   shader over a static quad rather than rasterizing a real displaced mesh)
-   and **(2) a `loop()`/`while()` nested deep inside an arithmetic expression
-   still degrades to a single body evaluation** (statement-level, assignment-
+   opportunistically): **(1) PIXEL WARPING is now mesh-equivalent when a
+   per_vertex program is present** (fragment warp bilinearly samples the
+   32×24 `warp_field` at `uv` via `geom_consts[31]` flag `[49]` — D-02(A);
+   without a per_vertex program it still follows the analytic `q_vars`
+   warp, which is the only remaining D-02 artifact) and **(2) a
+   `loop()`/`while()` nested deep inside an arithmetic expression still
+   degrades to a single body evaluation** (statement-level, assignment-
    sink, discarded-sub-expression and `Stmts::Loop` forms are real bounded
-   loops — see the batch below). *(The motion-vector PROPAGATION half of the
-   D-02 coupling was closed by the warp-field batch — trails now bilinearly
-   sample the real 32×24 per-vertex displacement field; the texsize-ladder
-   form and `fshader` gating gaps by the quick-win batch; the
-   `progress`/`frame` approximation by the timeline amendment; cross-frame
-   user-var persistence by the persistent-state batch, which also closed
-   every other loop form.)*
+   loops — see the batch below). *(The motion-vector PROPAGATION half of
+   the D-02 coupling was closed by the warp-field batch; the pixel-warp
+   half by D-02(A) above; the texsize-ladder form and `fshader` gating
+   gaps by the quick-win batch; the `progress`/`frame` approximation by
+   the timeline amendment; cross-frame user-var persistence by the
+   persistent-state batch, which also closed every other loop form.)*
 - **Fidelity quick-win batch landed (2026-08-26, night):** three
   reference-parity fixes across the evaluator stack; full suites + all three
   GPU gates green.
@@ -492,6 +494,23 @@ The first compute migration step exists end-to-end:
     the per-vertex flow diverge from the center value, and the geometry
     golden's motion-vector vertices assert bilinear field sampling; CPU
     ≡ GPU ≤1e-4 / ≤1e-3 on hardware. Full l-viz + t-viz suites green.
+- **D-02(A) fragment warp field sampling landed (2026-08-27):** the
+  analytic `q_vars` warp in `hlsl-to-wgsl` is now mesh-equivalent when a
+  per_vertex program is present. The fragment warp shader declares
+  `geom_consts: array<f32>` @31 (same 1600-float buffer bound to the
+  fragment warp/composite BGL) and, when `geom_consts[49] >= 0.5`,
+  bilinearly samples the 32x24 `warp_field` at `uv` (`31.0/23.0`,
+  `floor`-gated, two-lerp) to obtain `flow` and computes
+  `uv = uv - flow` plus uniform `warp`/`sx`/`sy` post-steps — the
+  inverse of the field's forward flow — otherwise it falls back to the
+  analytic `q_vars[34..40]` path. Host: `BINDING_GEOM_CONSTS=31` added
+  to `create_base_layout_entries(has_milkdrop)` (`FRAGMENT|COMPUTE`,
+  `read_only`) and to both MilkDrop warp/composite BGs
+  (`bind_group::recreate_bind_groups_milkdrop`); `MilkDropEffect` owns
+  `geom_consts_buffer: Option<wgpu::Buffer>` (1600 floats, `STORAGE`) and
+  shares it with the per-frame alias @35 (offset 256) and the geometry
+  compute BGL. `hlsl-to-wgsl/src/contract.rs` exports the new bindings;
+  `hlsl-to-wgsl/src/codegen.rs` emits the fragment-stage field sampling.
 
 ## 3. Part A — Input Uniforms (`Uniforms`)
 
@@ -538,12 +557,18 @@ MilkDrop, ISF and Shadertoy — unused fields are simply left zero.
 > are unchanged; frontends that don't consume timeline values may keep
 > treating 84–96 as padding.
 
-> **Warp-field amendment (2026-08-26):** binding 35 is an OPTIONAL
-> per-frame-stage alias of the geometry consts buffer (binding 31) at byte
-> offset 256 — the per-frame module writes the 32x24x2 warp displacement
-> field there when the preset has a per_vertex program; the geometry
-> kernel reads the same region through consts `[64..1600)` with validity
-> flag `consts[49]`. This keeps the geometry stage at 8 storage buffers.
+> **Warp-field amendment (2026-08-26, D-02(A)):** binding 35 is an
+> OPTIONAL per-frame-stage alias of the geometry consts buffer (binding
+> 31, 1600 floats) at byte offset 256 — the per-frame module writes the
+> 32x24x2 warp displacement field there when the preset has a per_vertex
+> program; the geometry kernel *and* the fragment warp shader both read
+> the same region through `geom_consts[64..1600)` with validity flag
+> `geom_consts[49]`. The fragment warp bilinearly samples the field at
+> `uv` (`31.0/23.0` scale, `floor`-gated, two-lerp) and computes
+> `uv -= flow` (plus uniform `warp`/`sx`/`sy` post-steps); when the flag
+> is 0 it falls back to the analytic `q_vars` warp. This keeps the
+> geometry stage at 8 storage buffers and makes the fragment warp
+> mesh-equivalent for per-vertex-varying fields.
 
 Frontends that need implicit scalar/vector inputs MilkDrop exposes beyond these
 fields (e.g. per-frame `rot_s*`/`rot_d*`, `texsize_noise_*`) read them from the
@@ -575,9 +600,11 @@ Single bind group for one render target. Indexes are global constants
 > conflicting declarations degrade to D2. Frontends emit matching WGSL
 > declaration types via `GlslConfig::channel_kinds`.
 
-> **Amendment (GPU compute extensions, §2.1):** bindings 0–26 stay frozen
-> for the fragment stages; the flag-gated compute path extends the same
-> group with **27 `megabuf: array<f32,16384>`** (per-instance),
+> **Amendment (GPU compute extensions, §2.1, D-02(A)):** bindings 0–26 stay
+> frozen for the fragment stages, with **31 `geom_consts: array<f32,1600>`**
+> now also visible to the fragment warp stage for D-02(A) field sampling
+> (flag at `[49]`, field at `[64..1600)`); the flag-gated compute path
+> extends the same group with **27 `megabuf: array<f32,16384>`** (per-instance),
 > **28 `gmegabuf: array<f32,16384>`** (global), **29 vertex stream
 > `array<f32>` (8 floats/vertex `[x,y,r,g,b,a,u,v]`, `VERTEX|STORAGE`,
 > shared with the draw buffer)**, **30 draw plan `array<u32>`**,
