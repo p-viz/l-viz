@@ -345,10 +345,9 @@ The first compute migration step exists end-to-end:
   opportunistically): motion-vector propagation uses the analytic inverse of
   the first-order warp flow rather than bilinear interpolation of a real
   warp mesh (D-02 keeps the mesh a static quad — revisit only together with
-  D-02); and `progress`/`frame` are approximated (`fract(time)` /
-  `time·fps`) in compute modules (fix designed: pack the real values into
-  the Uniforms padding at offsets 84–96). *(The texsize-ladder form and the
-  `fshader` gating gaps were closed by the quick-win batch below.)*
+  D-02). *(The texsize-ladder form and `fshader` gating gaps were closed by
+  the quick-win batch below; the `progress`/`frame` approximation was closed
+  by the timeline amendment below.)*
 - **Fidelity quick-win batch landed (2026-08-26, night):** three
   reference-parity fixes across the evaluator stack; full suites + all three
   GPU gates green.
@@ -377,6 +376,30 @@ The first compute migration step exists end-to-end:
   - Builtin-wave texsize alpha multipliers use MilkDrop2's exact-match
     switches on both paths (`texsize ∈ {256,512,1024,2048}`, default
     otherwise), replacing projectM's ≤-ladder form.
+- **Timeline contract amendment landed (2026-08-26, late):** `progress` and
+  `frame` are now REAL host-written inputs instead of approximations — the
+  last item on the fidelity-gap list that had a designed fix.
+  - Part A: `progress: f32` @84, `frame: u32` @88 (former padding; total
+    size 304 and all frozen offsets unchanged). MilkDrop2 semantics:
+    `frame` counts frames since preset start (1-based), `progress` ramps
+    0→1 over the preset duration and clamps.
+  - Host: t-viz `ShaderUniforms` gained the two fields (`_ichan_pad`
+    shrunk to 4 bytes); `MilkDropEffect` owns the timeline state — start
+    time captured on first update(), duration defaults to the 15 s
+    auto-advance interval (`set_preset_duration` to override) — and feeds
+    the same progress to the CPU engine via the new
+    `MathEngine::set_progress`, which seeds it into the context next to
+    `frame`.
+  - Consumers: per-frame module, folded per-vertex exec, the per-pixel
+    fragment module, and the geometry kernel's readonly table now read
+    `uniforms.progress` / `uniforms.frame` directly (the old
+    `fract(time)` / `time·fps` stand-ins are gone); `progress` joined the
+    readonly ident sets so wave/shape programs no longer treat it as
+    persistent state. Warp/composite HLSL shaders still have no timeline
+    source (unchanged behavior; revisit opportunistically).
+  - Gate: the P1 golden-diff fixture drives deterministic progress/frame
+    values through both paths and adds `q5 = sin(progress·2π)·0.05` +
+    `q6 = frame·0.001` equations (≤1e-4 over 8 frames).
 
 ## 3. Part A — Input Uniforms (`Uniforms`)
 
@@ -406,6 +429,8 @@ MilkDrop, ISF and Shadertoy — unused fields are simply left zero.
 | 72     | 4    | `i_date_month: f32`| ISF/Shadertoy |
 | 76     | 4    | `i_date_day: f32`  | ISF/Shadertoy |
 | 80     | 4    | `i_date_seconds: f32` | ISF/Shadertoy |
+| 84     | 4    | `progress: f32`   | clock (preset timeline, 0..1) |
+| 88     | 4    | `frame: u32`      | clock (frames since preset start) |
 | 96     | 160  | `i_channel_resolution: array<vec4f,10>` | host-provided |
 | 256    | 16   | `i_mouse: vec4f`   | ISF/Shadertoy |
 | 272    | 4    | `i_mouse_button: u32` | ISF/Shadertoy |
@@ -413,9 +438,13 @@ MilkDrop, ISF and Shadertoy — unused fields are simply left zero.
 | 288    | 16   | `rand_frame: vec4f` | per-frame RNG seed |
 | 304    | —    | total (multiple of 16) | |
 
-> Offsets 84–96 are implicit padding (`_ichan_pad: [u8;12]` in t-viz) so
-> `i_channel_resolution` starts at a 16-byte boundary. This matches the current
-> t-viz `ShaderUniforms` layout so the existing host write path is unchanged.
+> Offsets 92–96 are alignment padding (`_ichan_pad: [u8;4]` in t-viz) so
+> `i_channel_resolution` starts at a 16-byte boundary. The 2026-08-26
+> **timeline amendment** assigned the former padding at 84–92:
+> `progress` (preset-timeline ramp, clamped to 1.0) and `frame` (frames
+> since preset start, 1-based). Total size and every other frozen offset
+> are unchanged; frontends that don't consume timeline values may keep
+> treating 84–96 as padding.
 
 Frontends that need implicit scalar/vector inputs MilkDrop exposes beyond these
 fields (e.g. per-frame `rot_s*`/`rot_d*`, `texsize_noise_*`) read them from the

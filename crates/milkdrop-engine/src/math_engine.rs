@@ -35,6 +35,10 @@ pub struct MathEngine {
     mid_att: f64,
     treble_att: f64,
     frame_count: f64,
+    /// Preset-timeline progress in 0..1 (MilkDrop's `progress` per-frame
+    /// variable). Hosts set it via [`Self::set_progress`]; it is seeded into
+    /// the context alongside `frame` each `run_per_frame`.
+    timeline_progress: f64,
     /// q1..q32 as they stood after `per_frame_init` — MilkDrop re-seeds the
     /// Q pool from these values at the START of every frame
     /// (`LoadPerFrameEvallibVars`: `var_pf_q[i] = q_values_after_init_code[i]`).
@@ -248,6 +252,14 @@ impl MathEngine {
         self.interpreter.reseed(seed);
     }
 
+    /// Set the preset-timeline progress (0..1) exposed as the per-frame
+    /// `progress` variable. Hosts derive it from the preset's start time and
+    /// duration — the same value they upload in `Uniforms.progress` for the
+    /// GPU compute modules, keeping both paths identical.
+    pub fn set_progress(&mut self, progress: f32) {
+        self.timeline_progress = progress as f64;
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn new_inner(
         per_frame_init_eqs: &[String],
@@ -304,6 +316,7 @@ impl MathEngine {
             mid_att: 0.0,
             treble_att: 0.0,
             frame_count: 0.0,
+            timeline_progress: 0.0,
             q_values_after_init,
             custom_wave_states,
             custom_shape_init_states,
@@ -369,6 +382,7 @@ impl MathEngine {
         self.mid_att = 0.0;
         self.treble_att = 0.0;
         self.frame_count = 0.0;
+        self.timeline_progress = 0.0;
     }
 
     pub fn has_per_vertex(&self) -> bool {
@@ -394,6 +408,7 @@ impl MathEngine {
         self.context
             .set("fps", if dt > 0.0 { 1.0 / dt as f64 } else { 60.0 });
         self.context.set("frame", self.frame_count);
+        self.context.set("progress", self.timeline_progress);
         self.context.set("bass", features.bass_rel as f64);
         self.context.set("mid", features.mid_rel as f64);
         self.context.set("treble", features.treble_rel as f64);

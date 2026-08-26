@@ -74,6 +74,7 @@ const READONLY_IDENTS: &[&str] = &[
     "time",
     "fps",
     "frame",
+    "progress",
     "bass",
     "mid",
     "treble",

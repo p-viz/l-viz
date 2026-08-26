@@ -1677,6 +1677,11 @@ pub fn render_per_pixel_contract_wgsl(program: &Program) -> Result<String, GenEr
     iDate_y: f32,
     iDate_z: f32,
     iDate_w: f32,
+    // Contract amendment (timeline): preset progress 0..1 + frames since
+    // preset start. Occupies the former implicit padding; iChannelResolution
+    // still aligns to offset 96.
+    progress: f32,
+    frame: u32,
     iChannelResolution: array<vec4<f32>, 10>,
     iMouse: vec4<f32>,
     iMouseButton: i32,
@@ -1734,8 +1739,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var total_energy_att = uniforms.total_energy_att;
     var spectral_flux = uniforms.spectral_flux;
     var fps = 60.0;
-    var frame = uniforms.time * 60.0;
-    var progress = 0.5;
+    var frame = f32(uniforms.frame);
+    var progress = uniforms.progress;
     var aspect = uniforms.resolution.x / uniforms.resolution.y;
 
     var dx = q_vars[32];
@@ -1906,6 +1911,11 @@ pub fn render_per_frame_and_vertex_contract_wgsl(
     iDate_y: f32,
     iDate_z: f32,
     iDate_w: f32,
+    // Contract amendment (timeline): preset progress 0..1 + frames since
+    // preset start. Occupies the former implicit padding; iChannelResolution
+    // still aligns to offset 96.
+    progress: f32,
+    frame: u32,
     iChannelResolution: array<vec4<f32>, 10>,
     iMouse: vec4<f32>,
     iMouseButton: i32,
@@ -1957,8 +1967,9 @@ fn cs_main() {
     let fps_i = select(60.0, 1.0 / max(uniforms.delta_time, 1e-4), uniforms.delta_time > 1e-6);
     var time = uniforms.time;
     var fps = fps_i;
-    var frame = floor(uniforms.time * fps_i);
-    var progress = select(0.0, fract(uniforms.time), uniforms.delta_time > 0.0);
+    // Contract amendment (timeline): host-written values, no approximation.
+    var frame = f32(uniforms.frame);
+    var progress = uniforms.progress;
     var bass = uniforms.bass;
     var mid = uniforms.mid;
     var treb = uniforms.treble;
@@ -2131,8 +2142,9 @@ fn render_per_vertex_exec_fn(pv_prog: &Program) -> Result<String, GenError> {
     let fps_i = select(60.0, 1.0 / max(uniforms.delta_time, 1e-4), uniforms.delta_time > 1e-6);
     var time = uniforms.time;
     var fps = fps_i;
-    var frame = floor(uniforms.time * fps_i);
-    var progress = select(0.0, fract(uniforms.time), uniforms.delta_time > 0.0);
+    // Contract amendment (timeline): host-written values, no approximation.
+    var frame = f32(uniforms.frame);
+    var progress = uniforms.progress;
     var bass = uniforms.bass;
     var mid = uniforms.mid;
     var treb = uniforms.treble;
@@ -2366,6 +2378,8 @@ pub fn render_geometry_contract_wgsl(
         "iDate_y: f32",
         "iDate_z: f32",
         "iDate_w: f32",
+        "progress: f32",
+        "frame: u32",
     ] {
         let _ = writeln!(out, "    {f},");
     }
@@ -2421,7 +2435,8 @@ fn _mb_idx(i: f32) -> u32 {
     const READONLY: &[(&str, &str)] = &[
         ("time", "uniforms.time"),
         ("fps", "select(60.0, 1.0 / max(uniforms.delta_time, 1e-4), uniforms.delta_time > 1e-6)"),
-        ("frame", "floor(uniforms.time * select(60.0, 1.0 / max(uniforms.delta_time, 1e-4), uniforms.delta_time > 1e-6))"),
+        ("frame", "f32(uniforms.frame)"),
+        ("progress", "uniforms.progress"),
         ("bass", "uniforms.bass"),
         ("mid", "uniforms.mid"),
         ("treble", "uniforms.treble"),

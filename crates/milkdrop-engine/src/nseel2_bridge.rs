@@ -63,6 +63,7 @@ fn is_readonly_input(k: &str) -> bool {
         "time"
             | "fps"
             | "frame"
+            | "progress"
             | "bass"
             | "mid"
             | "treble"
