@@ -90,11 +90,12 @@ The first compute migration step exists end-to-end:
   custom waves/shapes (reads fall through to shared inputs; writes stay
   instance-local). Identifiers are lowercased at lex time (EEL
   case-insensitivity), so mixed-case presets resolve correctly end-to-end.
-- Remaining GPU deviations: emitted `loop()/while()` bodies evaluate once in
-  WGSL (CPU now iterates for real — parity suite asserts it), and
-  non-standard user variables do not persist across frames on the GPU path.
-  (`rand()` sequences were unified with the CPU in the 2026-08-26 quick-win
-  batch.)
+- Remaining GPU deviations: a `loop()`/`while()` nested DEEP inside an
+  arithmetic expression still evaluates its body once (statement-level,
+  assignment-sink and discarded-sub-expression forms iterate for real since
+  the batch below). *(rand-sequence divergence was removed by the RNG
+  unification; cross-frame user-variable divergence was removed by binding
+  34 in the same batch.)*
 - **P2/P3 geometry compute landed (2026-08-24):** `render_geometry_contract_wgsl`
   emits a contract-shaped geometry compute module for custom shapes:
   bindings 29 (vertex stream `array<f32>`, 6 floats/vertex), 30 (draw plan
@@ -346,8 +347,9 @@ The first compute migration step exists end-to-end:
   the first-order warp flow rather than bilinear interpolation of a real
   warp mesh (D-02 keeps the mesh a static quad — revisit only together with
   D-02). *(The texsize-ladder form and `fshader` gating gaps were closed by
-  the quick-win batch below; the `progress`/`frame` approximation was closed
-  by the timeline amendment below.)*
+  the quick-win batch below; the `progress`/`frame` approximation by the
+  timeline amendment; the loop and user-var deviations by the batch after
+  that.)*
 - **Fidelity quick-win batch landed (2026-08-26, night):** three
   reference-parity fixes across the evaluator stack; full suites + all three
   GPU gates green.
@@ -400,6 +402,38 @@ The first compute migration step exists end-to-end:
   - Gate: the P1 golden-diff fixture drives deterministic progress/frame
     values through both paths and adds `q5 = sin(progress·2π)·0.05` +
     `q6 = frame·0.001` equations (≤1e-4 over 8 frames).
+- **Real loops + persistent user state landed (2026-08-26, night):** the two
+  remaining evaluator deviations are closed; the last documented GPU
+  divergence is the deep-expression loop degradation noted above.
+  - Bounded real `loop()`/`while()`: statement-level calls, assignment
+    sinks (`x = loop(n, …)`), parser-form `loop (n, …; …)`, and nested
+    control flow inside loop/branch bodies all lower to REAL WGSL loops
+    with `Interpreter` iteration parity — non-finite/negative counts
+    degrade to one pass, counts truncate and clamp to
+    `MAX_LOOP_ITERATIONS` (500k), `while` re-checks its condition each pass
+    with `> 0` truthiness under the same cap. Store builtins in tail
+    position (`loop(n, megabuf[i] = megabuf[i] + rand(k);)`) evaluate their
+    value exactly ONCE per iteration via a temp — no duplicated draws.
+    Only a loop nested inside an arithmetic expression still degrades to a
+    single body evaluation.
+  - Persistent user variables (binding @34): `derive_frame_state_vars`
+    selects user names that per-frame/per-vertex programs ASSIGN (minus
+    standard params/q-vars); they load from / store to a `frame_state`
+    storage buffer instead of re-seeding every dispatch, mirroring the CPU
+    engine's context scope. Shared names use one slot across both blocks.
+    The facade's new `compose_milkdrop_per_frame_module` returns
+    `{wgsl, state_vars, state_init}` (old entry points delegate); binding
+    34 is declared ONLY when state exists so simple presets keep the
+    previous interface. Host: loader caches the init values
+    (`cached_per_frame_state`), the effect creates the buffer at pipeline
+    build and binds it conditionally.
+  - Gates: the P1 golden-diff fixture now exercises a parser-form `loop()`
+    accumulating four `rand(5)` draws into megabuf, a `while()` with
+    per-iteration body, a cross-frame accumulator var (`perst`, catching
+    any persistence breakage), and a shared/reset state var — CPU ≡ GPU
+    ≤1e-4 over 8 frames on hardware; facade tests naga-validate both the
+    loop module and the binding-34 interface; codegen unit tests pin the
+    bounded-loop lowering in both renderer families.
 
 ## 3. Part A — Input Uniforms (`Uniforms`)
 

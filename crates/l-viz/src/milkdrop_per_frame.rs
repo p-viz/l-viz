@@ -11,9 +11,8 @@ use milkdrop_engine::defaults::MILKDROP_DEFAULTS;
 use milkdrop_engine::math_expr::rewrite_buffer_expressions;
 use nseel2::Interpreter;
 use nseel2_to_wgsl::{
-    codegen::assigned_variables, render_geometry_contract_wgsl,
-    render_per_frame_and_vertex_contract_wgsl, render_per_frame_contract_wgsl,
-    GeometryModuleInfo, ShapeGpuSpec, WaveGpuSpec,
+    codegen::assigned_variables, derive_frame_state_vars, render_geometry_contract_wgsl,
+    render_per_frame_and_vertex_contract_wgsl, GeometryModuleInfo, ShapeGpuSpec, WaveGpuSpec,
 };
 
 /// Defaults for `shapecode_N_<field>` when the preset omits the key —
@@ -149,6 +148,39 @@ pub fn render_milkdrop_per_frame_wgsl_with_init(
     preset_params: &HashMap<String, f32>,
     per_vertex_src: Option<&str>,
 ) -> Result<String, String> {
+    compose_milkdrop_per_frame_module(
+        per_frame_src,
+        per_frame_init_src,
+        preset_params,
+        per_vertex_src,
+    )
+    .map(|m| m.wgsl)
+}
+
+/// A composed P1 module: naga-valid WGSL plus its persistent user-state
+/// layout (binding 34) so hosts can size and initialize the buffer.
+#[derive(Debug, Clone)]
+pub struct PerFrameModule {
+    pub wgsl: String,
+    /// Persistent user-state variable names (sanitized, sorted) — the
+    /// kernel loads/stores these across frames. Empty when the preset
+    /// keeps no cross-frame user variables.
+    pub state_vars: Vec<String>,
+    /// Initial buffer contents matching `state_vars` order (baked
+    /// default/preset values; hosts upload these at pipeline creation).
+    pub state_init: Vec<f32>,
+}
+
+/// Full-fidelity composition of [`render_milkdrop_per_frame_wgsl_with_init`],
+/// additionally deriving the persistent per-frame user-state region
+/// (binding 34) so non-standard user variables carry across frames exactly
+/// like the CPU engine's context scope.
+pub fn compose_milkdrop_per_frame_module(
+    per_frame_src: &str,
+    per_frame_init_src: Option<&str>,
+    preset_params: &HashMap<String, f32>,
+    per_vertex_src: Option<&str>,
+) -> Result<PerFrameModule, String> {
     let mut seed_params: BTreeMap<String, f64> = MILKDROP_DEFAULTS
         .iter()
         .map(|&(name, def)| (name.to_string(), def))
@@ -184,7 +216,11 @@ pub fn render_milkdrop_per_frame_wgsl_with_init(
     let program = nseel2::parse(&rewrite_buffer_expressions(per_frame_src))
         .map_err(|e| format!("nseel2 parse per_frame: {e}"))?;
     if program.0.is_empty() {
-        return Ok(String::new());
+        return Ok(PerFrameModule {
+            wgsl: String::new(),
+            state_vars: Vec::new(),
+            state_init: Vec::new(),
+        });
     }
     // Per-vertex: parse when present; an empty block degrades to None.
     let pv_program = match per_vertex_src {
@@ -194,9 +230,19 @@ pub fn render_milkdrop_per_frame_wgsl_with_init(
         ),
         _ => None,
     };
+    // Persistent user-state derivation (binding 34).
+    let derived_state = derive_frame_state_vars(&program, pv_program.as_ref(), &seed_params);
+    let state_vars: Vec<String> = derived_state.iter().map(|(n, _)| n.clone()).collect();
+    let state_init: Vec<f32> = derived_state.iter().map(|(_, v)| *v as f32).collect();
+
     let wgsl = match pv_program.as_ref() {
-        Some(pv) => render_per_frame_and_vertex_contract_wgsl(&program, &seed_params, Some(pv)),
-        None => render_per_frame_contract_wgsl(&program, &seed_params),
+        Some(pv) => render_per_frame_and_vertex_contract_wgsl(
+            &program,
+            &seed_params,
+            Some(pv),
+            &state_vars,
+        ),
+        None => render_per_frame_and_vertex_contract_wgsl(&program, &seed_params, None, &state_vars),
     }
     .map_err(|e| format!("per-frame WGSL emission failed: {e}"))?;
 
@@ -212,7 +258,11 @@ pub fn render_milkdrop_per_frame_wgsl_with_init(
         .validate(&module)
         .map_err(|e| format!("per-frame WGSL validation failed: {e:?}"))?;
 
-    Ok(wgsl)
+    Ok(PerFrameModule {
+        wgsl,
+        state_vars,
+        state_init,
+    })
 }
 
 /// P3: compose the geometry compute module for a preset's custom shapes and
@@ -630,6 +680,48 @@ mod tests {
         assert!(!program_assigns_any("zoom = 1.1;", &["fshader"]));
         // Unparseable source conservatively reports mutating.
         assert!(program_assigns_any("fshader = ", &["fshader"]));
+    }
+
+    #[test]
+    fn persistent_user_state_derives_binding_34() {
+        // `acc` is assigned by per-frame and read by per-vertex — one shared
+        // slot; `sw` is a plain per-frame accumulator.
+        let m = compose_milkdrop_per_frame_module(
+            "sw = sw + 0.5; acc = acc + sw;",
+            None,
+            &params(&[]),
+            Some("warp = warp + acc * 0.001;"),
+        )
+        .expect("state module composes");
+        assert!(m.state_vars.contains(&"acc".to_string()), "{:?}", m.state_vars);
+        assert!(m.state_vars.contains(&"sw".to_string()));
+        assert_eq!(m.state_vars.len(), m.state_init.len());
+        assert!(m.wgsl.contains("@binding(34)"));
+        assert!(m.wgsl.contains("var acc = frame_state["));
+        assert!(m.wgsl.contains("frame_state[0u] = "));
+        // Standard params and q-vars never become state.
+        assert!(!m.state_vars.iter().any(|n| n == "zoom" || n == "q1"));
+
+        // No cross-frame user vars → no binding 34 at all (previous interface).
+        let plain =
+            compose_milkdrop_per_frame_module("zoom = zoom + 0.001;", None, &params(&[]), None)
+                .unwrap();
+        assert!(plain.state_vars.is_empty());
+        assert!(!plain.wgsl.contains("@binding(34)"));
+    }
+
+    #[test]
+    fn loop_and_while_modules_naga_validate() {
+        let m = compose_milkdrop_per_frame_module(
+            "acc2 = 0; loop(5, acc2 = acc2 + 1;); q9 = acc2;\n\
+             j = 0; while(j < 3, j = j + 1;); q10 = j;",
+            None,
+            &params(&[]),
+            None,
+        )
+        .expect("loop module composes");
+        assert!(m.wgsl.contains("loop {"));
+        assert!(m.wgsl.contains(">= 500000u) { break; }"));
     }
 
     #[test]

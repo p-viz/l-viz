@@ -97,6 +97,54 @@ fn loop_body_is_emitted() {
 }
 
 #[test]
+fn loop_lowers_to_real_bounded_loop() {
+    let joined = stmts("loop (1000, n=n+1; m=2;);").join("\n");
+    // Bounded-iteration header mirroring Interpreter semantics.
+    assert!(joined.contains(
+        "let _lm0 = select(1u, u32(clamp(floor(_ln0), 0.0, 500000.0)), \
+         (abs(_ln0) <= 3.4028235e38) && (_ln0 >= 0.0));"
+    ));
+    assert!(joined.contains("if (_li0 >= _lm0) { break; }"));
+    // Body statements run INSIDE the loop scope.
+    let body_pos = joined.find("vars.n = (vars.n + 1.0);").unwrap();
+    let loop_pos = joined.find("loop {").unwrap();
+    let close_pos = joined.rfind("}").unwrap();
+    assert!(loop_pos < body_pos && body_pos < close_pos);
+    assert!(joined.contains("_li0 = _li0 + 1u;"));
+}
+
+#[test]
+fn while_lowers_to_condition_checked_loop() {
+    let joined = stmts("i=0; while(i<4, i=i+1;);").join("\n");
+    // Condition re-evaluated per iteration with `> 0` truthiness...
+    assert!(joined.contains("<= 0.0) { break; }"));
+    assert!(joined.contains("vars.i"));
+    // ...under the hard iteration cap.
+    assert!(joined.contains(">= 500000u) { break; }"));
+    assert!(joined.contains("vars.i = (vars.i + 1.0);"));
+}
+
+#[test]
+fn loop_sink_stores_final_iteration_value() {
+    let joined = stmts("r = loop(3, r+2);").join("\n");
+    assert!(joined.contains("var _lv0: f32 = 0.0;"));
+    assert!(joined.contains("vars.r = _lv0;"));
+    // Scalar (non-block) bodies work too.
+    assert!(joined.contains("vars.r = (vars.r + 2.0);") || joined.contains("_lv0 = (vars.r + 2.0);"));
+}
+
+#[test]
+fn megabuf_store_inside_loop_body_survives() {
+    // Through the per-frame contract emitter (the local family with live
+    // megabuf buffers): the store builtin must keep its effect in-body.
+    let program = nseel2::parse("loop(4, megabuf(3)=megabuf(3)+1;);").unwrap();
+    let wgsl = nseel2_to_wgsl::render_per_frame_contract_wgsl(&program, &Default::default())
+        .unwrap();
+    assert!(wgsl.contains("loop {"));
+    assert!(wgsl.contains("_mb[_mb_idx("));
+}
+
+#[test]
 fn rand_variants() {
     assert_eq!(
         stmts("x=rand(10);")[0],

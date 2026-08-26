@@ -18,8 +18,9 @@ pub use milkdrop_engine::{
     WarpVertex,
 };
 pub use milkdrop_per_frame::{
-    program_assigns_any, render_milkdrop_geometry_wgsl, render_milkdrop_per_frame_wgsl,
-    render_milkdrop_per_frame_wgsl_with_init, WavePrograms,
+    compose_milkdrop_per_frame_module, program_assigns_any, render_milkdrop_geometry_wgsl,
+    render_milkdrop_per_frame_wgsl, render_milkdrop_per_frame_wgsl_with_init, PerFrameModule,
+    WavePrograms,
 };
 pub use pipeline::{parse_preset, transpile, BlockOutcome, Report};
 pub use shadertoy::{shadertoy_inputs, shadertoy_program, transpile_shadertoy, ShadertoyOutcome};
