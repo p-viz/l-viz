@@ -341,15 +341,20 @@ The first compute migration step exists end-to-end:
 - Remaining beyond P3: none for the equation hot path — per-frame,
   per-vertex, custom waves, custom shapes, builtin wave and motion vectors
   all execute against the contract on the GPU behind the flag, with the
-  CPU MathEngine retained as the flag-off authority and parity reference.
-  Known remaining fidelity gaps vs MilkDrop2 (documented decisions, revisit
-  opportunistically): PIXEL WARPING still follows D-02 (analytic warp shader
-  over a static quad rather than rasterizing a real displaced mesh). *(The
-  motion-vector PROPAGATION half of that coupling was closed by the batch
-  below — trails now bilinearly sample a real per-vertex displacement field;
-  the texsize-ladder form and `fshader` gating gaps were closed by the
-  quick-win batch; the `progress`/`frame` approximation by the timeline
-  amendment; the loop and user-var deviations by the batch after that.)*
+   CPU MathEngine retained as the flag-off authority and parity reference.
+   Known remaining fidelity gaps vs MilkDrop2 (documented decisions, revisit
+   opportunistically): **(1) PIXEL WARPING still follows D-02** (analytic warp
+   shader over a static quad rather than rasterizing a real displaced mesh)
+   and **(2) a `loop()`/`while()` nested deep inside an arithmetic expression
+   still degrades to a single body evaluation** (statement-level, assignment-
+   sink, discarded-sub-expression and `Stmts::Loop` forms are real bounded
+   loops — see the batch below). *(The motion-vector PROPAGATION half of the
+   D-02 coupling was closed by the warp-field batch — trails now bilinearly
+   sample the real 32×24 per-vertex displacement field; the texsize-ladder
+   form and `fshader` gating gaps by the quick-win batch; the
+   `progress`/`frame` approximation by the timeline amendment; cross-frame
+   user-var persistence by the persistent-state batch, which also closed
+   every other loop form.)*
 - **Fidelity quick-win batch landed (2026-08-26, night):** three
   reference-parity fixes across the evaluator stack; full suites + all three
   GPU gates green.
@@ -434,6 +439,59 @@ The first compute migration step exists end-to-end:
     ≤1e-4 over 8 frames on hardware; facade tests naga-validate both the
     loop module and the binding-34 interface; codegen unit tests pin the
     bounded-loop lowering in both renderer families.
+- **Warp displacement field + bilinear motion-vector propagation landed
+  (2026-08-26, afternoon):** MilkDrop2's mesh propagation replaces the
+  pointwise analytic flow for motion vectors — the last coupled artifact
+  of the D-02 static-quad decision that had a GPU-exact fix.
+  - CPU engine: `warp_mesh::generate_warp_field` is the `GenerateWarpMesh`
+    analogue — when a per-vertex program exists the engine runs it at
+    every node of a 32×24 grid (`WARP_FIELD_NX/NY`, `WARP_FIELD_FLOATS =
+    1536`) with reads chaining to the live `context` and writes staying
+    node-local, then stores the first-order warp flow (`flow =
+    dx+dxc·(zoom−1)−dyc·rot`, `dy+dyc·(zoom−1)+dxc·rot`) from the EVOLVED
+    `dx/dy/cx/cy/zoom/rot` values. `motion_vectors::sample_warp_field`
+    bilinearly interpolates that field at `(fx,fy)` in UV space (border
+    clamp, `floor`-gated indices, two-lerp). `evaluate_motion_vectors`
+    now takes `warp_field: Option<&[f32]>` — `Some(field)` → bilinear
+    lookup, `None`/short → analytic fallback — and `MathEngine` retains
+    the last field in `warp_field: Vec<f32>` (`take_warp_field()` for
+    host upload; empty when no per-vertex program).
+  - GPU per-frame module: binding 35 `warp_field: array<f32>` is declared
+    ONLY when the preset has a per-vertex program. The old
+    `_per_vertex_exec()` is refactored into `_per_vertex_run(x,y)` (same
+    center-vertex semantics — `dcx=x−cx`, `dcy=y−cy` — now reusable) plus
+    a private `_pv_nine: array<f32,9>` staging the evolved nine, and a
+    new `_per_vertex_field_fill()` that loops `j in 0..24, i in 0..32`,
+    calls `_per_vertex_run(fx,fy)`, computes the same first-order flow
+    into `warp_field[(j*32+i)*2]`/`+1`. `cs_main` now stores the 44 Q
+    slots, calls `_per_vertex_run(0.5,0.5)` + restores the nine into
+    `q_vars[32..40]`, then calls `_per_vertex_field_fill()` — so the
+    single per-frame dispatch produces both the Q block and the field.
+  - GPU geometry kernel: `geom_consts` doc now reserves `[49]` as the
+    field-validity flag and `[64..1600)` as the field (1536 floats,
+    32×24×2). `motion_vectors_exec` reads the same bilinear path as the
+    CPU: when `geom_consts[49] >= 0.5` it loads the four surrounding
+    nodes, lerps `du/dv` in both axes; otherwise the analytic
+    `dx+(fx−cxp)*(zoom−1)…` stands in. Node layout and clamping match
+    `sample_warp_field` bit-for-bit.
+  - Host wiring: the geometry consts storage buffer grows `64 → 1600`
+    floats and is now CREATED once and SHARED — the per-frame module
+    aliases its tail as binding 35 at byte offset 256 (= float 64) so
+    `warp_field[0]` maps to `consts[64]`. `MilkDropEffect` detects
+    `wgsl.contains("@binding(35)")` into `per_frame_writes_warp_field`;
+    per-frame BGL/BG add binding 35 at that offset only when present
+    (geometry stage stays at the 8-storage-buffer default limit by
+    keeping the field out of its layout). Update order: per-frame
+    dispatch (fills field) → geometry dispatch (samples it) in one
+    submission. Dual mode uploads the CPU-built field + sets `consts[49]=1`
+    and `queue.write_buffer(consts, 256, field)`; flip mode keeps the
+    GPU-computed field (`consts[49]=1`, region NOT overwritten); no
+    per-vertex program → flag 0 and kernel uses the analytic fallback.
+  - Gates: both golden fixtures now exercise per-vertex-VARYING fields —
+    the P1 per-frame golden carries `warp/zoom/dx` equations that make
+    the per-vertex flow diverge from the center value, and the geometry
+    golden's motion-vector vertices assert bilinear field sampling; CPU
+    ≡ GPU ≤1e-4 / ≤1e-3 on hardware. Full l-viz + t-viz suites green.
 
 ## 3. Part A — Input Uniforms (`Uniforms`)
 
@@ -516,6 +574,24 @@ Single bind group for one render target. Indexes are global constants
 > dimension from the union of every pass's declarations for that channel;
 > conflicting declarations degrade to D2. Frontends emit matching WGSL
 > declaration types via `GlslConfig::channel_kinds`.
+
+> **Amendment (GPU compute extensions, §2.1):** bindings 0–26 stay frozen
+> for the fragment stages; the flag-gated compute path extends the same
+> group with **27 `megabuf: array<f32,16384>`** (per-instance),
+> **28 `gmegabuf: array<f32,16384>`** (global), **29 vertex stream
+> `array<f32>` (8 floats/vertex `[x,y,r,g,b,a,u,v]`, `VERTEX|STORAGE`,
+> shared with the draw buffer)**, **30 draw plan `array<u32>`**,
+> **31 dynamic consts `array<f32,1600>`** (`[0..2)` aspect, `[2]` fwavescale,
+> `[3..4]` resolution, `[8..16)` t-vars, `[16..40)` builtin-wave block,
+> `[40..49)` motion-vector block, `[49]` warp-field valid flag,
+> `[64..1600)` warp displacement field `32×24×2`), **32 `shape_state /
+> wave_state`**, **33 `wave_data: array<f32,2048>`** (`[bins_l][bins_r]
+> [wave_l][wave_r]`), **34 `frame_state`** (persistent user vars, only
+> when needed), and **35 `warp_field` alias** (per-frame stage alias of
+> binding 31 at byte offset 256, i.e. `consts[64]`; see warp-field
+> amendment above). Geometry-stage modules keep ≤8 storage buffers by
+> sharing binding 31/35 and by appending wave state after shape state in
+> binding 32. Hosts size megabuf from `MEGABUF_SLOTS` on both sides.
 
 Channel mapping (MilkDrop, mirrors t-viz preamble):
 - `sampler_main` / feedback → binding 3 (+ 24 sampler)
