@@ -39,6 +39,11 @@ pub struct MathEngine {
     /// variable). Hosts set it via [`Self::set_progress`]; it is seeded into
     /// the context alongside `frame` each `run_per_frame`.
     timeline_progress: f64,
+    /// Last warp displacement field built by
+    /// [`Self::evaluate_custom_geometry_with_sources`] (empty when the
+    /// preset has no per_vertex program). Hosts upload it into the geometry
+    /// consts buffer so the GPU kernel bilinearly samples the SAME field.
+    warp_field: Vec<f32>,
     /// q1..q32 as they stood after `per_frame_init` — MilkDrop re-seeds the
     /// Q pool from these values at the START of every frame
     /// (`LoadPerFrameEvallibVars`: `var_pf_q[i] = q_values_after_init_code[i]`).
@@ -317,6 +322,7 @@ impl MathEngine {
             treble_att: 0.0,
             frame_count: 0.0,
             timeline_progress: 0.0,
+            warp_field: Vec::new(),
             q_values_after_init,
             custom_wave_states,
             custom_shape_init_states,
@@ -690,15 +696,35 @@ impl MathEngine {
             sources,
         );
 
-        // 4. Evaluate motion vectors
+        // 4. Evaluate motion vectors. When a per_vertex program exists, a
+        // real warp displacement field is built first (per_vertex evolved at
+        // every grid node) and the trails bilinearly interpolate it —
+        // MilkDrop2's mesh propagation instead of the pointwise analytic
+        // flow. The field is retained for host upload (binding 35 alias of
+        // the geometry consts buffer).
+        self.warp_field.clear();
+        if !self.per_vertex_prog.0.is_empty() {
+            warp_mesh::generate_warp_field(&self.per_vertex_prog, &self.context, &mut self.warp_field);
+        }
+        let has_field = !self.warp_field.is_empty();
+        let field = std::mem::take(&mut self.warp_field);
         motion_vectors::evaluate_motion_vectors(
             &self.context,
             aspectx,
             aspecty,
+            if has_field { Some(&field) } else { None },
             out_vertices,
             out_draw_calls,
             sources,
         );
+        self.warp_field = field;
+    }
+
+    /// Take the last-built warp displacement field (empty when the preset
+    /// has no per_vertex program). Hosts upload this into the geometry
+    /// consts buffer's field region in dual mode.
+    pub fn take_warp_field(&mut self) -> Vec<f32> {
+        std::mem::take(&mut self.warp_field)
     }
 
     /// Back-compat wrapper without source tracking.

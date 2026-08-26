@@ -749,10 +749,10 @@ mod tests {
             Some("warp = warp + rad * 0.005;"),
         )
         .expect("per-frame+vertex WGSL");
-        assert!(wgsl.contains("fn _per_vertex_exec()"));
-        assert!(wgsl.contains("_per_vertex_exec();"));
+        assert!(wgsl.contains("fn _per_vertex_run("));
+        assert!(wgsl.contains("_per_vertex_run(0.5, 0.5);"));
         // Center-vertex seeds and post-per-frame Q seeding.
-        assert!(wgsl.contains("var x = 0.5;"));
+        assert!(wgsl.contains("_per_vertex_run(fxn, fy);"));
         assert!(wgsl.contains("var warp = q_vars[38];"));
     }
 
@@ -782,7 +782,7 @@ mod tests {
         let with_none = render_milkdrop_per_frame_wgsl("q1 = 1.0;", &params(&[]), None).unwrap();
         let with_empty =
             render_milkdrop_per_frame_wgsl("q1 = 1.0;", &params(&[]), Some("   ")).unwrap();
-        assert!(!with_none.contains("_per_vertex_exec"));
+        assert!(!with_none.contains("_per_vertex_run"));
         assert_eq!(with_none, with_empty);
     }
 

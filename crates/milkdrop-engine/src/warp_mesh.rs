@@ -1,5 +1,6 @@
 use nseel2::Program;
 
+use crate::motion_vectors::{WARP_FIELD_NX, WARP_FIELD_NY};
 use crate::nseel2_bridge::scope_get_or;
 use crate::vertex_types::WarpVertex;
 
@@ -97,4 +98,72 @@ pub fn generate_warp_mesh(
             uv: [1.0, 1.0],
         },
     ]
+}
+
+/// Build the per-vertex warp DISPLACEMENT field — the CPU analogue of
+/// MilkDrop2's `GenerateWarpMesh`: the per_vertex program runs at every node
+/// of an [`WARP_FIELD_NX`]×[`WARP_FIELD_NY`] grid (reads chain to `context`,
+/// writes stay node-local), and each node stores the first-order warp flow
+/// computed from its EVOLVED `dx dy cx cy zoom rot` values.
+///
+/// Motion vectors bilinearly interpolate this field exactly like MilkDrop2's
+/// mesh propagation. Appends [`crate::motion_vectors::WARP_FIELD_FLOATS`]
+/// f32s to `out`; does nothing when the preset has no per_vertex program
+/// (callers fall back to the pointwise analytic flow).
+pub fn generate_warp_field(
+    per_vertex_prog: &Program,
+    context: &nseel2::Scope,
+    out: &mut Vec<f32>,
+) {
+    if per_vertex_prog.0.is_empty() {
+        return;
+    }
+    let aspectx = scope_get_or(context, "aspectx", 1.0);
+    let aspecty = scope_get_or(context, "aspecty", 1.0);
+    let cx = scope_get_or(context, "cx", 0.5);
+    let cy = scope_get_or(context, "cy", 0.5);
+
+    let mut interp = nseel2::Interpreter::new();
+    for j in 0..WARP_FIELD_NY {
+        let y = j as f64 / (WARP_FIELD_NY - 1) as f64;
+        for i in 0..WARP_FIELD_NX {
+            let x = i as f64 / (WARP_FIELD_NX - 1) as f64;
+
+            // Node rad/ang: same center-offset + aspect scaling convention
+            // as the representative-vertex evaluation above.
+            let dx_c = (x - cx) * aspectx;
+            let dy_c = (y - cy) * aspecty;
+            let rad = (dx_c * dx_c + dy_c * dy_c).sqrt();
+            let ang = dy_c.atan2(dx_c);
+
+            let mut local = nseel2::Scope::new();
+            local.set("x", x);
+            local.set("y", y);
+            local.set("rad", rad);
+            local.set("ang", ang);
+            for e in interp.eval_program_chained_tolerant(per_vertex_prog, &mut local, context) {
+                tracing::warn!("per_vertex field statement error: {e}");
+            }
+
+            // Evolved nine: touched names hold their evolved value; untouched
+            // names hold the seeded (post-per-frame context) value.
+            let evolved = |key: &str| -> f64 {
+                local
+                    .get_opt(key)
+                    .unwrap_or_else(|| scope_get_or(context, key, crate::defaults::get_milkdrop_default(key)))
+            };
+            let e_dx = evolved("dx");
+            let e_dy = evolved("dy");
+            let e_cx = evolved("cx");
+            let e_cy = evolved("cy");
+            let e_zoom = evolved("zoom");
+            let e_rot = evolved("rot");
+
+            // First-order flow from the EVOLVED parameters.
+            let flow_x = e_dx + (x - e_cx) * (e_zoom - 1.0) - (y - e_cy) * e_rot;
+            let flow_y = e_dy + (y - e_cy) * (e_zoom - 1.0) + (x - e_cx) * e_rot;
+            out.push(flow_x as f32);
+            out.push(flow_y as f32);
+        }
+    }
 }

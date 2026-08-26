@@ -2305,6 +2305,15 @@ fn _mb_idx(i: f32) -> u32 {
             "// Persistent per-frame user state (contract extension): loaded\n// before the program and stored back after it, mirroring the CPU\n// engine's context scope across frames.\n@group(0) @binding(34) var<storage, read_write> frame_state: array<f32>;\n",
         );
     }
+    if per_vertex.is_some() {
+        // Warp displacement field (contract extension): this module FILLS
+        // it; the geometry kernel reads the same region through binding 31
+        // (geom_consts[64..1600)). The host binds the SAME GPU buffer here
+        // at byte offset 256 (= float 64) so indices start at zero.
+        out.push_str(
+            "@group(0) @binding(35) var<storage, read_write> warp_field: array<f32>;\n",
+        );
+    }
     out.push_str(EEL_POW_FN);
 
     // Per-vertex exec (center-vertex semantics), defined before cs_main and
@@ -2443,7 +2452,22 @@ fn cs_main() {
 "#,
     );
     if per_vertex.is_some() {
-        out.push_str("    _per_vertex_exec();\n}\n");
+        out.push_str(
+            r#"    _per_vertex_run(0.5, 0.5);
+    q_vars[32] = _pv_nine[0];
+    q_vars[33] = _pv_nine[1];
+    q_vars[34] = _pv_nine[2];
+    q_vars[35] = _pv_nine[3];
+    q_vars[36] = _pv_nine[4];
+    q_vars[37] = _pv_nine[5];
+    q_vars[38] = _pv_nine[6];
+    q_vars[39] = _pv_nine[7];
+    q_vars[40] = _pv_nine[8];
+    // Real warp displacement field for motion-vector propagation.
+    _per_vertex_field_fill();
+}
+"#,
+        );
     } else {
         out.push_str("}\n");
     }
@@ -2463,17 +2487,20 @@ fn render_per_vertex_exec_fn(
     pv_prog: &Program,
     frame_state: &[String],
 ) -> Result<String, GenError> {
+    // Grid dimensions of the displacement field — MUST match
+    // `motion_vectors::WARP_FIELD_NX/NY` in milkdrop-engine; the emitted
+    // field-fill loop below bakes them as 32x24 literals.
     let mut f = String::new();
     f.push_str(
-        r#"fn _per_vertex_exec() {
+        r#"var<private> _pv_nine: array<f32, 9>;
+
+fn _per_vertex_run(x: f32, y: f32) {
     let w_pv = max(uniforms.resolution.x, 1.0);
     let h_pv = max(uniforms.resolution.y, 1.0);
     var aspectx = min(h_pv / w_pv, 1.0);
     var aspecty = min(w_pv / h_pv, 1.0);
-    var x = 0.5;
-    var y = 0.5;
-    let dcx_pv = 0.5 - q_vars[34];
-    let dcy_pv = 0.5 - q_vars[35];
+    let dcx_pv = x - q_vars[34];
+    let dcy_pv = y - q_vars[35];
     var rad = sqrt((dcx_pv * aspectx) * (dcx_pv * aspectx) + (dcy_pv * aspecty) * (dcy_pv * aspecty));
     var ang = atan2(dcy_pv * aspecty, dcx_pv * aspectx);
     let fps_i = select(60.0, 1.0 / max(uniforms.delta_time, 1e-4), uniforms.delta_time > 1e-6);
@@ -2550,15 +2577,38 @@ fn render_per_vertex_exec_fn(
     }
 
     f.push_str(
-        r#"    q_vars[32] = dx;
-    q_vars[33] = dy;
-    q_vars[34] = cx;
-    q_vars[35] = cy;
-    q_vars[36] = sx;
-    q_vars[37] = sy;
-    q_vars[38] = warp;
-    q_vars[39] = zoom;
-    q_vars[40] = rot;
+        r#"    _pv_nine[0] = dx;
+    _pv_nine[1] = dy;
+    _pv_nine[2] = cx;
+    _pv_nine[3] = cy;
+    _pv_nine[4] = sx;
+    _pv_nine[5] = sy;
+    _pv_nine[6] = warp;
+    _pv_nine[7] = zoom;
+    _pv_nine[8] = rot;
+}
+
+/// Fill the per-vertex warp DISPLACEMENT field (binding 35, riding the
+/// geometry consts buffer at float offset 64): the program runs at every
+/// node of the 32x24 grid and each node stores its first-order flow from
+/// the EVOLVED nine — MilkDrop2's `GenerateWarpMesh` analogue, which the
+/// motion-vector kernel bilinearly interpolates.
+fn _per_vertex_field_fill() {
+    for (var j: u32 = 0u; j < 24u; j++) {
+        let fy = f32(j) / 23.0;
+        for (var i: u32 = 0u; i < 32u; i++) {
+            let fxn = f32(i) / 31.0;
+            _per_vertex_run(fxn, fy);
+            let fl_x = _pv_nine[0]
+                + (fxn - _pv_nine[2]) * (_pv_nine[7] - 1.0)
+                - (fy - _pv_nine[3]) * _pv_nine[8];
+            let fl_y = _pv_nine[1]
+                + (fy - _pv_nine[3]) * (_pv_nine[7] - 1.0)
+                + (fxn - _pv_nine[2]) * _pv_nine[8];
+            warp_field[(j * 32u + i) * 2u] = fl_x;
+            warp_field[(j * 32u + i) * 2u + 1u] = fl_y;
+        }
+    }
 }
 "#,
     );
@@ -2661,7 +2711,11 @@ const GEOM_MAX_INSTANCES: u32 = 1024;
 ///   badditive, bdots, bthick, bmodalpha, smoothing(clamped),
 ///   modastart, modaend, volume(resolved), vol_raw(features formula),
 ///   treb, bass, mid, treble, fshader; motion-vector block at `[40..49)`:
-///   mv_x/y/l/r/g/b/a/dx/dy.
+///   mv_x/y/l/r/g/b/a/dx/dy; `[49]` = warp-field validity flag; the warp
+///   DISPLACEMENT FIELD lives at `[64..1600)`: 32x24 nodes x (dx,dy),
+///   filled by the per-frame module's `_per_vertex_field_fill` (which
+///   aliases this buffer as binding 35 at byte offset 256) and bilinearly
+///   sampled by the motion-vector kernel — MilkDrop2 mesh propagation.
 /// - 32 `shape_state`: `array<f32>` — persistent variable storage laid out
 ///   by this emitter (`state_slots`): per-(shape, instance) blocks first,
 ///   then one block per wave.
@@ -3860,8 +3914,39 @@ fn motion_vectors_exec(base_vtx: u32) {
 
             // Reverse flow: trails point where the pixel CAME FROM
             // (CPU parity), scaled by mv_l with a one-texel minimum.
-            let flow_x = dx + (fx - cxp) * (zoom - 1.0) - (fy - cyp) * rot;
-            let flow_y = dy + (fy - cyp) * (zoom - 1.0) + (fx - cxp) * rot;
+            // When the per-frame module filled the warp displacement field
+            // (consts[49] flag), the flow is BILINEARLY INTERPOLATED from
+            // it — MilkDrop2's mesh propagation; otherwise the first-order
+            // analytic flow stands in. Field nodes live at consts
+            // [64 + (j*32+i)*2], 32x24 grid (CPU `WARP_FIELD_NX/NY` parity).
+            var flow_x = dx + (fx - cxp) * (zoom - 1.0) - (fy - cyp) * rot;
+            var flow_y = dy + (fy - cyp) * (zoom - 1.0) + (fx - cxp) * rot;
+            if (geom_consts[49] >= 0.5) {
+                let u = clamp(fx, 0.0, 1.0) * 31.0;
+                let v = clamp(fy, 0.0, 1.0) * 23.0;
+                let iu = min(u32(floor(u)), 30u);
+                let iv = min(u32(floor(v)), 22u);
+                let du = u - f32(iu);
+                let dv = v - f32(iv);
+                let b00 = (iv * 32u + iu) * 2u;
+                let b10 = (iv * 32u + iu + 1u) * 2u;
+                let b01 = ((iv + 1u) * 32u + iu) * 2u;
+                let b11 = ((iv + 1u) * 32u + iu + 1u) * 2u;
+                let a0 = geom_consts[64u + b00];
+                let a1 = geom_consts[65u + b00];
+                let b0 = geom_consts[64u + b10];
+                let b1 = geom_consts[65u + b10];
+                let c0 = geom_consts[64u + b01];
+                let c1 = geom_consts[65u + b01];
+                let d0 = geom_consts[64u + b11];
+                let d1 = geom_consts[65u + b11];
+                let top0 = a0 * (1.0 - du) + b0 * du;
+                let top1 = a1 * (1.0 - du) + b1 * du;
+                let bot0 = c0 * (1.0 - du) + d0 * du;
+                let bot1 = c1 * (1.0 - du) + d1 * du;
+                flow_x = top0 * (1.0 - dv) + bot0 * dv;
+                flow_y = top1 * (1.0 - dv) + bot1 * dv;
+            }
             var d_x = -flow_x * mv_l;
             var d_y = -flow_y * mv_l;
             let len = sqrt(d_x * d_x + d_y * d_y);

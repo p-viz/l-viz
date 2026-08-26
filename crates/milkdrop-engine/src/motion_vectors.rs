@@ -1,6 +1,49 @@
 use crate::nseel2_bridge::scope_get_or;
 use crate::vertex_types::{DynamicDrawCall, GeometryVertex};
 
+/// Warp-field grid dimensions (MilkDrop2's default 32x24 mesh) shared by the
+/// CPU engine, the per-frame compute module and the motion-vector kernels.
+pub const WARP_FIELD_NX: usize = 32;
+pub const WARP_FIELD_NY: usize = 24;
+/// Number of f32 values in the displacement field (`NX * NY * 2`).
+pub const WARP_FIELD_FLOATS: usize = WARP_FIELD_NX * WARP_FIELD_NY * 2;
+
+/// Bilinearly sample the displacement field at `(fx, fy)` in UV space.
+///
+/// `field` holds `WARP_FIELD_FLOATS` values laid out row-major
+/// (`[j * NX * 2 + i * 2]` = displacement of node `(i, j)`). Coordinates
+/// outside `[0,1]` clamp to the border, matching texel-edge sampling.
+pub fn sample_warp_field(field: &[f32], fx: f64, fy: f64) -> (f64, f64) {
+    let last_x = (WARP_FIELD_NX - 1) as f64;
+    let last_y = (WARP_FIELD_NY - 1) as f64;
+    let u = (fx.clamp(0.0, 1.0)) * last_x;
+    let v = (fy.clamp(0.0, 1.0)) * last_y;
+    let iu = (u.floor() as usize).min(WARP_FIELD_NX - 2);
+    let iv = (v.floor() as usize).min(WARP_FIELD_NY - 2);
+    let du = u - iu as f64;
+    let dv = v - iv as f64;
+
+    let at = |i: usize, j: usize| -> (f64, f64) {
+        let base = (j * WARP_FIELD_NX + i) * 2;
+        (
+            field[base] as f64,
+            field[base + 1] as f64,
+        )
+    };
+    let (a0, a1) = at(iu, iv);
+    let (b0, b1) = at(iu + 1, iv);
+    let (c0, c1) = at(iu, iv + 1);
+    let (d0, d1) = at(iu + 1, iv + 1);
+    let top0 = a0 * (1.0 - du) + b0 * du;
+    let top1 = a1 * (1.0 - du) + b1 * du;
+    let bot0 = c0 * (1.0 - du) + d0 * du;
+    let bot1 = c1 * (1.0 - du) + d1 * du;
+    (
+        top0 * (1.0 - dv) + bot0 * dv,
+        top1 * (1.0 - dv) + bot1 * dv,
+    )
+}
+
 /// Motion-vector field, matching MilkDrop's `DrawMotionVectors` +
 /// `ReversePropagatePoint` conventions:
 ///
@@ -13,11 +56,16 @@ use crate::vertex_types::{DynamicDrawCall, GeometryVertex};
 /// * each trail shows where the point came from: the displacement is the
 ///   REVERSE of the warp flow, scaled by mv_l,
 /// * trails shorter than one texel are stretched to minimum length,
-/// * positions map to NDC directly (`*2-1`, no aspect correction).
+/// * positions map to NDC directly (`*2-1`, no aspect correction),
+/// * the flow is looked up by BILINEAR INTERPOLATION of the real warp
+///   field (MilkDrop2's mesh propagation) whenever the engine provides
+///   one; otherwise the first-order analytic flow at the point stands in.
+#[allow(clippy::too_many_arguments)]
 pub fn evaluate_motion_vectors(
     context: &nseel2::Scope,
     aspectx: f64,
     aspecty: f64,
+    warp_field: Option<&[f32]>,
     out_vertices: &mut Vec<GeometryVertex>,
     out_draw_calls: &mut Vec<DynamicDrawCall>,
     sources: &mut Vec<crate::math_engine::GeomDrawSource>,
@@ -104,12 +152,23 @@ pub fn evaluate_motion_vectors(
                 continue;
             }
 
-            // Forward warp flow at this point (first-order zoom/rot/shift
-            // around the rotation center); the trail points WHERE THE PIXEL
-            // CAME FROM, i.e. against the flow, exactly like MilkDrop's
-            // reverse propagation through the warp mesh.
-            let flow_x = dx + (fx - cx) * (zoom - 1.0) - (fy - cy) * rot;
-            let flow_y = dy + (fy - cy) * (zoom - 1.0) + (fx - cx) * rot;
+            // Warp flow at this point: bilinear lookup of the REAL
+            // per-vertex-evolved displacement field when the engine built
+            // one (MilkDrop2 mesh propagation), else the first-order
+            // zoom/rot/shift flow around the rotation center. The trail
+            // points WHERE THE PIXEL CAME FROM, i.e. against the flow.
+            let (flow_x, flow_y) = match warp_field {
+                Some(field) if field.len() >= WARP_FIELD_FLOATS => {
+                    sample_warp_field(field, fx, fy)
+                }
+                _ => {
+                    let fx_flow =
+                        dx + (fx - cx) * (zoom - 1.0) - (fy - cy) * rot;
+                    let fy_flow =
+                        dy + (fy - cy) * (zoom - 1.0) + (fx - cx) * rot;
+                    (fx_flow, fy_flow)
+                }
+            };
 
             let mut d_x = -flow_x * mv_l;
             let mut d_y = -flow_y * mv_l;
@@ -220,7 +279,12 @@ mod tests {
         let mut verts = Vec::new();
         let mut calls = Vec::new();
         let mut sources = Vec::new();
-        evaluate_motion_vectors(&ctx, 1.0, 1.0, &mut verts, &mut calls, &mut sources);
+        evaluate_motion_vectors(
+            &ctx,
+            1.0,
+            1.0,
+            None,
+            &mut verts, &mut calls, &mut sources);
 
         // Always mx*my pairs regardless of skips.
         assert_eq!(verts.len(), 8);
@@ -245,7 +309,12 @@ mod tests {
         let mut verts = Vec::new();
         let mut calls = Vec::new();
         let mut sources = Vec::new();
-        evaluate_motion_vectors(&ctx, 1.0, 1.0, &mut verts, &mut calls, &mut sources);
+        evaluate_motion_vectors(
+            &ctx,
+            1.0,
+            1.0,
+            None,
+            &mut verts, &mut calls, &mut sources);
 
         // Center-ish grid point i=1: fx = 1.25/2.25 ≈ 0.5556 (right of
         // center) — its trail end must sit LEFT of its start.
@@ -265,7 +334,12 @@ mod tests {
         let mut verts = Vec::new();
         let mut calls = Vec::new();
         let mut sources = Vec::new();
-        evaluate_motion_vectors(&ctx, 1.0, 1.0, &mut verts, &mut calls, &mut sources);
+        evaluate_motion_vectors(
+            &ctx,
+            1.0,
+            1.0,
+            None,
+            &mut verts, &mut calls, &mut sources);
         assert!(verts.is_empty() && calls.is_empty());
     }
 }

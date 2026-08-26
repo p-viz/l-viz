@@ -343,13 +343,13 @@ The first compute migration step exists end-to-end:
   all execute against the contract on the GPU behind the flag, with the
   CPU MathEngine retained as the flag-off authority and parity reference.
   Known remaining fidelity gaps vs MilkDrop2 (documented decisions, revisit
-  opportunistically): motion-vector propagation uses the analytic inverse of
-  the first-order warp flow rather than bilinear interpolation of a real
-  warp mesh (D-02 keeps the mesh a static quad — revisit only together with
-  D-02). *(The texsize-ladder form and `fshader` gating gaps were closed by
-  the quick-win batch below; the `progress`/`frame` approximation by the
-  timeline amendment; the loop and user-var deviations by the batch after
-  that.)*
+  opportunistically): PIXEL WARPING still follows D-02 (analytic warp shader
+  over a static quad rather than rasterizing a real displaced mesh). *(The
+  motion-vector PROPAGATION half of that coupling was closed by the batch
+  below — trails now bilinearly sample a real per-vertex displacement field;
+  the texsize-ladder form and `fshader` gating gaps were closed by the
+  quick-win batch; the `progress`/`frame` approximation by the timeline
+  amendment; the loop and user-var deviations by the batch after that.)*
 - **Fidelity quick-win batch landed (2026-08-26, night):** three
   reference-parity fixes across the evaluator stack; full suites + all three
   GPU gates green.
@@ -479,6 +479,13 @@ MilkDrop, ISF and Shadertoy — unused fields are simply left zero.
 > since preset start, 1-based). Total size and every other frozen offset
 > are unchanged; frontends that don't consume timeline values may keep
 > treating 84–96 as padding.
+
+> **Warp-field amendment (2026-08-26):** binding 35 is an OPTIONAL
+> per-frame-stage alias of the geometry consts buffer (binding 31) at byte
+> offset 256 — the per-frame module writes the 32x24x2 warp displacement
+> field there when the preset has a per_vertex program; the geometry
+> kernel reads the same region through consts `[64..1600)` with validity
+> flag `consts[49]`. This keeps the geometry stage at 8 storage buffers.
 
 Frontends that need implicit scalar/vector inputs MilkDrop exposes beyond these
 fields (e.g. per-frame `rot_s*`/`rot_d*`, `texsize_noise_*`) read them from the
