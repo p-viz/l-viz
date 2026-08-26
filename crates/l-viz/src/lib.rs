@@ -18,7 +18,7 @@ pub use milkdrop_engine::{
     WarpVertex,
 };
 pub use milkdrop_per_frame::{
-    render_milkdrop_geometry_wgsl, render_milkdrop_per_frame_wgsl,
+    program_assigns_any, render_milkdrop_geometry_wgsl, render_milkdrop_per_frame_wgsl,
     render_milkdrop_per_frame_wgsl_with_init, WavePrograms,
 };
 pub use pipeline::{parse_preset, transpile, BlockOutcome, Report};

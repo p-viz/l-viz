@@ -4,15 +4,14 @@
 //! when it holds, MathEngine can swap its internals to nseel2 without
 //! behavior change, and one AST feeds both CPU evaluation and WGSL codegen.
 //!
-//! Excluded by design: `rand()` (different RNG sources; sequences are not
-//! expected to match, only range/continuity).
+//! `rand()` is IN parity since the RNG unification: all evaluators share
+//! `nseel2::PcgRand` (same algorithm, same seeding), so identical seeds
+//! produce bit-identical sequences — see `rand_sequences_match`.
 
 use std::collections::HashMap;
 
-use evalexpr::{Context, ContextWithMutableVariables};
-
 use milkdrop_engine::math_context::{create_math_context_with_seed, eval_node_with_fallback};
-use milkdrop_engine::math_expr::{parse_equations, rewrite_buffer_expressions};
+use milkdrop_engine::math_expr::parse_equations;
 use nseel2::Interpreter;
 
 /// Evaluate a statement list through the PRODUCTION engine (MathEngine,
@@ -250,17 +249,29 @@ fn parity_qvar_style_state_chain() {
 }
 
 #[test]
-fn rand_is_continuous_in_both() {
-    // Range check only (sequences intentionally differ).
-    for src in ["x=rand(2);"] {
-        let (_, ns) = both(src, "x", &[]);
-        assert!((0.0..2.0).contains(&ns), "nseel2 rand out of range: {ns}");
-        let program = parse_equations(vec![src.to_string()].as_slice());
-        let mut ctx = create_math_context_with_seed(7);
-        let v = eval_node_with_fallback(&program[0], &mut ctx)
+fn rand_sequences_match() {
+    // Unified PCG (`nseel2::PcgRand`): the evalexpr parity context seeded
+    // with K and the nseel2 interpreter seeded with K must draw identical
+    // integer-modulo values, draw after draw.
+    let src = "x = rand(1000);";
+    let program = parse_equations(vec![src.to_string()].as_slice());
+    let mut ctx = create_math_context_with_seed(7);
+    let prog = nseel2::parse(src).unwrap();
+    let mut interp = Interpreter::with_seed(7);
+    let mut scope = nseel2::Scope::new();
+    for k in 0..8 {
+        let engine_v = eval_node_with_fallback(&program[0], &mut ctx)
             .ok()
             .and_then(|v| v.as_float().ok())
-            .unwrap_or(-1.0);
-        assert!((0.0..2.0).contains(&v), "engine rand out of range: {v}");
+            .expect("engine rand eval");
+        interp
+            .eval_program(&prog, &mut scope)
+            .expect("nseel2 rand eval");
+        let ns = scope.get("x");
+        assert_eq!(
+            engine_v, ns,
+            "draw {k}: evaluators diverged — rand is no longer unified"
+        );
+        assert!((0.0..1000.0).contains(&engine_v) && engine_v.fract() == 0.0);
     }
 }

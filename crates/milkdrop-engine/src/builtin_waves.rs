@@ -200,29 +200,23 @@ pub fn evaluate_builtin_wave(
 
     let mut final_alpha = wave_a;
     if wave_mode == 2 || wave_mode == 5 {
-        let alpha_mul = if texsize <= 256.0 {
-            0.07
-        } else if texsize <= 512.0 {
-            0.09
-        } else if texsize <= 1024.0 {
-            0.11
-        } else if texsize <= 2048.0 {
-            0.13
-        } else {
-            0.15
+        // MilkDrop2 uses EXACT-match switches on texsize (not projectM's
+        // ≤-ladder): non-power-of-two sizes take the default.
+        let alpha_mul = match texsize as u32 {
+            256 => 0.07,
+            512 => 0.09,
+            1024 => 0.11,
+            2048 => 0.13,
+            _ => 0.15,
         };
         final_alpha *= alpha_mul;
     } else if wave_mode == 3 {
-        let alpha_mul = if texsize <= 256.0 {
-            0.075
-        } else if texsize <= 512.0 {
-            0.15
-        } else if texsize <= 1024.0 {
-            0.22
-        } else if texsize <= 2048.0 {
-            0.33
-        } else {
-            0.44
+        let alpha_mul = match texsize as u32 {
+            256 => 0.075,
+            512 => 0.15,
+            1024 => 0.22,
+            2048 => 0.33,
+            _ => 0.44,
         };
         let treb = scope_get_or(context, "treb", features.treble_rel as f64);
         final_alpha *= alpha_mul * 1.3 * treb.powi(2);

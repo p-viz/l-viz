@@ -1045,7 +1045,14 @@ pub fn assigned_variables(program: &Program) -> BTreeSet<String> {
                 walk(l, vars);
                 walk(r, vars);
             }
-            Expr::Call(_, args) => {
+            Expr::Call(name, args) => {
+                // `assign(target, value)` is a real store builtin — its
+                // identifier first argument is a write target.
+                if name == "assign" {
+                    if let Some(Expr::Var(target)) = args.first() {
+                        vars.insert(target.clone());
+                    }
+                }
                 for a in args {
                     walk(a, vars);
                 }
@@ -1846,8 +1853,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 /// Megabuffers are live here: bindings 27 (`megabuf`, per-instance) and 28
 /// (`gmegabuf`, global) expose 16384-slot storage each, with the same
 /// round/clamp indexing as the engine. `rand()` draws from a PCG-style hash
-/// seeded from `rand_frame` — deterministic per frame, but a *different*
-/// sequence than the CPU engine's RNG (golden-diff fixtures avoid `rand`).
+/// seeded from `rand_frame` — the SAME algorithm and seeding convention as
+/// `nseel2::PcgRand` on the CPU, so hosts that seed the engine with the
+/// packed `rand_frame` words (`MathEngine::reseed_rand`) get bit-identical
+/// sequences on both paths.
 ///
 /// Remaining deviations: `loop()/while()` bodies evaluate once in emitted
 /// WGSL (the CPU interpreter iterates for real; multi-statement `;` blocks
@@ -3115,12 +3124,15 @@ fn builtin_wave_exec(base_vtx: u32) {
 
     var final_alpha = wave_a_in;
     if ((mode == 2u) || (mode == 5u)) {
+        // MilkDrop2 exact-match switches (CPU parity: builtin_waves.rs).
         var am = 0.15;
-        if (texsize <= 256.0) { am = 0.07; } else if (texsize <= 512.0) { am = 0.09; } else if (texsize <= 1024.0) { am = 0.11; } else if (texsize <= 2048.0) { am = 0.13; }
+        let ts = u32(texsize);
+        if (ts == 256u) { am = 0.07; } else if (ts == 512u) { am = 0.09; } else if (ts == 1024u) { am = 0.11; } else if (ts == 2048u) { am = 0.13; }
         final_alpha *= am;
     } else if (mode == 3u) {
         var am = 0.44;
-        if (texsize <= 256.0) { am = 0.075; } else if (texsize <= 512.0) { am = 0.15; } else if (texsize <= 1024.0) { am = 0.22; } else if (texsize <= 2048.0) { am = 0.33; }
+        let ts = u32(texsize);
+        if (ts == 256u) { am = 0.075; } else if (ts == 512u) { am = 0.15; } else if (ts == 1024u) { am = 0.22; } else if (ts == 2048u) { am = 0.33; }
         final_alpha *= am * 1.3 * pow(geom_consts[35], 2.0);
     } else if (mode == 1u) {
         // MilkDrop boosts the spiral's alpha before volume modulation.

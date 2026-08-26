@@ -68,8 +68,9 @@ The first compute migration step exists end-to-end:
 - Megabuffers are live on the GPU per-frame path: bindings 27 (`megabuf`,
   per-instance) and 28 (`gmegabuf`, global), 16384 slots each, indexed with
   the engine's round/clamp rule. `rand()` uses a PCG-style hash seeded from
-  `rand_frame` — deterministic per frame, but a different *sequence* than
-  the CPU RNG (golden-diff fixtures avoid `rand`).
+  `rand_frame` — since the RNG unification this is the SAME algorithm and
+  seeding as the CPU (`nseel2::PcgRand`); see the 2026-08-26 quick-win
+  entry below.
 - Host wiring landed (`t-viz/src/vis/milkdrop_effect.rs`): the loader
   generates the per-frame compute module alongside `transpile_contract`
   output (cached as `ShaderSource::cached_per_frame_wgsl`), and
@@ -90,9 +91,10 @@ The first compute migration step exists end-to-end:
   instance-local). Identifiers are lowercased at lex time (EEL
   case-insensitivity), so mixed-case presets resolve correctly end-to-end.
 - Remaining GPU deviations: emitted `loop()/while()` bodies evaluate once in
-  WGSL (CPU now iterates for real — parity suite asserts it), non-standard
-  user variables do not persist across frames on the GPU path, and `rand()`
-  sequences differ from the CPU by design.
+  WGSL (CPU now iterates for real — parity suite asserts it), and
+  non-standard user variables do not persist across frames on the GPU path.
+  (`rand()` sequences were unified with the CPU in the 2026-08-26 quick-win
+  batch.)
 - **P2/P3 geometry compute landed (2026-08-24):** `render_geometry_contract_wgsl`
   emits a contract-shaped geometry compute module for custom shapes:
   bindings 29 (vertex stream `array<f32>`, 6 floats/vertex), 30 (draw plan
@@ -340,14 +342,41 @@ The first compute migration step exists end-to-end:
   all execute against the contract on the GPU behind the flag, with the
   CPU MathEngine retained as the flag-off authority and parity reference.
   Known remaining fidelity gaps vs MilkDrop2 (documented decisions, revisit
-  opportunistically): the texsize alpha ladders follow projectM's ≤-ladder
-  form rather than MilkDrop2's exact-match switches (sensible at modern
-  non-power-of-two sizes); motion-vector propagation uses the analytic
-  inverse of the first-order warp flow rather than bilinear interpolation of
-  a real warp mesh (D-02 keeps the mesh a static quad); `progress`/`frame`
-  are approximated (`fract(time)` / `time·fps`) in compute modules; and
-  per-frame writes to `fshader` gate only the CPU builtin wave (GPU bakes it
-  at composition time).
+  opportunistically): motion-vector propagation uses the analytic inverse of
+  the first-order warp flow rather than bilinear interpolation of a real
+  warp mesh (D-02 keeps the mesh a static quad — revisit only together with
+  D-02); and `progress`/`frame` are approximated (`fract(time)` /
+  `time·fps`) in compute modules (fix designed: pack the real values into
+  the Uniforms padding at offsets 84–96). *(The texsize-ladder form and the
+  `fshader` gating gaps were closed by the quick-win batch below.)*
+- **Fidelity quick-win batch landed (2026-08-26, night):** three
+  reference-parity fixes across the evaluator stack; full suites + all three
+  GPU gates green.
+  - RNG unification: `nseel2::PcgRand` is now THE `rand` implementation —
+    interpreter, legacy evalexpr parity context, and every emitted WGSL
+    prelude draw identical sequences from identical seeds (LCG step
+    `x·747796405+2891336453`, xor-shift-high hash, `(w & 0xffffff)/2^24`
+    units). Seeds pack the GPU's per-frame random words (`hi` = bit pattern
+    of `rand_frame.x`, `lo` = `.y`; XOR-folded plus one warm-up step so an
+    all-zero seed still advances). New `MathEngine::reseed_rand` mirrors the
+    modules' per-dispatch reseeding; t-viz update() calls it before
+    per-frame evaluation and again before custom geometry, so dual mode's
+    CPU draws match the kernel overwrites bit-for-bit. The P1 golden-diff
+    fixture now EXERCISES rand (a direct draw and a megabuf-accumulated
+    one) instead of avoiding it, and `eel_parity` asserts cross-evaluator
+    sequence equality.
+  - `assigned_variables` now counts `assign(<ident>, …)` call targets as
+    writes; new facade helper `program_assigns_any(src, names)` exposes the
+    scan to hosts. The t-viz loader disables the fallback-only flip when the
+    per-frame program writes `fshader`: flip mode skips CPU evaluation, so
+    the computed value never reaches the geom_consts[39] upload — such
+    presets stay dual-path, where the builtin-wave kernel already gates on
+    that const live. (This also corrects the earlier claim that the GPU
+    baked `fshader` at composition time: composition-time emission only
+    honors the STATIC preset value.)
+  - Builtin-wave texsize alpha multipliers use MilkDrop2's exact-match
+    switches on both paths (`texsize ∈ {256,512,1024,2048}`, default
+    otherwise), replacing projectM's ≤-ladder form.
 
 ## 3. Part A — Input Uniforms (`Uniforms`)
 

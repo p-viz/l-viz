@@ -208,7 +208,9 @@ impl MathEngine {
 
     /// Like [`Self::new`], but `rand(x)` in per-frame equations draws from a
     /// fixed-seed PRNG so two independently-constructed engines produce
-    /// identical sequences. Used by the golden-diff harness.
+    /// identical sequences. The seed packs the GPU's per-frame random words:
+    /// high 32 bits = bit pattern of `Uniforms.rand_frame.x`, low 32 bits =
+    /// `.y`. Used by the golden-diff harness.
     #[allow(clippy::too_many_arguments)]
     pub fn with_rand_seed(
         per_frame_init_eqs: &[String],
@@ -234,6 +236,16 @@ impl MathEngine {
             initial_params,
             Some(seed),
         )
+    }
+
+    /// Re-seed `rand()` mid-stream without dropping any other state. Hosts
+    /// running the GPU compute modules call this with the same packed
+    /// `rand_frame` value (see [`Self::with_rand_seed`]) before each
+    /// evaluation stage — per-frame, and again before custom geometry —
+    /// mirroring the modules' per-dispatch reseeding so CPU and GPU
+    /// sequences are identical frame-by-frame.
+    pub fn reseed_rand(&mut self, seed: u64) {
+        self.interpreter.reseed(seed);
     }
 
     #[allow(clippy::too_many_arguments)]

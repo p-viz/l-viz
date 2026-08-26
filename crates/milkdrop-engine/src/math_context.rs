@@ -1,6 +1,5 @@
 use evalexpr::*;
-use rand::rngs::StdRng;
-use rand::{RngCore, SeedableRng};
+use nseel2::PcgRand;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -435,13 +434,26 @@ fn create_math_context_inner(rand_seed: Option<u64>) -> HashMapContext {
     add_fn_2(&mut context, "min", |x, y| x.min(y));
     add_fn_2(&mut context, "max", |x, y| x.max(y));
     add_fn_1(&mut context, "int", |x| (x as i64) as f64);
+    // `rand(x)` -> random INTEGER in [0, x), drawn from the SAME PCG the
+    // nseel2 interpreter and the WGSL preludes use — identical seed,
+    // identical sequence across all three evaluators.
     if let Some(seed) = rand_seed {
-        let rng = Arc::new(Mutex::new(StdRng::seed_from_u64(seed)));
+        let rng = Arc::new(Mutex::new(PcgRand::from_seed(seed)));
         add_fn_1(&mut context, "rand", move |x| {
-            (RngCore::next_u64(&mut *rng.lock().unwrap()) as f64 / u64::MAX as f64) * x
+            if x <= 0.0 {
+                0.0
+            } else {
+                (rng.lock().unwrap().next_unit() * x).floor()
+            }
         });
     } else {
-        add_fn_1(&mut context, "rand", |x| rand::random::<f64>() * x);
+        add_fn_1(&mut context, "rand", |x| {
+            if x <= 0.0 {
+                0.0
+            } else {
+                (rand::random::<f64>() * x).floor()
+            }
+        });
     }
     add_fn_2(&mut context, "equal", |a, b| {
         if (a - b).abs() < 1e-9 { 1.0 } else { 0.0 }

@@ -11,8 +11,9 @@ use milkdrop_engine::defaults::MILKDROP_DEFAULTS;
 use milkdrop_engine::math_expr::rewrite_buffer_expressions;
 use nseel2::Interpreter;
 use nseel2_to_wgsl::{
-    render_geometry_contract_wgsl, render_per_frame_and_vertex_contract_wgsl,
-    render_per_frame_contract_wgsl, GeometryModuleInfo, ShapeGpuSpec, WaveGpuSpec,
+    codegen::assigned_variables, render_geometry_contract_wgsl,
+    render_per_frame_and_vertex_contract_wgsl, render_per_frame_contract_wgsl,
+    GeometryModuleInfo, ShapeGpuSpec, WaveGpuSpec,
 };
 
 /// Defaults for `shapecode_N_<field>` when the preset omits the key —
@@ -42,6 +43,24 @@ fn shape_field_default(field: &str) -> f64 {
 pub struct WavePrograms {
     pub per_frame: String,
     pub per_point: String,
+}
+
+/// Whether the program source assigns to any of `names` (plain identifier
+/// targets, including `assign(target, ...)` forms). Unparseable sources
+/// conservatively report `true`.
+///
+/// Hosts use this to gate GPU-authoritative flips on programs that write
+/// generator-gating parameters the host cannot observe post-dispatch —
+/// e.g. a per-frame write to `fshader` gates the builtin wave via
+/// `geom_consts[39]`, which flip mode (CPU evaluation skipped) cannot
+/// upload; such presets must stay on the dual path.
+pub fn program_assigns_any(src: &str, names: &[&str]) -> bool {
+    let Ok(program) = nseel2::parse(src) else {
+        return true;
+    };
+    assigned_variables(&program)
+        .iter()
+        .any(|name| names.iter().any(|n| n == name))
 }
 
 /// Identifiers every exec function receives from the environment rather than
@@ -430,7 +449,7 @@ pub fn render_milkdrop_geometry_wgsl(
     let mut structure_static = true;
     for slot in 0..4usize {
         if let Some(prog) = parsed[slot].as_ref() {
-            let assigned = nseel2_to_wgsl::codegen::assigned_variables(prog);
+            let assigned = assigned_variables(prog);
             // `textured` selects the fill pipeline (and UV emission), so a
             // program assigning it at runtime destabilizes the flip.
             if assigned.iter().any(|n| {
@@ -443,7 +462,7 @@ pub fn render_milkdrop_geometry_wgsl(
             }
         }
         if let Some(pf) = wave_parsed_pf[slot].as_ref() {
-            let assigned = nseel2_to_wgsl::codegen::assigned_variables(pf);
+            let assigned = assigned_variables(pf);
             if assigned.iter().any(|n| n == "samples") {
                 structure_static = false;
             }
@@ -591,6 +610,25 @@ mod tests {
         )
         .unwrap();
         assert!(info.structure_static);
+    }
+
+    #[test]
+    fn program_assigns_any_scans_identifier_targets() {
+        assert!(program_assigns_any("fshader = q1 * 2;", &["fshader"]));
+        // `assign(target, value)` form counts too.
+        assert!(program_assigns_any(
+            "t = 0; t = assign(fshader, 0.5);",
+            &["fshader"]
+        ));
+        // Reads don't count.
+        assert!(!program_assigns_any(
+            "x = fshader + q1;",
+            &["fshader"]
+        ));
+        // Unrelated writes don't either.
+        assert!(!program_assigns_any("zoom = 1.1;", &["fshader"]));
+        // Unparseable source conservatively reports mutating.
+        assert!(program_assigns_any("fshader = ", &["fshader"]));
     }
 
     #[test]

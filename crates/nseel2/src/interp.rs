@@ -174,11 +174,62 @@ impl From<HashMap<String, f64>> for Scope {
     }
 }
 
-/// A tiny deterministic RNG so `rand()` is reproducible in tests/reports.
+/// The deterministic PRNG behind `rand(x)` — one implementation shared by
+/// the interpreter, the legacy evalexpr parity context, and (as emitted
+/// WGSL in `nseel2-to-wgsl` module preludes) every GPU compute module, so
+/// all three produce identical sequences from identical seeds.
+///
+/// Algorithm: one LCG step (`x = x·747796405 + 2891336453`) followed by an
+/// xor-shift-high hash, unit = `(w & 0xffffff) / 2^24`.
+#[derive(Debug, Clone)]
+pub struct PcgRand {
+    state: u32,
+}
+
+impl Default for PcgRand {
+    fn default() -> Self {
+        Self::from_seed(0x9E37_79B9_7F4A_7C15)
+    }
+}
+
+impl PcgRand {
+    /// Seed exactly like the GPU modules seed their per-dispatch RNG: the
+    /// two 32-bit words of `seed` carry the bit patterns of
+    /// `Uniforms.rand_frame.x` (high) / `.y` (low); they are XOR-folded and
+    /// then advanced one LCG step so an all-zero seed still produces a
+    /// nonzero stream.
+    pub fn from_seed(seed: u64) -> Self {
+        Self::folded(((seed >> 32) as u32) ^ (seed as u32))
+    }
+
+    /// Re-point at a new seed mid-stream (per-frame host reseeding).
+    pub fn reseed(&mut self, seed: u64) {
+        *self = Self::from_seed(seed);
+    }
+
+    /// Direct state constructor including the warm-up step.
+    fn folded(state: u32) -> Self {
+        let mut rng = Self { state };
+        rng.state = rng.state.wrapping_mul(747796405).wrapping_add(2891336453);
+        rng
+    }
+
+    /// One uniform unit in `[0,1)` — bit-identical to `_rand_next()` in
+    /// every emitted WGSL prelude.
+    pub fn next_unit(&mut self) -> f64 {
+        self.state = self.state.wrapping_mul(747796405).wrapping_add(2891336453);
+        let w = (self.state >> ((self.state >> 28) + 4)) ^ self.state;
+        (w & 0xffffff) as f64 / 16777216.0
+    }
+}
+
+/// The NS-EEL2 program evaluator: scope-based variable evaluation with
+/// megabuffers, real loop iteration, and a deterministic [`PcgRand`]
+/// backing `rand()` that matches the WGSL codegen bit-for-bit.
 #[derive(Debug, Clone)]
 pub struct Interpreter {
-    /// xorshift64* state; `0` is forbidden, so seed 0 becomes a fixed seed.
-    rng: u64,
+    /// PCG-style LCG + xor-shift hash matching the emitted WGSL `_rand_next`.
+    rng: PcgRand,
     /// Per-instance megabuffer (`megabuf[...]`).
     megabuf: SharedBuf,
     /// Global megabuffer (`gmem[...]` / `gmegabuf(...)`) — shared across
@@ -197,20 +248,30 @@ impl Interpreter {
         Self::default()
     }
 
-    /// Seed the internal RNG for `rand()` reproducibility.
+    /// Seed the internal RNG for `rand()` reproducibility. See
+    /// [`PcgRand::from_seed`] for the packing convention (high word =
+    /// `rand_frame.x` bits, low word = `rand_frame.y` bits) that keeps CPU
+    /// and GPU sequences identical.
     pub fn with_seed(seed: u64) -> Self {
         Self {
-            rng: seed,
+            rng: PcgRand::from_seed(seed),
             megabuf: SharedBuf::new(),
             gmegabuf: SharedBuf::new(),
         }
+    }
+
+    /// Re-seed `rand()` mid-stream without touching buffers — hosts call
+    /// this once per frame (per evaluation stage) with the same packed
+    /// `rand_frame` value the GPU modules seed from.
+    pub fn reseed(&mut self, seed: u64) {
+        self.rng.reseed(seed);
     }
 
     /// Construct an interpreter bound to specific megabuffer handles (the
     /// global one typically shared process-wide, the local one per engine).
     pub fn with_buffers(seed: u64, megabuf: SharedBuf, gmegabuf: SharedBuf) -> Self {
         Self {
-            rng: seed,
+            rng: PcgRand::from_seed(seed),
             megabuf,
             gmegabuf,
         }
@@ -226,13 +287,10 @@ impl Interpreter {
         &self.gmegabuf
     }
 
-    fn next_rand(&mut self) -> u64 {
-        let mut x = self.rng;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.rng = x;
-        x
+    /// One uniform unit in `[0,1)` — delegates to the shared [`PcgRand`]
+    /// whose output is bit-identical to the emitted WGSL `_rand_next()`.
+    fn next_rand(&mut self) -> f64 {
+        self.rng.next_unit()
     }
 
     /// Evaluate a whole program against a scope, mutating it in place.
@@ -794,16 +852,15 @@ impl Interpreter {
             }
             // Conditional `if` is handled lazily above.
             // `rand(x)` -> random INTEGER in [0, x) (EEL "random integer
-            // modulo x" semantics); deterministic hosts seed the xorshift
-            // via [`Interpreter::with_seed`].
+            // modulo x" semantics); deterministic hosts seed the PCG RNG
+            // via [`Interpreter::with_seed`]/[`Interpreter::reseed`].
             "rand" => {
                 arity!(1);
                 let n = arg!(0);
                 if n <= 0.0 {
                     0.0
                 } else {
-                    let r = (self.next_rand() >> 11) as f64 / (1u64 << 53) as f64;
-                    (r * n).floor()
+                    (self.next_rand() * n).floor()
                 }
             }
             // ---- megabuffers: call-form reads + rewriter spellings ----
@@ -992,6 +1049,59 @@ mod tests {
         }
         assert_var("x = rand(1);", "x", 0.0);
         assert_var("x = rand(0);", "x", 0.0);
+    }
+
+    #[test]
+    fn rand_sequence_matches_wgsl_pcg() {
+        // The interpreter must emit exactly the sequence the emitted WGSL
+        // produces: per-dispatch seeding folds `rand_frame.x ^ .y` bit
+        // patterns and takes one warm-up LCG step, then every `_rand_next()`
+        // is an LCG step + xor-shift-high hash (nseel2-to-wgsl prelude).
+        let seed = 0x1234_5678_9abc_def0u64;
+        let mut gpu_mirror =
+            ((((seed >> 32) as u32) ^ (seed as u32)) as u32)
+                .wrapping_mul(747796405)
+                .wrapping_add(2891336453);
+        let program = parse("a = rand(1000000); b = rand(1000000); c = rand(1000000);").unwrap();
+        let mut scope = Scope::new();
+        Interpreter::with_seed(seed)
+            .eval_program(&program, &mut scope)
+            .unwrap();
+        for name in ["a", "b", "c"] {
+            gpu_mirror = gpu_mirror
+                .wrapping_mul(747796405)
+                .wrapping_add(2891336453);
+            let w = (gpu_mirror >> ((gpu_mirror >> 28) + 4)) ^ gpu_mirror;
+            let expected = ((w & 0xffffff) as f64 / 16777216.0 * 1_000_000.0).floor();
+            assert_eq!(scope.get(name), expected, "{name} diverged from WGSL PCG");
+        }
+    }
+
+    #[test]
+    fn zero_seed_still_advances() {
+        let program = parse("a = rand(10); b = rand(10); c = rand(10);").unwrap();
+        let mut scope = Scope::new();
+        Interpreter::with_seed(0)
+            .eval_program(&program, &mut scope)
+            .unwrap();
+        assert_ne!(
+            scope.get("a"),
+            0.0,
+            "all-zero seed must warm up instead of emitting zeros forever"
+        );
+    }
+
+    #[test]
+    fn reseed_restarts_the_sequence() {
+        let program = parse("a = rand(1000000);").unwrap();
+        let mut scope = Scope::new();
+        let mut interp = Interpreter::with_seed(42);
+        interp.eval_program(&program, &mut scope).unwrap();
+        let first = scope.get("a");
+        interp.reseed(42);
+        let mut scope2 = Scope::new();
+        interp.eval_program(&program, &mut scope2).unwrap();
+        assert_eq!(scope2.get("a"), first, "reseed must restart the sequence");
     }
 
     #[test]
