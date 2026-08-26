@@ -17,11 +17,11 @@
 //!   position degrades to `select()` over the branch tail values; earlier
 //!   statements of `;`-block branches only run at statement level.
 //! - `loop`/`while` lower to REAL bounded WGSL loops at statement level,
-//!   as assignment sinks, and inside discarded sub-expressions — iteration
-//!   semantics mirror `nseel2::Interpreter` (cap, truncation, one-pass
-//!   degradation for non-finite/negative counts). Only a `loop`/`while`
-//!   nested deep inside an arithmetic expression still degrades to its body
-//!   tail value evaluated once.
+//!   as assignment sinks, inside discarded sub-expressions, *and* when
+//!   nested deep inside arithmetic expressions (hoisted to a preceding
+//!   `var _hoist_N` + real loop) — iteration semantics mirror
+//!   `nseel2::Interpreter` (cap, truncation, one-pass degradation for
+//!   non-finite/negative counts).
 //! - Assignments appearing mid-expression (e.g. `x + (y = 3)`) contribute
 //!   their value but not their side effect; top-level and branch-tail
 //!   assignments store normally.
@@ -410,6 +410,9 @@ pub fn sanitize(name: &str) -> String {
 /// Format a variable reference for WGSL. All values live in the module-level
 /// `vars` storage buffer (see [`crate::module::render_module`]).
 pub fn var_ref(name: &str) -> String {
+    if name.starts_with("_hoist_") {
+        return sanitize(name);
+    }
     format!("{}.{}", "vars", sanitize(name))
 }
 
@@ -830,7 +833,7 @@ fn render_assign_stmt(
         out.push(format!("{} = {};", target, var_ref(inner)));
         Ok(())
     } else {
-        let rhs = expr(value)?;
+        let rhs = expr_hoisted_global(value, out, counter)?;
         out.push(format!("{} = {};", target, rhs));
         Ok(())
     }
@@ -847,7 +850,7 @@ fn render_if_stmt(
     out: &mut Vec<String>,
     counter: &mut usize,
 ) -> Result<(), GenError> {
-    let cond_wgsl = expr(cond)?;
+    let cond_wgsl = expr_hoisted_global(cond, out, counter)?;
     out.push(format!("if {cond_wgsl} > 0.0 {{"));
     render_branch_body(then_items, sink, out, counter)?;
     out.push("} else {".to_string());
@@ -880,7 +883,7 @@ fn render_branch_body(
     }
     let tail_val = match &items[items.len() - 1] {
         Expr::Assign(n, v) => {
-            let r = expr(v)?;
+            let r = expr_hoisted_global(v, out, counter)?;
             out.push(format!("{} = {};", var_ref(n), r));
             r
         }
@@ -892,17 +895,17 @@ fn render_branch_body(
         {
             match &args[0] {
                 Expr::Var(var_name) => {
-                    let r = expr(&args[1])?;
+                    let r = expr_hoisted_global(&args[1], out, counter)?;
                     let k = *counter;
                     *counter += 1;
                     out.push(format!("let _sv{k} = {r};"));
                     out.push(format!("{} = _sv{k};", var_ref(var_name)));
                     format!("_sv{k}")
                 }
-                _ => expr(args.get(1).unwrap())?,
+                _ => expr_hoisted_global(args.get(1).unwrap(), out, counter)?,
             }
         }
-        other => expr(other)?,
+        other => expr_hoisted_global(other, out, counter)?,
     };
     match sink {
         Some(t) => out.push(format!("    {t} = {tail_val};")),
@@ -971,6 +974,86 @@ fn render_loop_call_global(
     Ok(())
 }
 
+/// Hoist `loop`/`while` calls nested deep inside arithmetic expressions
+/// (Binary/Unary/Assign/Megabuf) into real bounded WGSL loops. Each deep
+/// call is replaced with a fresh `var _hoist_N` and a preceding
+/// `render_loop_call_global` that stores its final tail value into the
+/// temp. Loops that are already handled at statement/assignment-sink/
+/// branch-body level are not hoisted — only those that would otherwise
+/// degrade via `call()` to a single tail evaluation.
+fn hoist_deep_loops_global(
+    expr: &Expr,
+    out: &mut Vec<String>,
+    counter: &mut usize,
+) -> Result<Expr, GenError> {
+    match expr {
+        Expr::Call(name, args)
+            if (name.eq_ignore_ascii_case("loop") || name.eq_ignore_ascii_case("while"))
+                && args.len() >= 2 =>
+        {
+            // Deep loop — hoist to a real bounded loop.
+            let temp = format!("_hoist_{}", *counter);
+            *counter += 1;
+            out.push(format!("var {temp}: f32 = 0.0;"));
+            render_loop_call_global(name, args, Some(&temp), out, counter)?;
+            Ok(Expr::Var(temp))
+        }
+        Expr::Call(name, args) => {
+            // Do not recurse into `if`/`exec2..5` branches — those have
+            // their own statement-level lowering (real branches) and hoisting
+            // inside them would make side effects unconditional.
+            let lower = name.to_ascii_lowercase();
+            if matches!(lower.as_str(), "if" | "exec2" | "exec3" | "exec4" | "exec5") {
+                return Ok(expr.clone());
+            }
+            let mut new_args = Vec::with_capacity(args.len());
+            for a in args {
+                new_args.push(hoist_deep_loops_global(a, out, counter)?);
+            }
+            Ok(Expr::Call(name.clone(), new_args))
+        }
+        Expr::Binary(op, l, r) => {
+            let nl = hoist_deep_loops_global(l, out, counter)?;
+            let nr = hoist_deep_loops_global(r, out, counter)?;
+            Ok(Expr::Binary(*op, Box::new(nl), Box::new(nr)))
+        }
+        Expr::Unary(op, inner) => {
+            let ninner = hoist_deep_loops_global(inner, out, counter)?;
+            Ok(Expr::Unary(*op, Box::new(ninner)))
+        }
+        Expr::Assign(name, v) => {
+            let nv = hoist_deep_loops_global(v, out, counter)?;
+            Ok(Expr::Assign(name.clone(), Box::new(nv)))
+        }
+        Expr::Block(items) => {
+            let mut new_items = Vec::with_capacity(items.len());
+            for it in items {
+                new_items.push(hoist_deep_loops_global(it, out, counter)?);
+            }
+            Ok(Expr::Block(new_items))
+        }
+        Expr::MegabufWrite { buffer, index, value } => {
+            let nidx = hoist_deep_loops_global(index, out, counter)?;
+            let nval = hoist_deep_loops_global(value, out, counter)?;
+            Ok(Expr::MegabufWrite {
+                buffer: buffer.clone(),
+                index: Box::new(nidx),
+                value: Box::new(nval),
+            })
+        }
+        _ => Ok(expr.clone()),
+    }
+}
+
+fn expr_hoisted_global(
+    e: &Expr,
+    out: &mut Vec<String>,
+    counter: &mut usize,
+) -> Result<String, GenError> {
+    let hoisted = hoist_deep_loops_global(e, out, counter)?;
+    expr(&hoisted)
+}
+
 fn render_discard_global(
     item: &Expr,
     out: &mut Vec<String>,
@@ -1009,7 +1092,7 @@ fn render_discard_global(
         {
             match &args[0] {
                 Expr::Var(var_name) => {
-                    let v = expr(&args[1])?;
+                    let v = expr_hoisted_global(&args[1], out, counter)?;
                     out.push(format!("{} = {v};", var_ref(var_name)));
                     Ok(())
                 }
@@ -1017,7 +1100,7 @@ fn render_discard_global(
             }
         }
         other => {
-            let v = expr(other)?;
+            let v = expr_hoisted_global(other, out, counter)?;
             let k = *counter;
             *counter += 1;
             out.push(format!("let _t{k} = {v};"));
@@ -1037,7 +1120,7 @@ fn render_stmt_list(
         match stmt {
             Stmt::Expr(Expr::Assign(name, value)) => render_assign_stmt(name, value, out, counter)?,
             Stmt::Expr(Expr::MegabufWrite { value, .. }) => {
-                let v = expr(value)?;
+                let v = expr_hoisted_global(value, out, counter)?;
                 let k = *counter;
                 *counter += 1;
                 out.push(format!("let _mbuf_{k} = {v};"));
@@ -1070,7 +1153,7 @@ fn render_stmt_list(
             {
                 match &args[0] {
                     Expr::Var(var_name) => {
-                        let v = expr(&args[1])?;
+                        let v = expr_hoisted_global(&args[1], out, counter)?;
                         out.push(format!("{} = {v};", var_ref(var_name)));
                     }
                     Expr::Call(fname, fargs)
@@ -1081,7 +1164,7 @@ fn render_stmt_list(
                             ) =>
                     {
                         // No megabuf buffers in the generic module: value-only.
-                        let v = expr(&args[1])?;
+                        let v = expr_hoisted_global(&args[1], out, counter)?;
                         let k = *counter;
                         *counter += 1;
                         out.push(format!("let _mbuf_{k} = {v};"));
@@ -1100,14 +1183,14 @@ fn render_stmt_list(
                 for a in &args[..args.len() - 1] {
                     render_discard_global(a, out, counter)?;
                 }
-                let v = expr(&args[args.len() - 1])?;
+                let v = expr_hoisted_global(&args[args.len() - 1], out, counter)?;
                 let k = *counter;
                 *counter += 1;
                 out.push(format!("let _t{k} = {v};"));
             }
             Stmt::Expr(other) => {
                 // WGSL has no bare-expression statements; discard via a `let`.
-                let v = expr(other)?;
+                let v = expr_hoisted_global(other, out, counter)?;
                 let k = *counter;
                 *counter += 1;
                 out.push(format!("let _t{k} = {v};"));
@@ -1472,7 +1555,7 @@ fn render_assign_stmt_local(
         out.push(format!("{} = {};", target, inner_target));
         Ok(())
     } else {
-        let rhs = expr_local(value)?;
+        let rhs = expr_hoisted_local(value, out, counter)?;
         out.push(format!("{} = {};", target, rhs));
         Ok(())
     }
@@ -1503,7 +1586,7 @@ fn render_if_stmt_local(
     out: &mut Vec<String>,
     counter: &mut usize,
 ) -> Result<(), GenError> {
-    let cond_wgsl = expr_local(cond)?;
+    let cond_wgsl = expr_hoisted_local(cond, out, counter)?;
     out.push(format!("if {cond_wgsl} > 0.0 {{"));
     render_branch_body_local(then_items, sink, out, counter)?;
     out.push("} else {".to_string());
@@ -1538,7 +1621,7 @@ fn render_branch_body_local(
     }
     let tail_val = match &items[items.len() - 1] {
         Expr::Assign(n, v) => {
-            let r = expr_local(v)?;
+            let r = expr_hoisted_local(v, out, counter)?;
             out.push(format!("{} = {};", canonical_var_name(n), r));
             r
         }
@@ -1559,7 +1642,7 @@ fn render_branch_body_local(
         {
             render_store_call_tail_local(name, args, out, counter)?
         }
-        other => expr_local(other)?,
+        other => expr_hoisted_local(other, out, counter)?,
     };
     match sink {
         Some(t) => out.push(format!("    {t} = {tail_val};")),
@@ -1586,7 +1669,7 @@ fn render_store_call_tail_local(
     let k = *counter;
     *counter += 1;
     let lower = name.to_ascii_lowercase();
-    let v = expr_local(&args[1])?;
+    let v = expr_hoisted_local(&args[1], out, counter)?;
     out.push(format!("let _sv{k} = {v};"));
     match lower.as_str() {
         "assign" => match &args[0] {
@@ -1598,7 +1681,7 @@ fn render_store_call_tail_local(
                         "megabuf" | "read_megabuf" | "gmegabuf" | "read_gmegabuf"
                     ) =>
             {
-                let i = expr_local(&fargs[0])?;
+                let i = expr_hoisted_local(&fargs[0], out, counter)?;
                 let buf = if matches!(
                     fname.to_ascii_lowercase().as_str(),
                     "gmegabuf" | "read_gmegabuf"
@@ -1612,7 +1695,7 @@ fn render_store_call_tail_local(
             _ => return Err(GenError::NestedAssignment),
         },
         "assign_megabuf" | "assign_gmegabuf" => {
-            let i = expr_local(&args[0])?;
+            let i = expr_hoisted_local(&args[0], out, counter)?;
             let buf = if lower == "assign_gmegabuf" { "_gm" } else { "_mb" };
             out.push(format!("{buf}[_mb_idx({i})] = _sv{k};"));
         }
@@ -1681,6 +1764,75 @@ fn render_loop_call_local(
     Ok(())
 }
 
+fn hoist_deep_loops_local(
+    expr: &Expr,
+    out: &mut Vec<String>,
+    counter: &mut usize,
+) -> Result<Expr, GenError> {
+    match expr {
+        Expr::Call(name, args)
+            if (name.eq_ignore_ascii_case("loop") || name.eq_ignore_ascii_case("while"))
+                && args.len() >= 2 =>
+        {
+            let temp = format!("_hoist_{}", *counter);
+            *counter += 1;
+            out.push(format!("var {temp}: f32 = 0.0;"));
+            render_loop_call_local(name, args, Some(&temp), out, counter)?;
+            Ok(Expr::Var(temp))
+        }
+        Expr::Call(name, args) => {
+            let lower = name.to_ascii_lowercase();
+            if matches!(lower.as_str(), "if" | "exec2" | "exec3" | "exec4" | "exec5") {
+                return Ok(expr.clone());
+            }
+            let mut new_args = Vec::with_capacity(args.len());
+            for a in args {
+                new_args.push(hoist_deep_loops_local(a, out, counter)?);
+            }
+            Ok(Expr::Call(name.clone(), new_args))
+        }
+        Expr::Binary(op, l, r) => {
+            let nl = hoist_deep_loops_local(l, out, counter)?;
+            let nr = hoist_deep_loops_local(r, out, counter)?;
+            Ok(Expr::Binary(*op, Box::new(nl), Box::new(nr)))
+        }
+        Expr::Unary(op, inner) => {
+            let ninner = hoist_deep_loops_local(inner, out, counter)?;
+            Ok(Expr::Unary(*op, Box::new(ninner)))
+        }
+        Expr::Assign(name, v) => {
+            let nv = hoist_deep_loops_local(v, out, counter)?;
+            Ok(Expr::Assign(name.clone(), Box::new(nv)))
+        }
+        Expr::Block(items) => {
+            let mut new_items = Vec::with_capacity(items.len());
+            for it in items {
+                new_items.push(hoist_deep_loops_local(it, out, counter)?);
+            }
+            Ok(Expr::Block(new_items))
+        }
+        Expr::MegabufWrite { buffer, index, value } => {
+            let nidx = hoist_deep_loops_local(index, out, counter)?;
+            let nval = hoist_deep_loops_local(value, out, counter)?;
+            Ok(Expr::MegabufWrite {
+                buffer: buffer.clone(),
+                index: Box::new(nidx),
+                value: Box::new(nval),
+            })
+        }
+        _ => Ok(expr.clone()),
+    }
+}
+
+fn expr_hoisted_local(
+    expr: &Expr,
+    out: &mut Vec<String>,
+    counter: &mut usize,
+) -> Result<String, GenError> {
+    let hoisted = hoist_deep_loops_local(expr, out, counter)?;
+    expr_local(&hoisted)
+}
+
 /// Render one expression as a statement whose value is discarded (but whose
 /// assignments and megabuf writes take effect).
 fn render_expr_discard_local(
@@ -1725,10 +1877,10 @@ fn render_expr_discard_local(
         Expr::Call(name, args)
             if name.eq_ignore_ascii_case("assign") && args.len() == 2 =>
         {
-            render_assign_call_local(&args[0], &args[1], true, out)
+            render_assign_call_local(&args[0], &args[1], true, out, counter)
         }
         _ => {
-            let v = expr_local(item)?;
+            let v = expr_hoisted_local(item, out, counter)?;
             let k = *counter;
             *counter += 1;
             out.push(format!("let _t{k} = {v};"));
@@ -1788,7 +1940,7 @@ fn render_stmt_list_local(
             Stmt::Expr(Expr::Call(name, args))
                 if name.eq_ignore_ascii_case("assign") && args.len() == 2 =>
             {
-                render_assign_call_local(&args[0], &args[1], megabuf_buffers, out)?;
+                render_assign_call_local(&args[0], &args[1], megabuf_buffers, out, counter)?;
             }
             // exec2..5 evaluate every argument and yield the last: emit the
             // earlier arguments as statements so their stores take effect.
@@ -1801,13 +1953,13 @@ fn render_stmt_list_local(
                 for a in &args[..args.len() - 1] {
                     render_expr_discard_local(a, out, counter)?;
                 }
-                let v = expr_local(&args[args.len() - 1])?;
+                let v = expr_hoisted_local(&args[args.len() - 1], out, counter)?;
                 let k = *counter;
                 *counter += 1;
                 out.push(format!("let _t{k} = {v};"));
             }
             Stmt::Expr(other) => {
-                let v = expr_local(other)?;
+                let v = expr_hoisted_local(other, out, counter)?;
                 let k = *counter;
                 *counter += 1;
                 out.push(format!("let _t{k} = {v};"));
@@ -1838,8 +1990,8 @@ fn render_megabuf_write_local(
     out: &mut Vec<String>,
     counter: &mut usize,
 ) -> Result<(), GenError> {
-    let i = expr_local(index)?;
-    let v = expr_local(value)?;
+    let i = expr_hoisted_local(index, out, counter)?;
+    let v = expr_hoisted_local(value, out, counter)?;
     if megabuf_buffers {
         let buf = if buffer.eq_ignore_ascii_case("gmegabuf") || buffer.eq_ignore_ascii_case("gmem")
         {
@@ -1865,8 +2017,8 @@ fn render_assign_megabuf_call_local(
     counter: &mut usize,
 ) -> Result<(), GenError> {
     if megabuf_buffers && args.len() == 2 {
-        let i = expr_local(&args[0])?;
-        let v = expr_local(&args[1])?;
+        let i = expr_hoisted_local(&args[0], out, counter)?;
+        let v = expr_hoisted_local(&args[1], out, counter)?;
         let buf = if name.eq_ignore_ascii_case("assign_gmegabuf") {
             "_gm"
         } else {
@@ -1875,7 +2027,7 @@ fn render_assign_megabuf_call_local(
         let idx_call = format!("_mb_idx({i})");
         out.push(format!("{buf}[{idx_call}] = {v};"));
     } else if args.len() == 2 {
-        let v = expr_local(&args[1])?;
+        let v = expr_hoisted_local(&args[1], out, counter)?;
         let k = *counter;
         *counter += 1;
         out.push(format!("let _mbuf_{k} = {v};"));
@@ -1892,8 +2044,9 @@ fn render_assign_call_local(
     value: &Expr,
     megabuf_buffers: bool,
     out: &mut Vec<String>,
+    counter: &mut usize,
 ) -> Result<(), GenError> {
-    let v = expr_local(value)?;
+    let v = expr_hoisted_local(value, out, counter)?;
     match target {
         Expr::Var(name) => {
             out.push(format!("{} = {v};", canonical_var_name(name)));
@@ -1909,7 +2062,7 @@ fn render_assign_call_local(
             if !megabuf_buffers {
                 return Ok(()); // buffers inert in this module: drop the store
             }
-            let i = expr_local(&fargs[0])?;
+            let i = expr_hoisted_local(&fargs[0], out, counter)?;
             let buf = if matches!(
                 fname.to_ascii_lowercase().as_str(),
                 "gmegabuf" | "read_gmegabuf"

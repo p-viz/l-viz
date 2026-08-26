@@ -191,3 +191,29 @@ fn block_in_pure_expression_position_uses_last_value() {
     // select of the branch tails.
     assert_eq!(s[0], "vars.y = (1.0 + select(9.0, 7.0, 1.0 > 0.0));");
 }
+
+#[test]
+fn deep_loop_in_arithmetic_is_hoisted_to_real_loop() {
+    let joined = stmts("y = 1 + loop(3, x=x+1);").join("\n");
+    // Deep loop should be hoisted to a real bounded loop, not degraded.
+    assert!(joined.contains("var _hoist_"), "hoisted temp missing: {joined}");
+    assert!(joined.contains("loop {"), "real loop missing: {joined}");
+    assert!(joined.contains("vars.x = (vars.x + 1.0);"));
+    // The arithmetic should use the hoisted temp.
+    assert!(joined.contains("vars.y = (1.0 + _hoist_"), "y should use hoisted: {joined}");
+}
+
+#[test]
+fn deep_while_in_mul_is_hoisted() {
+    let joined = stmts("y = 2 * while(a<3, a=a+1);").join("\n");
+    assert!(joined.contains("var _hoist_"));
+    assert!(joined.contains("loop {"));
+}
+
+#[test]
+fn deep_loop_with_rand_hoisted_once() {
+    let joined = stmts("y = loop(4, megabuf(0)=megabuf(0)+rand(5);) + 1;").join("\n");
+    // Should contain a real loop and the hoisted temp feeding y.
+    assert!(joined.contains("loop {"));
+    assert!(joined.contains("_hoist_"));
+}

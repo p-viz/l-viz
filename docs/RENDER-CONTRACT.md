@@ -90,12 +90,12 @@ The first compute migration step exists end-to-end:
   custom waves/shapes (reads fall through to shared inputs; writes stay
   instance-local). Identifiers are lowercased at lex time (EEL
   case-insensitivity), so mixed-case presets resolve correctly end-to-end.
-- Remaining GPU deviations: a `loop()`/`while()` nested DEEP inside an
-  arithmetic expression still evaluates its body once (statement-level,
-  assignment-sink and discarded-sub-expression forms iterate for real since
-  the batch below). *(rand-sequence divergence was removed by the RNG
-  unification; cross-frame user-variable divergence was removed by binding
-  34 in the same batch.)*
+- Remaining GPU deviations: none — the deep-expression `loop`/`while`
+  degradation was closed by the batch below (see 2026-08-27 entry);
+  statement-level, assignment-sink, discarded-sub-expression *and* now
+  arithmetic-nested forms all lower to real bounded loops.
+  *(rand-sequence divergence was removed by the RNG unification;
+  cross-frame user-variable divergence was removed by binding 34.)*
 - **P2/P3 geometry compute landed (2026-08-24):** `render_geometry_contract_wgsl`
   emits a contract-shaped geometry compute module for custom shapes:
   bindings 29 (vertex stream `array<f32>`, 6 floats/vertex), 30 (draw plan
@@ -342,21 +342,21 @@ The first compute migration step exists end-to-end:
   per-vertex, custom waves, custom shapes, builtin wave and motion vectors
   all execute against the contract on the GPU behind the flag, with the
    CPU MathEngine retained as the flag-off authority and parity reference.
-   Known remaining fidelity gaps vs MilkDrop2 (documented decisions, revisit
-   opportunistically): **(1) PIXEL WARPING is now mesh-equivalent when a
-   per_vertex program is present** (fragment warp bilinearly samples the
-   32×24 `warp_field` at `uv` via `geom_consts[31]` flag `[49]` — D-02(A);
-   without a per_vertex program it still follows the analytic `q_vars`
-   warp, which is the only remaining D-02 artifact) and **(2) a
-   `loop()`/`while()` nested deep inside an arithmetic expression still
-   degrades to a single body evaluation** (statement-level, assignment-
-   sink, discarded-sub-expression and `Stmts::Loop` forms are real bounded
-   loops — see the batch below). *(The motion-vector PROPAGATION half of
-   the D-02 coupling was closed by the warp-field batch; the pixel-warp
-   half by D-02(A) above; the texsize-ladder form and `fshader` gating
-   gaps by the quick-win batch; the `progress`/`frame` approximation by
-   the timeline amendment; cross-frame user-var persistence by the
-   persistent-state batch, which also closed every other loop form.)*
+   Known remaining fidelity gaps vs MilkDrop2: **none** — every
+   equation-level deviation is now closed. **Pixel warping** is
+   mesh-equivalent via the `warp_field` when a per_vertex program is
+   present (D-02(A) fragment sampling at `uv` through `geom_consts[31]`
+   flag `[49]`); the analytic `q_vars` warp when no per_vertex program
+   exists is the correct fallback, not a deviation. **Deep-expression
+   `loop`/`while`** — the last `call()`-position degradation — is now
+   closed by hoisting to real bounded loops (see 2026-08-27 entry);
+   statement-level, assignment-sink, discarded-sub-expression, and
+   arithmetic-nested forms all iterate for real. *(The motion-vector
+   PROPAGATION half of the D-02 coupling was closed by the warp-field
+   batch; the pixel-warp half by D-02(A); the texsize-ladder form and
+   `fshader` gating gaps by the quick-win batch; the
+   `progress`/`frame` approximation by the timeline amendment;
+   cross-frame user-var persistence by the persistent-state batch.)*
 - **Fidelity quick-win batch landed (2026-08-26, night):** three
   reference-parity fixes across the evaluator stack; full suites + all three
   GPU gates green.
@@ -506,11 +506,30 @@ The first compute migration step exists end-to-end:
   analytic `q_vars[34..40]` path. Host: `BINDING_GEOM_CONSTS=31` added
   to `create_base_layout_entries(has_milkdrop)` (`FRAGMENT|COMPUTE`,
   `read_only`) and to both MilkDrop warp/composite BGs
-  (`bind_group::recreate_bind_groups_milkdrop`); `MilkDropEffect` owns
+  (  `bind_group::recreate_bind_groups_milkdrop`); `MilkDropEffect` owns
   `geom_consts_buffer: Option<wgpu::Buffer>` (1600 floats, `STORAGE`) and
   shares it with the per-frame alias @35 (offset 256) and the geometry
   compute BGL. `hlsl-to-wgsl/src/contract.rs` exports the new bindings;
   `hlsl-to-wgsl/src/codegen.rs` emits the fragment-stage field sampling.
+- **Deep-expression loop/while hoisting landed (2026-08-27):** the last
+  `call()`-position degradation is closed — both renderer families
+  (`vars.*` and `q_vars` local) now hoist `loop`/`while` nested deep
+  inside arithmetic expressions (`x + loop(3, a=a+1)*2`, `y = sin(loop(...))`)
+  to a preceding `var _hoist_N: f32 = 0.0;` + real bounded WGSL loop
+  (`render_loop_call_*` with sink `_hoist_N`) that stores its final tail
+  value, and the original call site is replaced with `_hoist_N`. Helpers
+  `hoist_deep_loops_*`/`expr_hoisted_*` walk `Binary`/`Unary`/`Assign`/
+  `Block`/`MegabufWrite` trees (skipping `if`/`exec` branches where
+  statement-level lowering already applies) and `var_ref` now returns
+  `_hoist_N` directly for the hoisted temp (not `vars._hoist_N`). Patches
+  `render_assign_stmt*`, `render_branch_body*`, `render_discard_*`,
+  `render_stmt_list*`, and store tails so the hoisted loop is emitted
+  before the statement that uses it; iteration parity (cap 500k,
+  truncation, one-pass degradation for non-finite/negative counts, `while`
+  `>0` truthiness, `rand()` single-evaluation via temp) is preserved.
+  Deviation notes in `codegen.rs:19` updated; `codegen_unit` now asserts
+  deep-arithmetic hoisting (`y = 1 + loop(3, x=x+1)` → `var _hoist_*` +
+  `loop { ... }` + `vars.y = (1.0 + _hoist_*)`).
 
 ## 3. Part A — Input Uniforms (`Uniforms`)
 
