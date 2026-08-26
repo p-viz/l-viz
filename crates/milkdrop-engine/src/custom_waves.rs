@@ -201,6 +201,20 @@ pub fn evaluate_waves(
         }
 
         let wave_scale = scope_get_or(context, "fwavescale", 1.0);
+        if std::env::var("L_VIZ_DEBUG_WAVE").is_ok() {
+            eprintln!(
+                "[wave-debug] sc={sample_count} sep={sep} scaling={scaling} smoothing={smoothing} fwavescale={wave_scale} off1={offset1} off2={offset2} spectrum={b_spectrum}"
+            );
+            eprintln!(
+                "[wave-debug] raw_l[0..4]={:?}",
+                &raw_audio_l[..raw_audio_l.len().min(4)]
+            );
+            eprintln!(
+                "[wave-debug] smoothed[0..4]={:?}",
+                &smoothed_val_l[..smoothed_val_l.len().min(4)]
+            );
+            eprintln!("[wave-debug] mult={}", 0.004f64 * 128.0 * scaling * wave_scale);
+        }
         // In projectM, PCM data is in [-128, 128] range and spectrum data is
         // FFT magnitude * equalization. The base multipliers (0.004 for PCM,
         // 0.15 for spectrum) are designed for projectM's ranges. Since our PCM

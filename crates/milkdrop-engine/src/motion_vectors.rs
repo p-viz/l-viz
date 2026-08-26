@@ -83,10 +83,13 @@ pub fn evaluate_motion_vectors(
         fy -= mv_dy;
         let row_visible = fy > 0.0001 && fy < 0.9999;
         if !row_visible {
-            // Whole row off-screen: emit collapsed segments to keep the
-            // pair count at n_x * n_y (GPU plan parity).
-            for _gx in 0..n_x {
-                push_pair(out_vertices, 0.0, fy, 0.0, fy, mv_r, mv_g, mv_b, mv_a);
+            // Whole row off-screen: emit collapsed segments at each grid
+            // column so the pair count stays n_x * n_y (GPU plan parity).
+            for gx in 0..n_x {
+                let fx =
+                    (gx as f64 + 0.25) / (n_x as f64 + frac_x + 0.25 - 1.0)
+                        + mv_dx;
+                push_pair(out_vertices, fx, fy, fx, fy, mv_r, mv_g, mv_b, mv_a);
             }
             continue;
         }

@@ -1694,7 +1694,7 @@ fn _mb_read(_i: f32) -> f32 {
 fn _gm_read(_i: f32) -> f32 {
     return 0.0;
 }
-"@,
+"#,
     );
     out.push_str(EEL_POW_FN);
     out.push('\n');
@@ -3526,6 +3526,8 @@ fn motion_vectors_exec(base_vtx: u32) {
     }
 }
 "#;
+
+
 
 
 

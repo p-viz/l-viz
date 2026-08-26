@@ -9,6 +9,7 @@
 //! input arrives as the plain [`EngineAudio`] DTO; hosts convert their own
 //! feature structs into it.
 
+pub mod audio;
 pub mod builtin_waves;
 pub mod custom_shapes;
 pub mod custom_waves;
@@ -22,8 +23,9 @@ pub mod vertex_context;
 pub mod vertex_types;
 pub mod warp_mesh;
 
-mod audio;
-
+/// Re-export of the equation substrate so hosts can reference shared
+/// constants (e.g. `nseel2::MEGABUF_SLOTS`) without a direct dependency.
+pub use nseel2;
 pub use audio::EngineAudio;
 pub use math_engine::{GeomDrawSource, MathEngine};
 pub use vertex_context::VertexContext;

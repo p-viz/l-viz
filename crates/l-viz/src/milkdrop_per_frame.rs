@@ -388,15 +388,24 @@ pub fn render_milkdrop_geometry_wgsl(
         }
         // Sampling-mode flags are baked: bspectrum straight from params;
         // dots fold the CPU rule that wave mode 0 forces point rendering.
+        // NOTE: an ABSENT mode key means 1 (non-dots) — matching the CPU
+        // engine's read-time default, NOT the numeric 0 of `param()`.
         let pfx = format!("wavecode_{slot}_");
-        let param = |field: &str| -> f32 {
-            preset_params
-                .get(&format!("{pfx}{field}"))
+        let mode = preset_params
+            .get(&format!("{pfx}mode"))
+            .copied()
+            .unwrap_or(1.0);
+        let busedots = mode == 0.0
+            || preset_params
+                .get(&format!("{pfx}busedots"))
                 .copied()
                 .unwrap_or(0.0)
-        };
-        let bspectrum = param("bspectrum") != 0.0;
-        let busedots = param("mode") as i32 == 0 || param("busedots") != 0.0;
+                != 0.0;
+        let bspectrum = preset_params
+            .get(&format!("{pfx}bspectrum"))
+            .copied()
+            .unwrap_or(0.0)
+            != 0.0;
         wave_specs.push(WaveGpuSpec {
             slot: slot as u32,
             per_frame: pf,

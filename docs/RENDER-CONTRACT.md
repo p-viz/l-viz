@@ -322,6 +322,19 @@ The first compute migration step exists end-to-end:
     `sep` 0 / `smoothing` 0.5, shapecode center r1/g0/b0/a1, edge
     r0/g1/b0/a0 (independent defaults — secondaries no longer fall back to
     the center color), `border_a` 0.1.
+- **t-viz host migration landed (2026-08-26):** the production loader now
+  composes per-frame modules via `render_milkdrop_per_frame_wgsl_with_init`
+  (init Q-reset literals baked; both golden gates re-baselined), and a new
+  shared `generate_milkdrop_compute_modules` helper regenerates the P1/P3
+  modules on CACHED-WGSL reloads too — registry/prefetch/hot-reload reuse no
+  longer silently drops the compute pipelines. Flip-mode synthesizer formulas
+  updated to the new kernel semantics (line waves tessellate to 2n−1, dots
+  unchanged; builtin circle raw 241 → smoothed 481; motion vectors clamp
+  64×48 and always emit mx·my collapsed-or-real pairs), shape bake fallback
+  `border_a` raised to MilkDrop's 0.1, and megabuf bindings @27/@28 sized
+  from `milkdrop_engine::nseel2::MEGABUF_SLOTS` instead of a local literal.
+  Full t-viz suite + all three GPU gates (per-frame golden-diff, geometry
+  golden, P1 flip gate) pass on hardware.
 - Remaining beyond P3: none for the equation hot path — per-frame,
   per-vertex, custom waves, custom shapes, builtin wave and motion vectors
   all execute against the contract on the GPU behind the flag, with the
