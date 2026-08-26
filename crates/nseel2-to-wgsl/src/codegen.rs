@@ -3045,6 +3045,11 @@ fn _mb_idx(i: f32) -> u32 {
         for i in 1..=8 {
             let _ = writeln!(f, "    var t{i} = geom_consts[{}];", 7 + i);
         }
+        // Shape instance index (EEL `instance` is the per-shape instance)
+        let _ = writeln!(f, "    var {} = f32(inst);", sanitize("instance"));
+        let _ = writeln!(f, "    var {}: f32 = 0.0;", sanitize("sample"));
+        let _ = writeln!(f, "    var {}: f32 = 0.0;", sanitize("value1"));
+        let _ = writeln!(f, "    var {}: f32 = 0.0;", sanitize("value2"));
 
         // Program statements
         let mut stmts = Vec::new();
@@ -3274,6 +3279,17 @@ fn _mb_idx(i: f32) -> u32 {
         // the context after the main per-frame equations ran; the host
         // uploads exactly that post-per-frame value here).
         let _ = writeln!(wf, "    var fwavescale = geom_consts[2];");
+        // Readonly globals for per-frame (time/bass/frame/progress/fps etc.)
+        // — shape exec defines these, wave exec was missing them (g-viz
+        // geometry WGSL failures for `time`/`bass`/`frame`/`bass_att` etc.).
+        for (name, expr) in READONLY {
+            let _ = writeln!(wf, "    var {name} = {expr};");
+        }
+        let _ = writeln!(wf, "    var {}: f32 = 0.0;", sanitize("instance"));
+        // sample/value1/value2 are per-point only; 0 for per-frame
+        let _ = writeln!(wf, "    var {}: f32 = 0.0;", sanitize("sample"));
+        let _ = writeln!(wf, "    var {}: f32 = 0.0;", sanitize("value1"));
+        let _ = writeln!(wf, "    var {}: f32 = 0.0;", sanitize("value2"));
 
         // Per-frame program statements
         let mut stmts = Vec::new();
@@ -3386,6 +3402,7 @@ fn _mb_idx(i: f32) -> u32 {
         );
         let _ = writeln!(wf, "        {s_x} = 0.5 + {s_value1};");
         let _ = writeln!(wf, "        {s_y} = 0.5 + {s_value2};");
+        let _ = writeln!(wf, "        var {} = f32(i);", sanitize("instance"));
 
         // Per-point program statements
         let mut pp_stmts = Vec::new();

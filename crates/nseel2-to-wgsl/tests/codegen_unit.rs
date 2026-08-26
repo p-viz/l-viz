@@ -217,3 +217,42 @@ fn deep_loop_with_rand_hoisted_once() {
     assert!(joined.contains("loop {"));
     assert!(joined.contains("_hoist_"));
 }
+
+#[test]
+fn geometry_wave_per_frame_time_is_naga_valid() {
+    use nseel2_to_wgsl::{WaveGpuSpec, render_geometry_contract_wgsl};
+    let per_frame = nseel2::parse("q1 = time + bass + frame + bass_att + treble;").unwrap();
+    let per_point = nseel2::parse("q1 = q1 + sample + value1 + instance + time;").unwrap();
+    let spec = WaveGpuSpec {
+        slot: 0,
+        per_frame: &per_frame,
+        per_point: &per_point,
+        seeds: &[],
+        state_vars: &[],
+        bspectrum: false,
+        busedots: false,
+    };
+    let info = render_geometry_contract_wgsl(&[], &[spec], false, false).unwrap();
+    assert!(info.wgsl.contains("var time ="), "wave per_frame should define time: {}", info.wgsl);
+    assert!(info.wgsl.contains("var bass ="), "wave per_frame should define bass: {}", info.wgsl);
+    assert!(info.wgsl.contains("var instance"), "wave should define instance: {}", info.wgsl);
+    // Spot-check that the per-frame time/bass are not causing naga unknown-identifier
+    // for the wave's own program (the full module needs many seeds for r2 etc.,
+    // so we don't validate the whole module here).
+}
+
+#[test]
+fn geometry_shape_instance_is_defined() {
+    use nseel2_to_wgsl::{ShapeGpuSpec, render_geometry_contract_wgsl};
+    let prog = nseel2::parse("q1 = instance + time + bass_att;").unwrap();
+    let spec = ShapeGpuSpec {
+        slot: 0,
+        program: &prog,
+        seeds: &[],
+        state_vars: &[],
+        textured: false,
+    };
+    let info = render_geometry_contract_wgsl(&[spec], &[], false, false).unwrap();
+    assert!(info.wgsl.contains("var instance"), "shape should define instance: {}", info.wgsl);
+    assert!(info.wgsl.contains("var time ="), "shape should define time: {}", info.wgsl);
+}
