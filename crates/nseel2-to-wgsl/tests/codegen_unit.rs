@@ -50,7 +50,12 @@ fn lowers_boolean_and_logical() {
 
 #[test]
 fn lowers_pow_log10_int() {
-    assert_eq!(stmts("x=pow(2,3);")[0], "vars.x = pow(2.0, 3.0);");
+    // pow routes through the EEL-signed helper (negative-base parity).
+    assert_eq!(stmts("x=pow(2,3);")[0], "vars.x = _eel_pow(2.0, 3.0);");
+    assert_eq!(
+        stmts("x=pow(-1,v);")[0],
+        "vars.x = select(1.0, -1.0, (vars.v % 2.0) != 0.0);"
+    );
     assert_eq!(
         stmts("x=log10(v);")[0],
         "vars.x = (log(vars.v) / log(10.0));"

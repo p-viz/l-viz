@@ -15,15 +15,21 @@ use nseel2_to_wgsl::{
     render_per_frame_contract_wgsl, GeometryModuleInfo, ShapeGpuSpec, WaveGpuSpec,
 };
 
-/// Defaults for `shapecode_N_<field>` when the preset omits the key
-/// (matches t-viz's evaluate_shapes read-time defaults).
+/// Defaults for `shapecode_N_<field>` when the preset omits the key —
+/// MilkDrop2's baked CState values (center red, edge green, faint border).
 fn shape_field_default(field: &str) -> f64 {
     match field {
         "x" | "y" => 0.5,
         "rad" => 0.1,
-        "r" | "g" | "b" | "a" | "r2" | "g2" | "b2" | "a2" => 1.0,
+        "r" => 1.0,
+        "g" | "b" => 0.0,
+        "a" => 1.0,
+        "r2" | "b2" => 0.0,
+        "g2" => 1.0,
+        "a2" => 0.0,
         "border_r" | "border_g" | "border_b" => 1.0,
-        "border_a" | "textured" | "tex_ang" | "thickoutline" | "additive" => 0.0,
+        "border_a" => 0.1,
+        "textured" | "tex_ang" | "thickoutline" | "additive" => 0.0,
         "tex_zoom" => 1.0,
         "sides" => 4.0,
         "num_inst" => 1.0,
@@ -260,17 +266,6 @@ pub fn render_milkdrop_geometry_wgsl(
                 .unwrap_or(shape_field_default(field) as f32);
             seeds.push((field.to_string(), v as f64));
         }
-        // EEL fallback chain: r2/g2/b2/a2 default to the primary color.
-        for (secondary, base) in [("r2", "r"), ("g2", "g"), ("b2", "b"), ("a2", "a")] {
-            if preset_params.get(&format!("{pfx}{secondary}")).is_none() {
-                let bv = seeds.iter().find(|(n, _)| n == base).map(|(_, v)| *v);
-                if let Some(bv) = bv {
-                    if let Some(s) = seeds.iter_mut().find(|(n, _)| n == secondary) {
-                        s.1 = bv;
-                    }
-                }
-            }
-        }
         // Program-visible identifiers minus seeds / readonly chain → state.
         let prog_ref = parsed[slot].as_ref().unwrap();
         let mut referenced = nseel2_to_wgsl::codegen::referenced_variables(prog_ref);
@@ -328,9 +323,10 @@ pub fn render_milkdrop_geometry_wgsl(
             "r" | "g" | "b" | "a" => 1.0,
             "x" | "y" => 0.5,
             "samples" => 512.0,
-            "sep" => 1.0,
+            // MilkDrop2 CState defaults.
+            "sep" => 0.0,
             "scaling" => 1.0,
-            "smoothing" => 0.0,
+            "smoothing" => 0.5,
             _ => 0.0,
         }
     }

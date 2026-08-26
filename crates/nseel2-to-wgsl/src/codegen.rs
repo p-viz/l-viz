@@ -443,45 +443,56 @@ fn paren(inner: String) -> String {
     format!("({inner})")
 }
 
+/// EEL `pow` semantics for WGSL (C `powf` parity): negative bases with
+/// integral exponents flip sign; negative base with a fractional exponent is
+/// NaN. Included in every module prelude that can contain `pow`.
+pub const EEL_POW_FN: &str = r#"fn _eel_pow(a: f32, b: f32) -> f32 {
+    if (a >= 0.0) { return pow(a, b); }
+    let r = round(b);
+    if (abs(r - b) > 1e-9) { return bitcast<f32>(0x7fc00000u); }
+    return select(pow(-a, b), -pow(-a, b), (r % 2.0) != 0.0);
+}
+"#;
+
 fn bool_num(cond: String) -> String {
     format!("select(0.0, 1.0, {cond})")
 }
 
+/// Peel whitespace and up to two layers of OUTER parentheses after an
+/// optional leading sign: `"-( 1.0 )"` → body `"1.0"` (sign preserved via
+/// the caller re-checking).
+fn peeled_body(s: &str) -> (&str, bool) {
+    let mut t = s.trim();
+    let mut negated = false;
+    if let Some(rest) = t.strip_prefix('-') {
+        negated = true;
+        t = rest.trim();
+    } else {
+        t = t.strip_prefix('+').unwrap_or(t).trim();
+    }
+    for _ in 0..2 {
+        let inner = t.strip_prefix('(').and_then(|r| r.strip_suffix(')'));
+        match inner {
+            Some(i) => t = i.trim(),
+            None => break,
+        }
+    }
+    (t, negated)
+}
+
 fn is_literal_zero(s: &str) -> bool {
-    let trimmed = s.trim().trim_matches('(').trim_matches(')').trim();
-    trimmed == "0"
-        || trimmed == "0.0"
-        || trimmed == "0."
-        || trimmed == ".0"
-        || trimmed == "-0.0"
-        || trimmed == "+0.0"
-        || trimmed == "-0."
-        || trimmed == "+0."
+    let (body, _) = peeled_body(s);
+    matches!(body, "0" | "0.0" | "0." | ".0")
 }
 
 fn is_literal_neg_one(s: &str) -> bool {
-    let trimmed = s.trim().trim_matches('(').trim_matches(')').trim();
-    trimmed == "-1"
-        || trimmed == "-1.0"
-        || trimmed == "-1."
-        || trimmed == "-(1.0)"
-        || trimmed == "-(1)"
-        || trimmed == "-(1.)"
+    let (body, negated) = peeled_body(s);
+    negated && matches!(body, "1" | "1.0" | "1.")
 }
 
 fn is_literal_negative(s: &str) -> bool {
-    let trimmed = s.trim().trim_matches('(').trim_matches(')').trim();
-    trimmed.starts_with('-')
-        || trimmed.starts_with("-(0")
-        || trimmed.starts_with("-(1")
-        || trimmed.starts_with("-(2")
-        || trimmed.starts_with("-(3")
-        || trimmed.starts_with("-(4")
-        || trimmed.starts_with("-(5")
-        || trimmed.starts_with("-(6")
-        || trimmed.starts_with("-(7")
-        || trimmed.starts_with("-(8")
-        || trimmed.starts_with("-(9")
+    let t = s.trim();
+    t.starts_with('-') || peeled_body(s).1
 }
 
 fn is_literal_non_positive(s: &str) -> bool {
@@ -558,11 +569,10 @@ fn call(name: &str, args: &[Expr]) -> Result<String, GenError> {
         "atan2" => binary_builtin!(|a, b| format!("atan2({a}, {b})")),
         "pow" => binary_builtin!(|a: String, b: String| {
             if is_literal_neg_one(&a) {
+                // Exact and cheap for the classic `pow(-1, n)` idiom.
                 format!("select(1.0, -1.0, ({b} % 2.0) != 0.0)")
-            } else if is_literal_negative(&a) {
-                format!("pow(abs({a}), {b})")
             } else {
-                format!("pow({a}, {b})")
+                format!("_eel_pow({a}, {b})")
             }
         }),
         "min" => binary_builtin!(|a, b| format!("min({a}, {b})")),
@@ -1146,7 +1156,7 @@ fn call_local(name: &str, args: &[Expr]) -> Result<String, GenError> {
             }
         }
         "atan2" => binary_builtin!(|a, b| format!("atan2({a}, {b})")),
-        "pow" => binary_builtin!(|a, b| format!("pow({a}, {b})")),
+        "pow" => binary_builtin!(|a, b| format!("_eel_pow({a}, {b})")),
         "min" => binary_builtin!(|a, b| format!("min({a}, {b})")),
         "max" => binary_builtin!(|a, b| format!("max({a}, {b})")),
         "sqr" => {
@@ -1684,8 +1694,13 @@ fn _mb_read(_i: f32) -> f32 {
 fn _gm_read(_i: f32) -> f32 {
     return 0.0;
 }
+"@,
+    );
+    out.push_str(EEL_POW_FN);
+    out.push('\n');
 
-struct VertexOutput {
+    out.push_str(
+        r#"struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) uv_orig: vec2<f32>,
@@ -1908,10 +1923,13 @@ fn _gm_read(i: f32) -> f32 {
     return _gm[_mb_idx(i)];
 }
 fn _mb_idx(i: f32) -> u32 {
+    // 16384 slots — must match nseel2::MEGABUF_SLOTS so CPU and GPU megabuf
+    // accesses clamp identically.
     return u32(clamp(i32(floor(i + 0.5)), 0, 16383));
 }
 "#,
     );
+    out.push_str(EEL_POW_FN);
 
     // Per-vertex exec (center-vertex semantics), defined before cs_main and
     // invoked after the per-frame results are stored below.
@@ -1923,8 +1941,10 @@ fn _mb_idx(i: f32) -> u32 {
         r#"
 @compute @workgroup_size(1)
 fn cs_main() {
-    // Per-dispatch RNG state derived from the frame's random uniforms.
+    // Per-dispatch RNG state derived from the frame's random uniforms, then
+    // one PCG step so an all-zero seed still advances.
     _rng_state = bitcast<u32>(uniforms.rand_frame.x) ^ bitcast<u32>(uniforms.rand_frame.y);
+    _rng_state = _rng_state * 747796405u + 2891336453u;
     let fps_i = select(60.0, 1.0 / max(uniforms.delta_time, 1e-4), uniforms.delta_time > 1e-6);
     var time = uniforms.time;
     var fps = fps_i;
@@ -2380,10 +2400,13 @@ fn _gm_read(i: f32) -> f32 {
     return _gm[_mb_idx(i)];
 }
 fn _mb_idx(i: f32) -> u32 {
+    // 16384 slots — must match nseel2::MEGABUF_SLOTS so CPU and GPU megabuf
+    // accesses clamp identically.
     return u32(clamp(i32(floor(i + 0.5)), 0, 16383));
 }
 "#,
     );
+    out.push_str(EEL_POW_FN);
 
     // Shared read-only inputs every exec function can see (the readonly set).
     const READONLY: &[(&str, &str)] = &[
@@ -2940,7 +2963,18 @@ fn _mb_idx(i: f32) -> u32 {
 
     // cs_main dispatch loop over plan entries
     let _ = writeln!(out, "@compute @workgroup_size(1)\nfn cs_main() {{");
-    let _ = writeln!(out, "    _rng_state = bitcast<u32>(uniforms.rand_frame.x) ^ bitcast<u32>(uniforms.rand_frame.y);");
+    let _ = writeln!(
+        out,
+        "    // RNG seed + one PCG step so an all-zero seed still advances."
+    );
+    let _ = writeln!(
+        out,
+        "    _rng_state = bitcast<u32>(uniforms.rand_frame.x) ^ bitcast<u32>(uniforms.rand_frame.y);"
+    );
+    let _ = writeln!(
+        out,
+        "    _rng_state = _rng_state * 747796405u + 2891336453u;"
+    );
     let _ = writeln!(out, "    let n_entries = min(geom_plan[0], 4095u);");
     let _ = writeln!(
         out,

@@ -8,7 +8,9 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use crate::codegen::{referenced_variables, render_statements, sanitize, GenError, Pass};
+use crate::codegen::{
+    referenced_variables, render_statements, sanitize, GenError, Pass,
+};
 
 /// Render a complete WGSL module for the given passes.
 pub fn render_module(passes: &[Pass]) -> Result<String, GenError> {
@@ -24,7 +26,7 @@ pub fn render_module(passes: &[Pass]) -> Result<String, GenError> {
     }
     // Helper prelude: RNG + zero-stub megabuffer reads (the generic module
     // declares no buffer bindings; the contract per-frame emitter provides
-    // real ones).
+    // real ones) + EEL-signed pow.
     wgsl.push_str(
         "var<private> _rng_state: u32 = 0u;\n\
          fn _rand_next() -> f32 {\n\
@@ -35,6 +37,8 @@ pub fn render_module(passes: &[Pass]) -> Result<String, GenError> {
          fn _mb_read(_i: f32) -> f32 { return 0.0; }\n\
          fn _gm_read(_i: f32) -> f32 { return 0.0; }\n\n",
     );
+    wgsl.push_str(crate::codegen::EEL_POW_FN);
+    wgsl.push('\n');
     for (i, pass) in passes.iter().enumerate() {
         wgsl.push_str(&render_pass(i, pass)?);
         wgsl.push('\n');

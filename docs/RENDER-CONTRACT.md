@@ -303,6 +303,25 @@ The first compute migration step exists end-to-end:
     trails point AGAINST the flow (where the pixel came from), sub-texel
     trails stretch to one texel of resolution_w, and positions map straight
     to NDC without aspect correction.
+- **P2 robustness + defaults sweep landed (2026-08-26, evening):**
+  - `pow()` lowers to an `_eel_pow` helper in every module prelude — C
+    `powf` parity for negative bases (odd integer exponents flip sign,
+    fractional exponents yield canonical NaN) instead of WGSL's
+    undefined-behavior `pow`. The literal `-1` fast path is unchanged.
+  - Megabuf capacity is now a shared constant: `nseel2::MEGABUF_SLOTS`
+    (= 16384) and the GPU `_mb_idx` clamp to the SAME range, so indices
+    beyond 16k behave identically on both paths instead of the CPU silently
+    supporting a larger space. Hosts wanting more slots should raise both
+    together.
+  - Per-frame / geometry compute entries warm the PCG RNG one step after
+    XOR-seeding from `rand_frame`, so an all-zero seed still advances
+    instead of emitting zeros forever.
+  - Defaults aligned to MilkDrop2's `CState::Default()` across all three
+    layers (IR builder, CPU engine read-time fallbacks, facade seed
+    composition): `fWaveAlpha` 0.8, `fWaveSmoothing` 0.75, wavecode
+    `sep` 0 / `smoothing` 0.5, shapecode center r1/g0/b0/a1, edge
+    r0/g1/b0/a0 (independent defaults — secondaries no longer fall back to
+    the center color), `border_a` 0.1.
 - Remaining beyond P3: none for the equation hot path — per-frame,
   per-vertex, custom waves, custom shapes, builtin wave and motion vectors
   all execute against the contract on the GPU behind the flag, with the

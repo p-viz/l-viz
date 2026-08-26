@@ -87,8 +87,9 @@ pub fn evaluate_waves(
         let b_additive =
             scope_get_or(context, &format!("wavecode_{}_badditive", w_idx), 0.0) != 0.0;
         let scaling = scope_get_or(context, &format!("wavecode_{}_scaling", w_idx), 1.0);
-        let smoothing = scope_get_or(context, &format!("wavecode_{}_smoothing", w_idx), 0.0);
-        let sep = scope_get_or(context, &format!("wavecode_{}_sep", w_idx), 1.0) as usize;
+        let smoothing = scope_get_or(context, &format!("wavecode_{}_smoothing", w_idx), 0.5);
+        // MilkDrop2 CState defaults: sep=0, smoothing=0.5.
+        let sep = scope_get_or(context, &format!("wavecode_{}_sep", w_idx), 0.0) as usize;
 
         // Persistent per-wave state shadowed over the parent scope: reads
         // chain through, writes stay local.

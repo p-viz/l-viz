@@ -29,6 +29,13 @@ fn _rand_next() -> f32 {
 fn _mb_read(_i: f32) -> f32 { return 0.0; }
 fn _gm_read(_i: f32) -> f32 { return 0.0; }
 
+fn _eel_pow(a: f32, b: f32) -> f32 {
+    if (a >= 0.0) { return pow(a, b); }
+    let r = round(b);
+    if (abs(r - b) > 1e-9) { return bitcast<f32>(0x7fc00000u); }
+    return select(pow(-a, b), -pow(-a, b), (r % 2.0) != 0.0);
+}
+
 fn pass_0_shape0_frame() {
     vars.sounds = (((vars.bass + vars.treb) + vars.mid) / 3.0);
     vars.rad = ((vars.rad * vars.sounds) * 0.6);

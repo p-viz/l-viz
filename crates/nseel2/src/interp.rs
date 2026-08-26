@@ -21,6 +21,12 @@ use crate::ast::{BinOp, Expr, Program, Stmt, UnOp};
 /// with the production engine's guard against runaway presets).
 pub const MAX_LOOP_ITERATIONS: usize = 500_000;
 
+/// Number of megabuf/gmegabuf slots exposed to equations. This matches the
+/// GPU contract buffers (`array<f32, 16384>` at bindings 27/28) so both
+/// evaluation paths index identically; indices clamp into range on both
+/// sides instead of the CPU silently supporting a larger space.
+pub const MEGABUF_SLOTS: usize = 16384;
+
 /// A shared megabuffer: sparse index -> value storage behind a mutex so
 /// clones of a [`SharedBuf`] observe each other's writes (the global buffer
 /// is shared across engines; the per-instance one survives preset reinit).
@@ -60,9 +66,11 @@ impl SharedBuf {
 }
 
 /// EEL-style index coercion used by the engine: round-half-away-from-zero,
-/// negatives saturate to 0 (Rust's `as usize` float cast saturates).
+/// negatives saturate to 0 (Rust's `as usize` float cast saturates), and the
+/// index clamps to the shared GPU-visible slot count so CPU and GPU megabuf
+/// accesses stay bit-identical.
 fn mb_index(v: f64) -> usize {
-    v.round() as usize
+    (v.round() as i64).clamp(0, (MEGABUF_SLOTS - 1) as i64) as usize
 }
 
 /// A runtime error during evaluation.

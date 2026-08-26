@@ -27,20 +27,22 @@ pub fn evaluate_shapes(
         let s_y = scope_get_or(context, &format!("shapecode_{}_y", s_idx), 0.5);
         let s_rad = scope_get_or(context, &format!("shapecode_{}_rad", s_idx), 0.1);
         let s_ang = scope_get_or(context, &format!("shapecode_{}_ang", s_idx), 0.0);
+        // Defaults are MilkDrop2's baked CState values (center red, edge
+        // green) — secondaries do NOT fall back to the center color.
         let s_r = scope_get_or(context, &format!("shapecode_{}_r", s_idx), 1.0);
-        let s_g = scope_get_or(context, &format!("shapecode_{}_g", s_idx), 1.0);
-        let s_b = scope_get_or(context, &format!("shapecode_{}_b", s_idx), 1.0);
+        let s_g = scope_get_or(context, &format!("shapecode_{}_g", s_idx), 0.0);
+        let s_b = scope_get_or(context, &format!("shapecode_{}_b", s_idx), 0.0);
         let s_a = scope_get_or(context, &format!("shapecode_{}_a", s_idx), 1.0);
 
-        let s_r2 = scope_get_or(context, &format!("shapecode_{}_r2", s_idx), s_r);
-        let s_g2 = scope_get_or(context, &format!("shapecode_{}_g2", s_idx), s_g);
-        let s_b2 = scope_get_or(context, &format!("shapecode_{}_b2", s_idx), s_b);
-        let s_a2 = scope_get_or(context, &format!("shapecode_{}_a2", s_idx), s_a);
+        let s_r2 = scope_get_or(context, &format!("shapecode_{}_r2", s_idx), 0.0);
+        let s_g2 = scope_get_or(context, &format!("shapecode_{}_g2", s_idx), 1.0);
+        let s_b2 = scope_get_or(context, &format!("shapecode_{}_b2", s_idx), 0.0);
+        let s_a2 = scope_get_or(context, &format!("shapecode_{}_a2", s_idx), 0.0);
 
         let s_border_r = scope_get_or(context, &format!("shapecode_{}_border_r", s_idx), 1.0);
         let s_border_g = scope_get_or(context, &format!("shapecode_{}_border_g", s_idx), 1.0);
         let s_border_b = scope_get_or(context, &format!("shapecode_{}_border_b", s_idx), 1.0);
-        let s_border_a = scope_get_or(context, &format!("shapecode_{}_border_a", s_idx), 0.0);
+        let s_border_a = scope_get_or(context, &format!("shapecode_{}_border_a", s_idx), 0.1);
 
         let s_textured =
             scope_get_or(context, &format!("shapecode_{}_textured", s_idx), 0.0) != 0.0;
