@@ -181,7 +181,10 @@ pub fn evaluate_builtin_wave(
     let b_maximize = flag_of(context, &["wave_brighten", "bmaximizewavecolor"]);
     // Additive/dots/thick have per-frame spellings (`wave_additive`,
     // `wave_usedots`, `wave_thick`) that must override the baked preset flags.
-    let b_additive = flag_of(context, &["wave_additive", "badditivewaves", "badditivewave"]);
+    let b_additive = flag_of(
+        context,
+        &["wave_additive", "badditivewaves", "badditivewave"],
+    );
     let b_dots = flag_of(context, &["wave_usedots", "bwavedots", "bwaveusedots"]);
     let b_wave_thick = flag_of(context, &["wave_thick", "bwavethick"]);
     let b_mod_alpha = scope_get_or(context, "bmodwavealphabyvolume", 0.0) != 0.0;

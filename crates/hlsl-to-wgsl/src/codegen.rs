@@ -2371,9 +2371,7 @@ pub fn render_contract_wgsl(
     // holds the per-vertex warp displacement field sampled by the warp FS
     // when a per_vertex program is present (flag at [49]).
     if kind == FragmentKind::Warp {
-        wgsl.push_str(
-            "@group(0) @binding(31) var<storage, read> geom_consts: array<f32>;\n\n",
-        );
+        wgsl.push_str("@group(0) @binding(31) var<storage, read> geom_consts: array<f32>;\n\n");
     }
 
     let shape_ty = |sh: Shape| match sh {

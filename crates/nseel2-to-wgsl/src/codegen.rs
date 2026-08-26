@@ -890,9 +890,7 @@ fn render_branch_body(
         // `assign(var, v)` keeps its variable store in tail position; the
         // buffer-less module family stubs megabuf-target stores. The value
         // is evaluated once into a temp (store + tail share it).
-        Expr::Call(name, args)
-            if name.eq_ignore_ascii_case("assign") && args.len() == 2 =>
-        {
+        Expr::Call(name, args) if name.eq_ignore_ascii_case("assign") && args.len() == 2 => {
             match &args[0] {
                 Expr::Var(var_name) => {
                     let r = expr_hoisted_global(&args[1], out, counter)?;
@@ -1032,7 +1030,11 @@ fn hoist_deep_loops_global(
             }
             Ok(Expr::Block(new_items))
         }
-        Expr::MegabufWrite { buffer, index, value } => {
+        Expr::MegabufWrite {
+            buffer,
+            index,
+            value,
+        } => {
             let nidx = hoist_deep_loops_global(index, out, counter)?;
             let nval = hoist_deep_loops_global(value, out, counter)?;
             Ok(Expr::MegabufWrite {
@@ -1087,9 +1089,7 @@ fn render_discard_global(
         }
         // `assign(var, v)` keeps its variable store mid-body; megabuf-target
         // forms stay value-only stubs in this buffer-less module family.
-        Expr::Call(name, args)
-            if name.eq_ignore_ascii_case("assign") && args.len() == 2 =>
-        {
+        Expr::Call(name, args) if name.eq_ignore_ascii_case("assign") && args.len() == 2 => {
             match &args[0] {
                 Expr::Var(var_name) => {
                     let v = expr_hoisted_global(&args[1], out, counter)?;
@@ -1637,9 +1637,7 @@ fn render_branch_body_local(
         {
             render_store_call_tail_local(name, args, out, counter)?
         }
-        Expr::Call(name, args)
-            if name.eq_ignore_ascii_case("assign") && args.len() == 2 =>
-        {
+        Expr::Call(name, args) if name.eq_ignore_ascii_case("assign") && args.len() == 2 => {
             render_store_call_tail_local(name, args, out, counter)?
         }
         other => expr_hoisted_local(other, out, counter)?,
@@ -1696,7 +1694,11 @@ fn render_store_call_tail_local(
         },
         "assign_megabuf" | "assign_gmegabuf" => {
             let i = expr_hoisted_local(&args[0], out, counter)?;
-            let buf = if lower == "assign_gmegabuf" { "_gm" } else { "_mb" };
+            let buf = if lower == "assign_gmegabuf" {
+                "_gm"
+            } else {
+                "_mb"
+            };
             out.push(format!("{buf}[_mb_idx({i})] = _sv{k};"));
         }
         _ => return Err(GenError::NestedAssignment),
@@ -1811,7 +1813,11 @@ fn hoist_deep_loops_local(
             }
             Ok(Expr::Block(new_items))
         }
-        Expr::MegabufWrite { buffer, index, value } => {
+        Expr::MegabufWrite {
+            buffer,
+            index,
+            value,
+        } => {
             let nidx = hoist_deep_loops_local(index, out, counter)?;
             let nval = hoist_deep_loops_local(value, out, counter)?;
             Ok(Expr::MegabufWrite {
@@ -1874,9 +1880,7 @@ fn render_expr_discard_local(
         {
             render_assign_megabuf_call_local(name, args, true, out, counter)
         }
-        Expr::Call(name, args)
-            if name.eq_ignore_ascii_case("assign") && args.len() == 2 =>
-        {
+        Expr::Call(name, args) if name.eq_ignore_ascii_case("assign") && args.len() == 2 => {
             render_assign_call_local(&args[0], &args[1], true, out, counter)
         }
         _ => {
@@ -2463,9 +2467,7 @@ fn _mb_idx(i: f32) -> u32 {
         // it; the geometry kernel reads the same region through binding 31
         // (geom_consts[64..1600)). The host binds the SAME GPU buffer here
         // at byte offset 256 (= float 64) so indices start at zero.
-        out.push_str(
-            "@group(0) @binding(35) var<storage, read_write> warp_field: array<f32>;\n",
-        );
+        out.push_str("@group(0) @binding(35) var<storage, read_write> warp_field: array<f32>;\n");
     }
     out.push_str(EEL_POW_FN);
 
@@ -2541,10 +2543,7 @@ fn cs_main() {
     // `seed_params` (the l-viz facade runs the init program and inserts
     // them); absent keys default to 0.
     for i in 1..=32 {
-        let reset = seed_params
-            .get(&format!("q{i}"))
-            .copied()
-            .unwrap_or(0.0);
+        let reset = seed_params.get(&format!("q{i}")).copied().unwrap_or(0.0);
         let _ = writeln!(out, "    var q{i} = {};", fmt_f32(reset));
     }
 
@@ -2984,7 +2983,10 @@ fn _mb_idx(i: f32) -> u32 {
     // Shared read-only inputs every exec function can see (the readonly set).
     const READONLY: &[(&str, &str)] = &[
         ("time", "uniforms.time"),
-        ("fps", "select(60.0, 1.0 / max(uniforms.delta_time, 1e-4), uniforms.delta_time > 1e-6)"),
+        (
+            "fps",
+            "select(60.0, 1.0 / max(uniforms.delta_time, 1e-4), uniforms.delta_time > 1e-6)",
+        ),
         ("frame", "f32(uniforms.frame)"),
         ("progress", "uniforms.progress"),
         ("bass", "uniforms.bass"),
@@ -3414,10 +3416,7 @@ fn _mb_idx(i: f32) -> u32 {
 
         // Store results (positions stay in [0..1] space; the Catmull-Rom mix
         // is affine-invariant under the *2-1 transform).
-        let _ = writeln!(
-            wf,
-            "        pts_w[i] = vec2<f32>({s_x}, {s_y});"
-        );
+        let _ = writeln!(wf, "        pts_w[i] = vec2<f32>({s_x}, {s_y});");
         let _ = writeln!(wf, "        cols_w[i] = vec4<f32>(r, g, b, a);");
         let _ = writeln!(wf, "    }}");
 
@@ -3428,10 +3427,7 @@ fn _mb_idx(i: f32) -> u32 {
         let _ = writeln!(wf, "        let c2w = 1.15;");
         let _ = writeln!(wf, "        let c3w = 1.15;");
         let _ = writeln!(wf, "        let c4w = -0.15;");
-        let _ = writeln!(
-            wf,
-            "        let invw = 1.0 / ((c1w + c2w + c3w + c4w));"
-        );
+        let _ = writeln!(wf, "        let invw = 1.0 / ((c1w + c2w + c3w + c4w));");
         let _ = writeln!(wf, "        var beloww = 0u;");
         let _ = writeln!(wf, "        var abovew2 = 1u;");
         let _ = writeln!(wf, "        for (var i: u32 = 0u; i + 1u < sc; i++) {{");
@@ -3445,10 +3441,22 @@ fn _mb_idx(i: f32) -> u32 {
             wf,
             "            geom_vertices[vi_w] = pts_w[i].y * 2.0 - 1.0; vi_w += 1u;"
         );
-        let _ = writeln!(wf, "            geom_vertices[vi_w] = cols_w[i].x; vi_w += 1u;");
-        let _ = writeln!(wf, "            geom_vertices[vi_w] = cols_w[i].y; vi_w += 1u;");
-        let _ = writeln!(wf, "            geom_vertices[vi_w] = cols_w[i].z; vi_w += 1u;");
-        let _ = writeln!(wf, "            geom_vertices[vi_w] = cols_w[i].w; vi_w += 1u;");
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[vi_w] = cols_w[i].x; vi_w += 1u;"
+        );
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[vi_w] = cols_w[i].y; vi_w += 1u;"
+        );
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[vi_w] = cols_w[i].z; vi_w += 1u;"
+        );
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[vi_w] = cols_w[i].w; vi_w += 1u;"
+        );
         let _ = writeln!(wf, "            geom_vertices[vi_w] = 0.0; vi_w += 1u;");
         let _ = writeln!(wf, "            geom_vertices[vi_w] = 0.0; vi_w += 1u;");
         let _ = writeln!(
@@ -3467,10 +3475,22 @@ fn _mb_idx(i: f32) -> u32 {
             wf,
             "            geom_vertices[vi_w] = myw * 2.0 - 1.0; vi_w += 1u;"
         );
-        let _ = writeln!(wf, "            geom_vertices[vi_w] = cols_w[i].x; vi_w += 1u;");
-        let _ = writeln!(wf, "            geom_vertices[vi_w] = cols_w[i].y; vi_w += 1u;");
-        let _ = writeln!(wf, "            geom_vertices[vi_w] = cols_w[i].z; vi_w += 1u;");
-        let _ = writeln!(wf, "            geom_vertices[vi_w] = cols_w[i].w; vi_w += 1u;");
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[vi_w] = cols_w[i].x; vi_w += 1u;"
+        );
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[vi_w] = cols_w[i].y; vi_w += 1u;"
+        );
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[vi_w] = cols_w[i].z; vi_w += 1u;"
+        );
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[vi_w] = cols_w[i].w; vi_w += 1u;"
+        );
         let _ = writeln!(wf, "            geom_vertices[vi_w] = 0.0; vi_w += 1u;");
         let _ = writeln!(wf, "            geom_vertices[vi_w] = 0.0; vi_w += 1u;");
         let _ = writeln!(wf, "            beloww = i;");
@@ -3483,10 +3503,22 @@ fn _mb_idx(i: f32) -> u32 {
             wf,
             "        geom_vertices[vi_w] = pts_w[sc - 1u].y * 2.0 - 1.0; vi_w += 1u;"
         );
-        let _ = writeln!(wf, "        geom_vertices[vi_w] = cols_w[sc - 1u].x; vi_w += 1u;");
-        let _ = writeln!(wf, "        geom_vertices[vi_w] = cols_w[sc - 1u].y; vi_w += 1u;");
-        let _ = writeln!(wf, "        geom_vertices[vi_w] = cols_w[sc - 1u].z; vi_w += 1u;");
-        let _ = writeln!(wf, "        geom_vertices[vi_w] = cols_w[sc - 1u].w; vi_w += 1u;");
+        let _ = writeln!(
+            wf,
+            "        geom_vertices[vi_w] = cols_w[sc - 1u].x; vi_w += 1u;"
+        );
+        let _ = writeln!(
+            wf,
+            "        geom_vertices[vi_w] = cols_w[sc - 1u].y; vi_w += 1u;"
+        );
+        let _ = writeln!(
+            wf,
+            "        geom_vertices[vi_w] = cols_w[sc - 1u].z; vi_w += 1u;"
+        );
+        let _ = writeln!(
+            wf,
+            "        geom_vertices[vi_w] = cols_w[sc - 1u].w; vi_w += 1u;"
+        );
         let _ = writeln!(wf, "        geom_vertices[vi_w] = 0.0; vi_w += 1u;");
         let _ = writeln!(wf, "        geom_vertices[vi_w] = 0.0; vi_w += 1u;");
         let _ = writeln!(wf, "    }} else {{");
@@ -3499,10 +3531,22 @@ fn _mb_idx(i: f32) -> u32 {
             wf,
             "            geom_vertices[vi_w] = pts_w[i].y * 2.0 - 1.0; vi_w += 1u;"
         );
-        let _ = writeln!(wf, "            geom_vertices[vi_w] = cols_w[i].x; vi_w += 1u;");
-        let _ = writeln!(wf, "            geom_vertices[vi_w] = cols_w[i].y; vi_w += 1u;");
-        let _ = writeln!(wf, "            geom_vertices[vi_w] = cols_w[i].z; vi_w += 1u;");
-        let _ = writeln!(wf, "            geom_vertices[vi_w] = cols_w[i].w; vi_w += 1u;");
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[vi_w] = cols_w[i].x; vi_w += 1u;"
+        );
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[vi_w] = cols_w[i].y; vi_w += 1u;"
+        );
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[vi_w] = cols_w[i].z; vi_w += 1u;"
+        );
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[vi_w] = cols_w[i].w; vi_w += 1u;"
+        );
         let _ = writeln!(wf, "            geom_vertices[vi_w] = 0.0; vi_w += 1u;");
         let _ = writeln!(wf, "            geom_vertices[vi_w] = 0.0; vi_w += 1u;");
         let _ = writeln!(wf, "        }}");
@@ -4151,9 +4195,3 @@ fn motion_vectors_exec(base_vtx: u32) {
     }
 }
 "#;
-
-
-
-
-
-

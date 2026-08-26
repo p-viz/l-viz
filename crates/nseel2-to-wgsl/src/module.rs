@@ -8,9 +8,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use crate::codegen::{
-    referenced_variables, render_statements, sanitize, GenError, Pass,
-};
+use crate::codegen::{referenced_variables, render_statements, sanitize, GenError, Pass};
 
 /// Render a complete WGSL module for the given passes.
 pub fn render_module(passes: &[Pass]) -> Result<String, GenError> {

@@ -23,10 +23,10 @@ pub mod vertex_context;
 pub mod vertex_types;
 pub mod warp_mesh;
 
+pub use audio::EngineAudio;
+pub use math_engine::{GeomDrawSource, MathEngine};
 /// Re-export of the equation substrate so hosts can reference shared
 /// constants (e.g. `nseel2::MEGABUF_SLOTS`) without a direct dependency.
 pub use nseel2;
-pub use audio::EngineAudio;
-pub use math_engine::{GeomDrawSource, MathEngine};
 pub use vertex_context::VertexContext;
 pub use vertex_types::{DynamicDrawCall, GeometryVertex, WarpVertex};

@@ -25,10 +25,7 @@ pub fn sample_warp_field(field: &[f32], fx: f64, fy: f64) -> (f64, f64) {
 
     let at = |i: usize, j: usize| -> (f64, f64) {
         let base = (j * WARP_FIELD_NX + i) * 2;
-        (
-            field[base] as f64,
-            field[base + 1] as f64,
-        )
+        (field[base] as f64, field[base + 1] as f64)
     };
     let (a0, a1) = at(iu, iv);
     let (b0, b1) = at(iu + 1, iv);
@@ -38,10 +35,7 @@ pub fn sample_warp_field(field: &[f32], fx: f64, fy: f64) -> (f64, f64) {
     let top1 = a1 * (1.0 - du) + b1 * du;
     let bot0 = c0 * (1.0 - du) + d0 * du;
     let bot1 = c1 * (1.0 - du) + d1 * du;
-    (
-        top0 * (1.0 - dv) + bot0 * dv,
-        top1 * (1.0 - dv) + bot1 * dv,
-    )
+    (top0 * (1.0 - dv) + bot0 * dv, top1 * (1.0 - dv) + bot1 * dv)
 }
 
 /// Motion-vector field, matching MilkDrop's `DrawMotionVectors` +
@@ -126,24 +120,20 @@ pub fn evaluate_motion_vectors(
 
     for gy in 0..n_y {
         // fy: inset grid position, then shifted by the (negated) Y offset.
-        let mut fy =
-            (gy as f64 + 0.25) / (n_y as f64 + frac_y + 0.25 - 1.0);
+        let mut fy = (gy as f64 + 0.25) / (n_y as f64 + frac_y + 0.25 - 1.0);
         fy -= mv_dy;
         let row_visible = fy > 0.0001 && fy < 0.9999;
         if !row_visible {
             // Whole row off-screen: emit collapsed segments at each grid
             // column so the pair count stays n_x * n_y (GPU plan parity).
             for gx in 0..n_x {
-                let fx =
-                    (gx as f64 + 0.25) / (n_x as f64 + frac_x + 0.25 - 1.0)
-                        + mv_dx;
+                let fx = (gx as f64 + 0.25) / (n_x as f64 + frac_x + 0.25 - 1.0) + mv_dx;
                 push_pair(out_vertices, fx, fy, fx, fy, mv_r, mv_g, mv_b, mv_a);
             }
             continue;
         }
         for gx in 0..n_x {
-            let mut fx =
-                (gx as f64 + 0.25) / (n_x as f64 + frac_x + 0.25 - 1.0);
+            let mut fx = (gx as f64 + 0.25) / (n_x as f64 + frac_x + 0.25 - 1.0);
             fx += mv_dx;
             if fx <= 0.0001 || fx >= 0.9999 {
                 // Skipped vector: emit a collapsed pair so the segment count
@@ -158,14 +148,10 @@ pub fn evaluate_motion_vectors(
             // zoom/rot/shift flow around the rotation center. The trail
             // points WHERE THE PIXEL CAME FROM, i.e. against the flow.
             let (flow_x, flow_y) = match warp_field {
-                Some(field) if field.len() >= WARP_FIELD_FLOATS => {
-                    sample_warp_field(field, fx, fy)
-                }
+                Some(field) if field.len() >= WARP_FIELD_FLOATS => sample_warp_field(field, fx, fy),
                 _ => {
-                    let fx_flow =
-                        dx + (fx - cx) * (zoom - 1.0) - (fy - cy) * rot;
-                    let fy_flow =
-                        dy + (fy - cy) * (zoom - 1.0) + (fx - cx) * rot;
+                    let fx_flow = dx + (fx - cx) * (zoom - 1.0) - (fy - cy) * rot;
+                    let fy_flow = dy + (fy - cy) * (zoom - 1.0) + (fx - cx) * rot;
                     (fx_flow, fy_flow)
                 }
             };
@@ -279,12 +265,7 @@ mod tests {
         let mut verts = Vec::new();
         let mut calls = Vec::new();
         let mut sources = Vec::new();
-        evaluate_motion_vectors(
-            &ctx,
-            1.0,
-            1.0,
-            None,
-            &mut verts, &mut calls, &mut sources);
+        evaluate_motion_vectors(&ctx, 1.0, 1.0, None, &mut verts, &mut calls, &mut sources);
 
         // Always mx*my pairs regardless of skips.
         assert_eq!(verts.len(), 8);
@@ -309,12 +290,7 @@ mod tests {
         let mut verts = Vec::new();
         let mut calls = Vec::new();
         let mut sources = Vec::new();
-        evaluate_motion_vectors(
-            &ctx,
-            1.0,
-            1.0,
-            None,
-            &mut verts, &mut calls, &mut sources);
+        evaluate_motion_vectors(&ctx, 1.0, 1.0, None, &mut verts, &mut calls, &mut sources);
 
         // Center-ish grid point i=1: fx = 1.25/2.25 ≈ 0.5556 (right of
         // center) — its trail end must sit LEFT of its start.
@@ -334,12 +310,7 @@ mod tests {
         let mut verts = Vec::new();
         let mut calls = Vec::new();
         let mut sources = Vec::new();
-        evaluate_motion_vectors(
-            &ctx,
-            1.0,
-            1.0,
-            None,
-            &mut verts, &mut calls, &mut sources);
+        evaluate_motion_vectors(&ctx, 1.0, 1.0, None, &mut verts, &mut calls, &mut sources);
         assert!(verts.is_empty() && calls.is_empty());
     }
 }

@@ -130,17 +130,16 @@ impl MathEngine {
         }
 
         let per_frame_init_prog = parse_program_block(eq.per_frame_init);
-        let init_errors = Interpreter::new()
-            .eval_program_tolerant(&per_frame_init_prog, &mut context);
+        let init_errors =
+            Interpreter::new().eval_program_tolerant(&per_frame_init_prog, &mut context);
         for e in &init_errors {
             tracing::warn!("per_frame_init statement error: {e}");
         }
 
         // Capture the Q pool as the init code left it: this snapshot re-seeds
         // q1..q32 at the start of every frame (MilkDrop2 semantics).
-        let q_values_after_init = std::array::from_fn(|i| {
-            context.get_opt(&format!("q{}", i + 1)).unwrap_or(0.0)
-        });
+        let q_values_after_init =
+            std::array::from_fn(|i| context.get_opt(&format!("q{}", i + 1)).unwrap_or(0.0));
 
         let mut custom_wave_t_vars = [[0.0; 8]; 4];
         let mut custom_wave_states = [Scope::new(), Scope::new(), Scope::new(), Scope::new()];
@@ -164,11 +163,8 @@ impl MathEngine {
 
         for (s_idx, state) in custom_shape_init_states.iter_mut().enumerate().take(4) {
             let shape_init_prog = parse_program_block(&eq.custom_shape_init[s_idx]);
-            let errs = Interpreter::new().eval_program_chained_tolerant(
-                &shape_init_prog,
-                state,
-                &context,
-            );
+            let errs =
+                Interpreter::new().eval_program_chained_tolerant(&shape_init_prog, state, &context);
             for e in &errs {
                 tracing::warn!("custom shape {s_idx} init statement error: {e}");
             }
@@ -704,7 +700,11 @@ impl MathEngine {
         // the geometry consts buffer).
         self.warp_field.clear();
         if !self.per_vertex_prog.0.is_empty() {
-            warp_mesh::generate_warp_field(&self.per_vertex_prog, &self.context, &mut self.warp_field);
+            warp_mesh::generate_warp_field(
+                &self.per_vertex_prog,
+                &self.context,
+                &mut self.warp_field,
+            );
         }
         let has_field = !self.warp_field.is_empty();
         let field = std::mem::take(&mut self.warp_field);

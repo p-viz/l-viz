@@ -130,7 +130,9 @@ fn loop_sink_stores_final_iteration_value() {
     assert!(joined.contains("var _lv0: f32 = 0.0;"));
     assert!(joined.contains("vars.r = _lv0;"));
     // Scalar (non-block) bodies work too.
-    assert!(joined.contains("vars.r = (vars.r + 2.0);") || joined.contains("_lv0 = (vars.r + 2.0);"));
+    assert!(
+        joined.contains("vars.r = (vars.r + 2.0);") || joined.contains("_lv0 = (vars.r + 2.0);")
+    );
 }
 
 #[test]
@@ -138,8 +140,8 @@ fn megabuf_store_inside_loop_body_survives() {
     // Through the per-frame contract emitter (the local family with live
     // megabuf buffers): the store builtin must keep its effect in-body.
     let program = nseel2::parse("loop(4, megabuf(3)=megabuf(3)+1;);").unwrap();
-    let wgsl = nseel2_to_wgsl::render_per_frame_contract_wgsl(&program, &Default::default())
-        .unwrap();
+    let wgsl =
+        nseel2_to_wgsl::render_per_frame_contract_wgsl(&program, &Default::default()).unwrap();
     assert!(wgsl.contains("loop {"));
     assert!(wgsl.contains("_mb[_mb_idx("));
 }
@@ -196,11 +198,17 @@ fn block_in_pure_expression_position_uses_last_value() {
 fn deep_loop_in_arithmetic_is_hoisted_to_real_loop() {
     let joined = stmts("y = 1 + loop(3, x=x+1);").join("\n");
     // Deep loop should be hoisted to a real bounded loop, not degraded.
-    assert!(joined.contains("var _hoist_"), "hoisted temp missing: {joined}");
+    assert!(
+        joined.contains("var _hoist_"),
+        "hoisted temp missing: {joined}"
+    );
     assert!(joined.contains("loop {"), "real loop missing: {joined}");
     assert!(joined.contains("vars.x = (vars.x + 1.0);"));
     // The arithmetic should use the hoisted temp.
-    assert!(joined.contains("vars.y = (1.0 + _hoist_"), "y should use hoisted: {joined}");
+    assert!(
+        joined.contains("vars.y = (1.0 + _hoist_"),
+        "y should use hoisted: {joined}"
+    );
 }
 
 #[test]
@@ -220,7 +228,7 @@ fn deep_loop_with_rand_hoisted_once() {
 
 #[test]
 fn geometry_wave_per_frame_time_is_naga_valid() {
-    use nseel2_to_wgsl::{WaveGpuSpec, render_geometry_contract_wgsl};
+    use nseel2_to_wgsl::{render_geometry_contract_wgsl, WaveGpuSpec};
     let per_frame = nseel2::parse("q1 = time + bass + frame + bass_att + treble;").unwrap();
     let per_point = nseel2::parse("q1 = q1 + sample + value1 + instance + time;").unwrap();
     let spec = WaveGpuSpec {
@@ -233,9 +241,21 @@ fn geometry_wave_per_frame_time_is_naga_valid() {
         busedots: false,
     };
     let info = render_geometry_contract_wgsl(&[], &[spec], false, false).unwrap();
-    assert!(info.wgsl.contains("var time ="), "wave per_frame should define time: {}", info.wgsl);
-    assert!(info.wgsl.contains("var bass ="), "wave per_frame should define bass: {}", info.wgsl);
-    assert!(info.wgsl.contains("var instance"), "wave should define instance: {}", info.wgsl);
+    assert!(
+        info.wgsl.contains("var time ="),
+        "wave per_frame should define time: {}",
+        info.wgsl
+    );
+    assert!(
+        info.wgsl.contains("var bass ="),
+        "wave per_frame should define bass: {}",
+        info.wgsl
+    );
+    assert!(
+        info.wgsl.contains("var instance"),
+        "wave should define instance: {}",
+        info.wgsl
+    );
     // Spot-check that the per-frame time/bass are not causing naga unknown-identifier
     // for the wave's own program (the full module needs many seeds for r2 etc.,
     // so we don't validate the whole module here).
@@ -243,7 +263,7 @@ fn geometry_wave_per_frame_time_is_naga_valid() {
 
 #[test]
 fn geometry_shape_instance_is_defined() {
-    use nseel2_to_wgsl::{ShapeGpuSpec, render_geometry_contract_wgsl};
+    use nseel2_to_wgsl::{render_geometry_contract_wgsl, ShapeGpuSpec};
     let prog = nseel2::parse("q1 = instance + time + bass_att;").unwrap();
     let spec = ShapeGpuSpec {
         slot: 0,
@@ -253,6 +273,14 @@ fn geometry_shape_instance_is_defined() {
         textured: false,
     };
     let info = render_geometry_contract_wgsl(&[spec], &[], false, false).unwrap();
-    assert!(info.wgsl.contains("var instance"), "shape should define instance: {}", info.wgsl);
-    assert!(info.wgsl.contains("var time ="), "shape should define time: {}", info.wgsl);
+    assert!(
+        info.wgsl.contains("var instance"),
+        "shape should define instance: {}",
+        info.wgsl
+    );
+    assert!(
+        info.wgsl.contains("var time ="),
+        "shape should define time: {}",
+        info.wgsl
+    );
 }

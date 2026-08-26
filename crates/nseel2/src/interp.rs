@@ -1034,8 +1034,8 @@ mod tests {
 
     #[test]
     fn rand_is_integer_modulo() {
-        let program = parse("a = rand(5); b = rand(5); c = rand(5); d = rand(5); e = rand(5);")
-            .unwrap();
+        let program =
+            parse("a = rand(5); b = rand(5); c = rand(5); d = rand(5); e = rand(5);").unwrap();
         let mut scope = Scope::new();
         Interpreter::with_seed(7)
             .eval_program(&program, &mut scope)
@@ -1058,19 +1058,16 @@ mod tests {
         // patterns and takes one warm-up LCG step, then every `_rand_next()`
         // is an LCG step + xor-shift-high hash (nseel2-to-wgsl prelude).
         let seed = 0x1234_5678_9abc_def0u64;
-        let mut gpu_mirror =
-            ((((seed >> 32) as u32) ^ (seed as u32)) as u32)
-                .wrapping_mul(747796405)
-                .wrapping_add(2891336453);
+        let mut gpu_mirror = ((((seed >> 32) as u32) ^ (seed as u32)) as u32)
+            .wrapping_mul(747796405)
+            .wrapping_add(2891336453);
         let program = parse("a = rand(1000000); b = rand(1000000); c = rand(1000000);").unwrap();
         let mut scope = Scope::new();
         Interpreter::with_seed(seed)
             .eval_program(&program, &mut scope)
             .unwrap();
         for name in ["a", "b", "c"] {
-            gpu_mirror = gpu_mirror
-                .wrapping_mul(747796405)
-                .wrapping_add(2891336453);
+            gpu_mirror = gpu_mirror.wrapping_mul(747796405).wrapping_add(2891336453);
             let w = (gpu_mirror >> ((gpu_mirror >> 28) + 4)) ^ gpu_mirror;
             let expected = ((w & 0xffffff) as f64 / 16777216.0 * 1_000_000.0).floor();
             assert_eq!(scope.get(name), expected, "{name} diverged from WGSL PCG");

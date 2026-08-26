@@ -213,7 +213,10 @@ pub fn evaluate_waves(
                 "[wave-debug] smoothed[0..4]={:?}",
                 &smoothed_val_l[..smoothed_val_l.len().min(4)]
             );
-            eprintln!("[wave-debug] mult={}", 0.004f64 * 128.0 * scaling * wave_scale);
+            eprintln!(
+                "[wave-debug] mult={}",
+                0.004f64 * 128.0 * scaling * wave_scale
+            );
         }
         // In projectM, PCM data is in [-128, 128] range and spectrum data is
         // FFT magnitude * equalization. The base multipliers (0.004 for PCM,

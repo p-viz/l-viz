@@ -110,11 +110,7 @@ pub fn generate_warp_mesh(
 /// mesh propagation. Appends [`crate::motion_vectors::WARP_FIELD_FLOATS`]
 /// f32s to `out`; does nothing when the preset has no per_vertex program
 /// (callers fall back to the pointwise analytic flow).
-pub fn generate_warp_field(
-    per_vertex_prog: &Program,
-    context: &nseel2::Scope,
-    out: &mut Vec<f32>,
-) {
+pub fn generate_warp_field(per_vertex_prog: &Program, context: &nseel2::Scope, out: &mut Vec<f32>) {
     if per_vertex_prog.0.is_empty() {
         return;
     }
@@ -148,9 +144,9 @@ pub fn generate_warp_field(
             // Evolved nine: touched names hold their evolved value; untouched
             // names hold the seeded (post-per-frame context) value.
             let evolved = |key: &str| -> f64 {
-                local
-                    .get_opt(key)
-                    .unwrap_or_else(|| scope_get_or(context, key, crate::defaults::get_milkdrop_default(key)))
+                local.get_opt(key).unwrap_or_else(|| {
+                    scope_get_or(context, key, crate::defaults::get_milkdrop_default(key))
+                })
             };
             let e_dx = evolved("dx");
             let e_dy = evolved("dy");

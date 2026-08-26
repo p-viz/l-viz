@@ -140,10 +140,12 @@ pub fn evaluate_shapes(
             // from each corner's own angle as
             //   uv = 0.5 + 0.5 * cos/sin(corner_angle) / tex_zoom (*aspectY on U).
             const SHAPE_PHASE: f64 = std::f64::consts::FRAC_PI_4;
-            let corner_theta =
-                |j: usize| fang + SHAPE_PHASE + (j as f64) * 2.0 * std::f64::consts::PI / (fsides as f64);
-            let uv_theta =
-                |j: usize| ftex_ang + SHAPE_PHASE + (j as f64) * 2.0 * std::f64::consts::PI / (fsides as f64);
+            let corner_theta = |j: usize| {
+                fang + SHAPE_PHASE + (j as f64) * 2.0 * std::f64::consts::PI / (fsides as f64)
+            };
+            let uv_theta = |j: usize| {
+                ftex_ang + SHAPE_PHASE + (j as f64) * 2.0 * std::f64::consts::PI / (fsides as f64)
+            };
             let corner_uv = |j: usize| -> [f32; 2] {
                 if !ftextured {
                     return [0.0, 0.0];

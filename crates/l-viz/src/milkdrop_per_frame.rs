@@ -129,12 +129,7 @@ pub fn render_milkdrop_per_frame_wgsl(
     preset_params: &HashMap<String, f32>,
     per_vertex_src: Option<&str>,
 ) -> Result<String, String> {
-    render_milkdrop_per_frame_wgsl_with_init(
-        per_frame_src,
-        None,
-        preset_params,
-        per_vertex_src,
-    )
+    render_milkdrop_per_frame_wgsl_with_init(per_frame_src, None, preset_params, per_vertex_src)
 }
 
 /// Like [`render_milkdrop_per_frame_wgsl`], but runs `per_frame_init_src`
@@ -236,13 +231,12 @@ pub fn compose_milkdrop_per_frame_module(
     let state_init: Vec<f32> = derived_state.iter().map(|(_, v)| *v as f32).collect();
 
     let wgsl = match pv_program.as_ref() {
-        Some(pv) => render_per_frame_and_vertex_contract_wgsl(
-            &program,
-            &seed_params,
-            Some(pv),
-            &state_vars,
-        ),
-        None => render_per_frame_and_vertex_contract_wgsl(&program, &seed_params, None, &state_vars),
+        Some(pv) => {
+            render_per_frame_and_vertex_contract_wgsl(&program, &seed_params, Some(pv), &state_vars)
+        }
+        None => {
+            render_per_frame_and_vertex_contract_wgsl(&program, &seed_params, None, &state_vars)
+        }
     }
     .map_err(|e| format!("per-frame WGSL emission failed: {e}"))?;
 
@@ -672,10 +666,7 @@ mod tests {
             &["fshader"]
         ));
         // Reads don't count.
-        assert!(!program_assigns_any(
-            "x = fshader + q1;",
-            &["fshader"]
-        ));
+        assert!(!program_assigns_any("x = fshader + q1;", &["fshader"]));
         // Unrelated writes don't either.
         assert!(!program_assigns_any("zoom = 1.1;", &["fshader"]));
         // Unparseable source conservatively reports mutating.
@@ -693,7 +684,11 @@ mod tests {
             Some("warp = warp + acc * 0.001;"),
         )
         .expect("state module composes");
-        assert!(m.state_vars.contains(&"acc".to_string()), "{:?}", m.state_vars);
+        assert!(
+            m.state_vars.contains(&"acc".to_string()),
+            "{:?}",
+            m.state_vars
+        );
         assert!(m.state_vars.contains(&"sw".to_string()));
         assert_eq!(m.state_vars.len(), m.state_init.len());
         assert!(m.wgsl.contains("@binding(34)"));
@@ -772,8 +767,7 @@ mod tests {
 
     #[test]
     fn plain_module_defaults_q_reset_to_zero() {
-        let wgsl =
-            render_milkdrop_per_frame_wgsl("q1 = q1 + 1.0;", &params(&[]), None).unwrap();
+        let wgsl = render_milkdrop_per_frame_wgsl("q1 = q1 + 1.0;", &params(&[]), None).unwrap();
         assert!(wgsl.contains("var q1 = 0.0;"));
     }
 

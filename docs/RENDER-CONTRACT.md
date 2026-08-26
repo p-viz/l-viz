@@ -75,12 +75,14 @@ The first compute migration step exists end-to-end:
   generates the per-frame compute module alongside `transpile_contract`
   output (cached as `ShaderSource::cached_per_frame_wgsl`), and
   `MilkDropEffect` builds a dedicated compute BGL/pipeline/bind group over
-  the SAME uniform + Q buffers when `T_VIZ_GPU_PER_FRAME=1` is set at init.
-  Each frame's update() then submits one dispatch after the CPU writes —
-  the Q storage ends the frame holding the GPU result while the CPU engine
-  remains authoritative for geometry/waves/shapes. Gate:
-  `t-viz/tests/milkdrop_p1_gate.rs` (flag on → pipeline active + dispatch
-  smoke; flag off → inactive).
+  the SAME uniform + Q buffers by default (post 2026-08-27;
+  `T_VIZ_GPU_PER_FRAME=0` forces legacy CPU fallback) — the flag is now
+  opt-out for tests/diagnostics. Each frame's update() then submits one
+  dispatch after the CPU writes — the Q storage ends the frame holding the
+  GPU result while the CPU engine remains authoritative for
+  geometry/waves/shapes. Gate: `t-viz/tests/milkdrop_p1_gate.rs` (flag
+  on → pipeline active + dispatch smoke; `0`/`false`/`off` → inactive
+  legacy path).
 - **MathEngine→nseel2 swap complete (2026-08-24):** the production engine's
   evaluation internals now run on the nseel2 AST/interpreter — one expression
   substrate feeds the CPU engine, the parity harness, and the WGSL codegen.
@@ -108,8 +110,8 @@ The first compute migration step exists end-to-end:
   preset params and program analysis, naga-validates, and returns buffer
   sizing. Host wiring: loader caches `cached_geometry_wgsl` +
   `cached_geometry_state_slots`; `MilkDropEffect` builds pipeline/bind group
-  under `T_VIZ_GPU_PER_FRAME=1` and dispatches after per-frame Q in one
-  submission. Gate:
+  by default (post 2026-08-27; `T_VIZ_GPU_PER_FRAME=0` forces CPU fallback)
+  and dispatches after per-frame Q in one submission. Gate:
   `t-viz/tests/milkdrop_geometry_golden.rs` — GPU shape vertex stream vs
   CPU engine over 6 frames with state accumulation, borders, thick outline,
   multiple instances (≤1e-3 tolerance).
@@ -127,7 +129,8 @@ The first compute migration step exists end-to-end:
   binding 32, and all four generators plus the fallback-only flip have
   since landed.)*
 - Next session: implement the four pieces above against the proven pattern,
-  then flip the CPU engine to fallback-only behind `T_VIZ_GPU_PER_FRAME`.
+  then flip the CPU engine to fallback-only (now default post 2026-08-27;
+  `T_VIZ_GPU_PER_FRAME=0` forces legacy CPU path).
 - **P2/P3 wave compute infrastructure landed (2026-08-24):** `WaveGpuSpec`
   added to the geometry module codegen — custom waves emit `wave_exec_N`
   functions with audio sampling (from `wave_data` @33), forward/backward
@@ -168,7 +171,8 @@ The first compute migration step exists end-to-end:
     `value1/value2/sample` with persistent state (≤1e-3). Also fixed a
     latent env-var race in `milkdrop_p1_gate.rs` (parallel test threads).
 - **Full P3 + CPU fallback-only flip landed (2026-08-25):** every custom
-  geometry generator now runs on the GPU under `T_VIZ_GPU_PER_FRAME=1`.
+  geometry generator now runs on the GPU by default (post 2026-08-27;
+  `T_VIZ_GPU_PER_FRAME=0` forces CPU fallback).
   - Builtin wave: hand-written WGSL port (`BUILTIN_WAVE_WGSL`) of all 16
     modes — fixed math, no EEL: `clip_waveform_edges` clipping,
     Catmull-Rom upsampling (2n−1), scaling + spatial IIR over
@@ -202,8 +206,9 @@ The first compute migration step exists end-to-end:
     (driven by per-frame-updated zoom in Q storage) — ≤1e-3; the P1 gate
     smoke-runs five flipped frames through real update().
 - **Per-vertex folded into the per-frame dispatch (2026-08-25):** the last
-  MathEngine equation evaluation on the hot path is retired under
-  `T_VIZ_GPU_PER_FRAME=1`. MilkDrop's `per_vertex_*` block is evaluated
+  MathEngine equation evaluation on the hot path is retired by default
+  (post 2026-08-27; `T_VIZ_GPU_PER_FRAME=0` forces CPU fallback). MilkDrop's
+  `per_vertex_*` block is evaluated
   inside the per-frame compute module (`render_per_frame_and_vertex_
   contract_wgsl`; the facade takes it as a third argument) — once, at the
   representative center vertex, exactly matching the CPU engine's D-02
@@ -530,6 +535,16 @@ The first compute migration step exists end-to-end:
   Deviation notes in `codegen.rs:19` updated; `codegen_unit` now asserts
   deep-arithmetic hoisting (`y = 1 + loop(3, x=x+1)` → `var _hoist_*` +
   `loop { ... }` + `vars.y = (1.0 + _hoist_*)`).
+- **GPU path promotion to default (2026-08-27):** the `T_VIZ_GPU_PER_FRAME`
+  gate is removed — `MilkDropEffect::gpu_per_frame_enabled()` now returns
+  `true` by default and `0`/`false`/`off` is the opt-out for
+  diagnostics/tests (`t-viz/tests/milkdrop_p1_gate.rs` updated to
+  `set_var("T_VIZ_GPU_PER_FRAME","0")` for the `inactive_when_flag_off`
+  case). `g-viz` re-lifted via `patch = { path = "../l-viz/crates/l-viz"
+  }` and `cargo check --workspace` clean for `l-viz`/`t-viz`/`g-viz`.
+  Host wiring comments in `t-viz/src/vis/milkdrop_effect.rs:135` /
+  `src/shaders/loader.rs:641` updated to “default post 2026-08-27”.
+  `t-viz/AGENTS.md:96` env-var table updated.
 
 ## 3. Part A — Input Uniforms (`Uniforms`)
 
@@ -705,4 +720,46 @@ Goal: prove the frozen contract end-to-end in t-viz with the least surface.
 3. **Vertical-slice merge gate:** compile + run first (naga-valid WGSL, no
    regression on the 1516-preset t-viz gate, runs in t-viz), with visual parity
    vs the rewriter tracked as a fast follow-up.
+
+## 8. CPU MathEngine retirement — outstanding actions (2026-08-27)
+
+GPU path is now default and has **0** equation-level deviations (D-02(A)
+pixel-warp via `warp_field`, deep `loop`/`while` hoisting, `READONLY`
+`time`/`bass`/`frame` etc. for `wave`/`shape` — see `l-viz`
+`7caec92`). Remaining retirement blockers have moved from correctness to
+operational hardening:
+
+1. **Corpus soak (default-on):** run the full MilkDrop corpus in `t-viz`
+   and `g-viz` with `T_VIZ_GPU_PER_FRAME` unset (default GPU) — `g-viz`
+   previously hit `geometry compute WGSL emission failed: unknown
+   identifier time/bass/bass_att/...` for wave `per_frame`/`per_point`
+   (`shape_exec` had `READONLY`, `wave_exec` did not — fixed in `7caec92`
+   plus `Blur Bind Group` 26→27 layout fix for `BINDING_GEOM_CONSTS=31`);
+   re-run `preset --auto-switch` across 1516 presets and diff
+   `shader-errors.log` vs CPU fallback. Success: 0 new Metal/Vulkan
+   validation errors, `milkdrop_geometry_golden` + `milkdrop_gpu_per_frame`
+   ≤1e-4/1e-3 on hardware.
+
+2. **Fallback-only flip hardening:** the `structure_static` /
+   `custom_covered` / `projected_flip_vertex_count ≤ 65536` gate at
+   `t-viz/src/vis/milkdrop_effect.rs:2225` still falls back to CPU for
+   structure-mutating presets (`sides`/`border_a`/`thickoutline`/`samples`
+   assigned at runtime) and for >65536 vertices. Decide policy: keep
+   fallback as `warn!` + CPU, or surface as `ShaderStage::PerFrame` error
+   and skip preset.
+
+3. **Metrics & perf:** `wgpu` `dispatchWorkgroups(1)` per pass is cheap,
+   but `warp_field` `32×24` field fill (`_per_vertex_field_fill`) + two
+   geometry `8`-float vertex writes add per-frame cost — profile on
+   low-end Vulkan/Metal vs CPU `generate_warp_mesh` + `evaluate_shapes`.
+
+4. **Code removal:** once soak is green for one release, extract
+   `milkdrop-engine` to `dev-dependency` (parity harness: `eel_parity` +
+   `milkdrop_gpu_per_frame` golden), delete `MathEngine` from
+   `MilkDropEffect::update` hot path, keep `T_VIZ_GPU_PER_FRAME=0` as
+   `#[cfg(test)]` opt-out only, then remove the env-var entirely.
+
+Decision: keep CPU as `fallback + test oracle` for now; hard delete only
+after (1) is green. `RENDER-CONTRACT` 2.1 already documents the
+promotion (`T_VIZ_GPU_PER_FRAME=0` forces legacy).
 
