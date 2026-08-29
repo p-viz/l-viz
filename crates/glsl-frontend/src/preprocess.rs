@@ -315,10 +315,8 @@ pub fn preprocess(src: &str) -> (String, Option<i32>) {
                 }
             }
             "define" => {
-                if emit {
-                    if let Some(m) = parse_define(&arg) {
-                        macros.insert(m.0, m.1);
-                    }
+                if emit && let Some(m) = parse_define(&arg) {
+                    macros.insert(m.0, m.1);
                 }
             }
             "undef" => {
@@ -444,14 +442,15 @@ fn substitute_once(line: &str, macros: &HashMap<String, Macro>) -> (String, bool
                         continue;
                     }
                     Some(Macro::Fn { params, body }) => {
-                        if i < chars.len() && chars[i] == '(' {
-                            if let Some((args, next_i)) = read_args(&chars, i) {
-                                let expanded = expand_fn(body, params, &args);
-                                result.push_str(&expanded);
-                                i = next_i;
-                                changed = true;
-                                continue;
-                            }
+                        if i < chars.len()
+                            && chars[i] == '('
+                            && let Some((args, next_i)) = read_args(&chars, i)
+                        {
+                            let expanded = expand_fn(body, params, &args);
+                            result.push_str(&expanded);
+                            i = next_i;
+                            changed = true;
+                            continue;
                         }
                         // Not a callable invocation; emit the name literally.
                         result.push_str(&word);

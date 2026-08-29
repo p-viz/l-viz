@@ -389,7 +389,7 @@ mod tests {
         let mut interp = Interpreter::new();
 
         evaluate_waves(
-            &engine.context_scope(),
+            engine.context_scope(),
             &features,
             &mut interp,
             &per_frame_prog,
@@ -429,7 +429,7 @@ mod tests {
         let mut interp = Interpreter::new();
 
         evaluate_waves(
-            &engine.context_scope(),
+            engine.context_scope(),
             &features,
             &mut interp,
             &per_frame_prog,

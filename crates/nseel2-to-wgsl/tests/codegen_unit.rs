@@ -228,7 +228,7 @@ fn deep_loop_with_rand_hoisted_once() {
 
 #[test]
 fn geometry_wave_per_frame_time_is_naga_valid() {
-    use nseel2_to_wgsl::{render_geometry_contract_wgsl, WaveGpuSpec};
+    use nseel2_to_wgsl::{WaveGpuSpec, render_geometry_contract_wgsl};
     let per_frame = nseel2::parse("q1 = time + bass + frame + bass_att + treble;").unwrap();
     let per_point = nseel2::parse("q1 = q1 + sample + value1 + instance + time;").unwrap();
     let spec = WaveGpuSpec {
@@ -263,7 +263,7 @@ fn geometry_wave_per_frame_time_is_naga_valid() {
 
 #[test]
 fn geometry_shape_instance_is_defined() {
-    use nseel2_to_wgsl::{render_geometry_contract_wgsl, ShapeGpuSpec};
+    use nseel2_to_wgsl::{ShapeGpuSpec, render_geometry_contract_wgsl};
     let prog = nseel2::parse("q1 = instance + time + bass_att;").unwrap();
     let spec = ShapeGpuSpec {
         slot: 0,

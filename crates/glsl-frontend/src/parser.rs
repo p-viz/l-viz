@@ -139,7 +139,7 @@ pub fn parse(src: &str) -> Result<GlslProgram> {
                 return Err(ParseError::Unexpected {
                     pos: p.peek().pos,
                     expected: "declaration name",
-                })
+                });
             }
         };
 
@@ -261,11 +261,11 @@ impl Parser {
     }
 
     fn eat_ident_any(&mut self, words: &[&str]) -> bool {
-        if let Some(w) = self.peek_ident() {
-            if words.contains(&w) {
-                self.idx += 1;
-                return true;
-            }
+        if let Some(w) = self.peek_ident()
+            && words.contains(&w)
+        {
+            self.idx += 1;
+            return true;
         }
         false
     }
@@ -344,7 +344,7 @@ impl Parser {
                         return Err(ParseError::Unexpected {
                             pos: self.peek().pos,
                             expected: "parameter type",
-                        })
+                        });
                     }
                 };
                 // Optional array suffix after type (e.g. `vec3[] arr` or `float[9] k`) before name
@@ -359,7 +359,7 @@ impl Parser {
                         return Err(ParseError::Unexpected {
                             pos: self.peek().pos,
                             expected: "parameter name",
-                        })
+                        });
                     }
                 };
                 // Optional array suffix `[N]` / `[]` after name (e.g. `float k[9]`).
@@ -414,7 +414,7 @@ impl Parser {
                 return Err(ParseError::Unexpected {
                     pos: self.peek().pos,
                     expected: "function name",
-                })
+                });
             }
         };
         let params = self.parse_params()?;
@@ -759,7 +759,7 @@ impl Parser {
     fn decls_stmt(&mut self) -> Result<Option<Stmt>> {
         let save_idx = self.idx;
         self.idx += 1; // type keyword
-                       // Optional array suffix after type (e.g. `vec3[] cols`)
+        // Optional array suffix after type (e.g. `vec3[] cols`)
         if self.at(Sym::LBracket) {
             let _ = self.parse_arr_len();
         }
@@ -806,7 +806,7 @@ impl Parser {
                     return Err(ParseError::Unexpected {
                         pos: self.peek().pos,
                         expected: "declaration name",
-                    })
+                    });
                 }
             };
             let arr_len = self.parse_arr_len().or(type_arr.clone());
@@ -977,75 +977,77 @@ impl Parser {
         let mut e = self.primary()?;
         loop {
             // `array.length()` -> treat as property access `array.length`, consuming the `()`
-            if let Expr::Member { field, .. } = &e {
-                if field == "length" && self.at(Sym::LParen) {
-                    self.idx += 1; // '('
-                                   // length() takes no args; consume stray tokens if any then ')'
-                    while !self.at(Sym::RParen) && self.peek().kind != TokKind::End {
-                        // Skip any whitespace already removed; if unexpected content, consume it
-                        if self.at(Sym::RParen) {
-                            break;
-                        }
-                        // For robustness, consume one token (should be empty)
-                        self.idx += 1;
-                        if self.at(Sym::RParen) {
-                            break;
-                        }
+            if let Expr::Member { field, .. } = &e
+                && field == "length"
+                && self.at(Sym::LParen)
+            {
+                self.idx += 1; // '('
+                // length() takes no args; consume stray tokens if any then ')'
+                while !self.at(Sym::RParen) && self.peek().kind != TokKind::End {
+                    // Skip any whitespace already removed; if unexpected content, consume it
+                    if self.at(Sym::RParen) {
+                        break;
                     }
-                    let _ = self.eat(Sym::RParen);
-                    continue;
+                    // For robustness, consume one token (should be empty)
+                    self.idx += 1;
+                    if self.at(Sym::RParen) {
+                        break;
+                    }
                 }
+                let _ = self.eat(Sym::RParen);
+                continue;
             }
             // Array-constructor `float[](` / `vec3[](`: strip the empty `[]` so
             // it parses as a normal constructor call `float(` / `vec3(`.
-            if let Expr::Var(ref name) = e {
-                if self.at(Sym::LBracket) && self.ty_of(name).is_some() {
-                    // Empty `[]` directly before `(` -> `type[](` case
-                    let is_empty_bracket = self
-                        .toks
-                        .get(self.idx + 1)
-                        .is_some_and(|t| matches!(t.kind, TokKind::Sym(Sym::RBracket)));
-                    let next_is_paren = self
-                        .toks
-                        .get(self.idx + 2)
-                        .is_some_and(|t| matches!(t.kind, TokKind::Sym(Sym::LParen)));
-                    if is_empty_bracket && next_is_paren {
-                        self.idx += 2; // consume '[' ']'
-                        e = Expr::Var(format!("{name}[]"));
-                        continue;
-                    }
-                    // Sized `type[N](...)`: capture the bracket contents
-                    // into the callee name (`float[9]`) so codegen can emit
-                    // an array constructor instead of a scalar/vec one.
-                    if !is_empty_bracket {
-                        // Look ahead for matching ']' followed by '('
-                        let mut j = self.idx + 1;
-                        let mut depth = 1;
-                        while j < self.toks.len() {
-                            match &self.toks[j].kind {
-                                TokKind::Sym(Sym::LBracket) => depth += 1,
-                                TokKind::Sym(Sym::RBracket) => {
-                                    depth -= 1;
-                                    if depth == 0 {
-                                        break;
-                                    }
+            if let Expr::Var(ref name) = e
+                && self.at(Sym::LBracket)
+                && self.ty_of(name).is_some()
+            {
+                // Empty `[]` directly before `(` -> `type[](` case
+                let is_empty_bracket = self
+                    .toks
+                    .get(self.idx + 1)
+                    .is_some_and(|t| matches!(t.kind, TokKind::Sym(Sym::RBracket)));
+                let next_is_paren = self
+                    .toks
+                    .get(self.idx + 2)
+                    .is_some_and(|t| matches!(t.kind, TokKind::Sym(Sym::LParen)));
+                if is_empty_bracket && next_is_paren {
+                    self.idx += 2; // consume '[' ']'
+                    e = Expr::Var(format!("{name}[]"));
+                    continue;
+                }
+                // Sized `type[N](...)`: capture the bracket contents
+                // into the callee name (`float[9]`) so codegen can emit
+                // an array constructor instead of a scalar/vec one.
+                if !is_empty_bracket {
+                    // Look ahead for matching ']' followed by '('
+                    let mut j = self.idx + 1;
+                    let mut depth = 1;
+                    while j < self.toks.len() {
+                        match &self.toks[j].kind {
+                            TokKind::Sym(Sym::LBracket) => depth += 1,
+                            TokKind::Sym(Sym::RBracket) => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
                                 }
-                                _ => {}
                             }
-                            j += 1;
+                            _ => {}
                         }
-                        if depth == 0
-                            && self
-                                .toks
-                                .get(j + 1)
-                                .is_some_and(|t| matches!(t.kind, TokKind::Sym(Sym::LParen)))
-                        {
-                            let size = size_text(&self.toks[self.idx + 1..j]);
-                            // consume up to and including ']'
-                            self.idx = j + 1;
-                            e = Expr::Var(format!("{name}[{size}]"));
-                            continue;
-                        }
+                        j += 1;
+                    }
+                    if depth == 0
+                        && self
+                            .toks
+                            .get(j + 1)
+                            .is_some_and(|t| matches!(t.kind, TokKind::Sym(Sym::LParen)))
+                    {
+                        let size = size_text(&self.toks[self.idx + 1..j]);
+                        // consume up to and including ']'
+                        self.idx = j + 1;
+                        e = Expr::Var(format!("{name}[{size}]"));
+                        continue;
                     }
                 }
             }
@@ -1056,7 +1058,7 @@ impl Parser {
                         return Err(ParseError::Unexpected {
                             pos: self.toks[self.idx - 1].pos,
                             expected: "function name",
-                        })
+                        });
                     }
                 };
                 let mut args = Vec::new();
@@ -1081,7 +1083,7 @@ impl Parser {
                         return Err(ParseError::Unexpected {
                             pos: self.peek().pos,
                             expected: "field name",
-                        })
+                        });
                     }
                 };
                 e = Expr::Member {
@@ -1421,10 +1423,10 @@ mod tests {
                         if let Stmt::Block(b) = then.as_ref() {
                             walk(b, found);
                         }
-                        if let Some(else_s) = else_ {
-                            if let Stmt::Block(b) = else_s.as_ref() {
-                                walk(b, found);
-                            }
+                        if let Some(else_s) = else_
+                            && let Stmt::Block(b) = else_s.as_ref()
+                        {
+                            walk(b, found);
                         }
                     }
                     _ => {}

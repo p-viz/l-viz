@@ -122,7 +122,7 @@ impl<'a> Lexer<'a> {
                                 return Err(LexError {
                                     pos: self.pos,
                                     message: "unterminated block comment".into(),
-                                })
+                                });
                             }
                             Some(b'*') if self.peek2() == Some(b'/') => {
                                 self.bump();

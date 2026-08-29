@@ -1249,10 +1249,10 @@ pub fn assigned_variables(program: &Program) -> BTreeSet<String> {
             Expr::Call(name, args) => {
                 // `assign(target, value)` is a real store builtin — its
                 // identifier first argument is a write target.
-                if name == "assign" {
-                    if let Some(Expr::Var(target)) = args.first() {
-                        vars.insert(target.clone());
-                    }
+                if name == "assign"
+                    && let Some(Expr::Var(target)) = args.first()
+                {
+                    vars.insert(target.clone());
                 }
                 for a in args {
                     walk(a, vars);
@@ -1280,12 +1280,11 @@ pub fn assigned_variables(program: &Program) -> BTreeSet<String> {
 
 fn qvar_index(name: &str) -> Option<usize> {
     let lower = name.to_ascii_lowercase();
-    if let Some(rest) = lower.strip_prefix('q') {
-        if let Ok(n) = rest.parse::<usize>() {
-            if (1..=32).contains(&n) {
-                return Some(n - 1);
-            }
-        }
+    if let Some(rest) = lower.strip_prefix('q')
+        && let Ok(n) = rest.parse::<usize>()
+        && (1..=32).contains(&n)
+    {
+        return Some(n - 1);
     }
     None
 }
@@ -3568,9 +3567,9 @@ fn _mb_idx(i: f32) -> u32 {
 
         let plan_slot = 4u32 + ws;
         let _ = writeln!(
-        cases,
-        "        case {plan_slot}u: {{\n            wave_exec_{ws}(geom_plan[b + 2u]);\n        }}",
-    );
+            cases,
+            "        case {plan_slot}u: {{\n            wave_exec_{ws}(geom_plan[b + 2u]);\n        }}",
+        );
     }
 
     if builtin_wave {

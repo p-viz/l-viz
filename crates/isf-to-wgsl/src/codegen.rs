@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 pub use glsl_to_wgsl::{
-    sanitize, shape_of_ty, CustomUniformBlock, CustomUniformField, EntryConvention, GenError,
-    GlslConfig, Shape,
+    CustomUniformBlock, CustomUniformField, EntryConvention, GenError, GlslConfig, Shape, sanitize,
+    shape_of_ty,
 };
 use isf_frontend::ast::{IsfProgram, Ty};
 

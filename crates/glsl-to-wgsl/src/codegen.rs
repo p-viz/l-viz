@@ -769,10 +769,10 @@ fn member_shape(b: &Shape, field: &str, env: &Env) -> Shape {
     match b {
         Shape::Mat(_) => Shape::V4,
         Shape::Struct(name) => {
-            if let Some(sdef) = env.structs.get(name) {
-                if let Some(f) = sdef.fields.iter().find(|f| f.name == field) {
-                    return shape_of_ty(&f.ty);
-                }
+            if let Some(sdef) = env.structs.get(name)
+                && let Some(f) = sdef.fields.iter().find(|f| f.name == field)
+            {
+                return shape_of_ty(&f.ty);
             }
             Shape::S
         }
@@ -942,10 +942,10 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
                 // GLSL array `.length()`/`.length` -> WGSL array length literal.
                 // If the base is a known fixed-size array, emit its size; otherwise emit a
                 // conservative placeholder that keeps WGSL valid.
-                if let Expr::Var(n) = base.as_ref() {
-                    if let Some((len, _)) = env.arrays.get(n) {
-                        return Ok((format!("{len}.0"), Shape::S));
-                    }
+                if let Expr::Var(n) = base.as_ref()
+                    && let Some((len, _)) = env.arrays.get(n)
+                {
+                    return Ok((format!("{len}.0"), Shape::S));
                 }
                 return Ok(("9.0".to_string(), Shape::S));
             }
@@ -968,10 +968,10 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
                 ))
             } else {
                 let w = swizzle_field(field);
-                if is_swizzle_expr(base, env) {
-                    if let Some(merged) = merge_swizzle_chain(&b, &w) {
-                        return Ok((merged, sh));
-                    }
+                if is_swizzle_expr(base, env)
+                    && let Some(merged) = merge_swizzle_chain(&b, &w)
+                {
+                    return Ok((merged, sh));
                 }
                 Ok((format!("{b}.{w}"), sh))
             }
@@ -979,14 +979,14 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
         Expr::Index { base, index } => {
             // iChannelTime[0] is lowered to scalar `audio.time` via shadertoy preprocessing;
             // any residual indexing must be dropped to avoid `f32[i32(0)]` naga errors.
-            if let Expr::Var(n) = base.as_ref() {
-                if matches!(
+            if let Expr::Var(n) = base.as_ref()
+                && matches!(
                     n.as_str(),
                     "iTime" | "iChannelTime" | "iGlobalTime" | "TIME" | "iChannelTime0"
-                ) {
-                    let (b, _) = texpr(base, env)?;
-                    return Ok((b, Shape::S));
-                }
+                )
+            {
+                let (b, _) = texpr(base, env)?;
+                return Ok((b, Shape::S));
             }
             let (b, bsh) = texpr(base, env)?;
             let (idx, _) = texpr(index, env)?;
@@ -1019,40 +1019,39 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
             // Decompose into per-component assignments via a temporary.
             if (is_swizzle_expr(lhs, env) || target.starts_with("frag_coord."))
                 && target.contains('.')
+                && let Some(dot) = target.rfind('.')
             {
-                if let Some(dot) = target.rfind('.') {
-                    let field = &target[dot + 1..];
-                    if is_swizzle(field) && field.chars().count() >= 2 {
-                        let wgsl_field = swizzle_field(field);
-                        let base = &target[..dot];
-                        // Determine swizzle shape from field length
-                        let sw_shape = match wgsl_field.len() {
-                            2 => Shape::V2,
-                            3 => Shape::V3,
-                            4 => Shape::V4,
-                            _ => tsh.clone(),
-                        };
-                        let value = if matches!(op, AssignOp::Eq) {
-                            coerce(rv, rsh, sw_shape.clone())
+                let field = &target[dot + 1..];
+                if is_swizzle(field) && field.chars().count() >= 2 {
+                    let wgsl_field = swizzle_field(field);
+                    let base = &target[..dot];
+                    // Determine swizzle shape from field length
+                    let sw_shape = match wgsl_field.len() {
+                        2 => Shape::V2,
+                        3 => Shape::V3,
+                        4 => Shape::V4,
+                        _ => tsh.clone(),
+                    };
+                    let value = if matches!(op, AssignOp::Eq) {
+                        coerce(rv, rsh, sw_shape.clone())
+                    } else {
+                        let rv2 = if is_matrix(&rsh) {
+                            rv
                         } else {
-                            let rv2 = if is_matrix(&rsh) {
-                                rv
-                            } else {
-                                coerce(rv, rsh, sw_shape.clone())
-                            };
-                            format!("({target} {} {rv2})", bin_sym(op))
+                            coerce(rv, rsh, sw_shape.clone())
                         };
-                        let tmp = env.next_swizzle_tmp();
+                        format!("({target} {} {rv2})", bin_sym(op))
+                    };
+                    let tmp = env.next_swizzle_tmp();
+                    env.hoist
+                        .borrow_mut()
+                        .push(format!("let {tmp}: {} = {value};", shape_wgsl(&sw_shape)));
+                    for (i, ch) in wgsl_field.chars().enumerate() {
                         env.hoist
                             .borrow_mut()
-                            .push(format!("let {tmp}: {} = {value};", shape_wgsl(&sw_shape)));
-                        for (i, ch) in wgsl_field.chars().enumerate() {
-                            env.hoist
-                                .borrow_mut()
-                                .push(format!("{base}.{ch} = {tmp}[{i}];"));
-                        }
-                        return Ok((target, tsh));
+                            .push(format!("{base}.{ch} = {tmp}[{i}];"));
                     }
+                    return Ok((target, tsh));
                 }
             }
             let rv = coerce(rv, rsh, tsh.clone());
@@ -1252,10 +1251,10 @@ fn eval_const_expr(e: &Expr, env: &Env) -> Option<f64> {
 fn arr_len(e: &Option<Expr>, env: &Env) -> Option<u32> {
     let e = e.as_ref()?;
     // NAN sentinel from parser denotes unsized `[]` – caller handles inference.
-    if let Expr::Num(n) = e {
-        if n.is_nan() {
-            return None;
-        }
+    if let Expr::Num(n) = e
+        && n.is_nan()
+    {
+        return None;
     }
     let v = eval_const_expr(e, env)?;
     (v >= 0.0 && v <= u32::MAX as f64 && v.fract() == 0.0).then_some(v as u32)
@@ -1344,7 +1343,7 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             None => {
                 return Err(GenError::Internal(format!(
                     "{name} first arg must be an image name"
-                )))
+                )));
             }
         };
         let ch = channel_of_var(&img, env)
@@ -1367,7 +1366,7 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             None => {
                 return Err(GenError::Internal(format!(
                     "{name} first arg must be an image name"
-                )))
+                )));
             }
         };
         let ch = channel_of_var(&img, env)
@@ -1393,7 +1392,7 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             None => {
                 return Err(GenError::Internal(format!(
                     "{name} first arg must be an image name"
-                )))
+                )));
             }
         };
         let ch = channel_of_var(&img, env)
@@ -1416,7 +1415,9 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
         } else {
             "0i".to_string()
         };
-        let y_coord = format!("select(i32(audio.resolution.y) - 1 - i32(({u_vec}).y), i32(({u_vec}).y), i32(({u_vec}).y) < 2)");
+        let y_coord = format!(
+            "select(i32(audio.resolution.y) - 1 - i32(({u_vec}).y), i32(({u_vec}).y), i32(({u_vec}).y) < 2)"
+        );
         return Ok((
             format!("textureLoad(tex_iChannel{ch}, vec2<i32>(i32(({u_vec}).x), {y_coord}), {lod})"),
             Shape::V4,
@@ -1434,7 +1435,7 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             None => {
                 return Err(GenError::Internal(format!(
                     "{name} first arg must be an image name"
-                )))
+                )));
             }
         };
         let ch = channel_of_var(&img, env)
@@ -1464,29 +1465,29 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
     // `vec3[2](a, b)` -> `array<elem, N>(...)`. The unsized `[]` form infers
     // N from the argument count; the sized form carries its length through
     // the callee name (literal or const ident).
-    if let Some((elem_name, explicit_len, len_ident)) = split_array_ctor(name) {
-        if let Some(elem_ty) = ctor_ty(elem_name) {
-            let elem_wgsl = ty_wgsl(&elem_ty);
-            let elem_sh = shape_of_ty(&elem_ty);
-            let n = explicit_len
-                .or_else(|| {
-                    len_ident
-                        .and_then(|id| env.consts.get(id).copied())
-                        .map(|v| v.max(0.0) as usize)
-                })
-                .unwrap_or(args.len());
-            let mut parts = Vec::new();
-            for a in args {
-                let (s, sh) = texpr(a, env)?;
-                let coerced = coerce(s, sh, elem_sh.clone());
-                parts.push(coerced);
-            }
-            let body = parts.join(", ");
-            return Ok((
-                format!("array<{elem_wgsl}, {n}>({body})"),
-                shape_of_ty(&elem_ty),
-            ));
+    if let Some((elem_name, explicit_len, len_ident)) = split_array_ctor(name)
+        && let Some(elem_ty) = ctor_ty(elem_name)
+    {
+        let elem_wgsl = ty_wgsl(&elem_ty);
+        let elem_sh = shape_of_ty(&elem_ty);
+        let n = explicit_len
+            .or_else(|| {
+                len_ident
+                    .and_then(|id| env.consts.get(id).copied())
+                    .map(|v| v.max(0.0) as usize)
+            })
+            .unwrap_or(args.len());
+        let mut parts = Vec::new();
+        for a in args {
+            let (s, sh) = texpr(a, env)?;
+            let coerced = coerce(s, sh, elem_sh.clone());
+            parts.push(coerced);
         }
+        let body = parts.join(", ");
+        return Ok((
+            format!("array<{elem_wgsl}, {n}>({body})"),
+            shape_of_ty(&elem_ty),
+        ));
     }
 
     // Vector / matrix constructors.
@@ -2202,10 +2203,10 @@ fn lvalue(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
                 Ok((format!("{b}.{w}"), sh))
             } else {
                 let w = swizzle_field(field);
-                if is_swizzle_expr(base, env) {
-                    if let Some(merged) = merge_swizzle_chain(&b, &w) {
-                        return Ok((merged, sh));
-                    }
+                if is_swizzle_expr(base, env)
+                    && let Some(merged) = merge_swizzle_chain(&b, &w)
+                {
+                    return Ok((merged, sh));
                 }
                 Ok((format!("{b}.{w}"), sh))
             }
@@ -2281,10 +2282,11 @@ fn emit_stmt(
             for d in decls {
                 // Local `const int N = <num>;` declarations feed array-size
                 // resolution (e.g. `vec3 colors[nColors];`).
-                if d.arr_len.is_none() && matches!(d.ty, Ty::Scalar) {
-                    if let Some(Expr::Num(n)) = &d.init {
-                        env.consts.insert(d.name.clone(), *n);
-                    }
+                if d.arr_len.is_none()
+                    && matches!(d.ty, Ty::Scalar)
+                    && let Some(Expr::Num(n)) = &d.init
+                {
+                    env.consts.insert(d.name.clone(), *n);
                 }
                 let tsh = shape_of_ty(&d.ty);
                 let ty = ty_wgsl(&d.ty);
@@ -2455,33 +2457,31 @@ fn emit_stmt(
             // suffix is a valid GLSL swizzle (xyzw/rgba/stpq), not a float dot like `1.0`.
             if (is_swizzle_expr(lhs, env) || target.starts_with("frag_coord."))
                 && target.contains('.')
+                && let Some(dot) = target.rfind('.')
             {
-                if let Some(dot) = target.rfind('.') {
-                    let base = &target[..dot];
-                    let field = &target[dot + 1..];
-                    if is_swizzle(field) && field.chars().count() >= 2 {
-                        let wgsl_field = swizzle_field(field);
-                        let (rv, rsh) = texpr(rhs, env)?;
-                        let value = if matches!(op, AssignOp::Eq) {
-                            coerce(rv, rsh, tsh.clone())
+                let base = &target[..dot];
+                let field = &target[dot + 1..];
+                if is_swizzle(field) && field.chars().count() >= 2 {
+                    let wgsl_field = swizzle_field(field);
+                    let (rv, rsh) = texpr(rhs, env)?;
+                    let value = if matches!(op, AssignOp::Eq) {
+                        coerce(rv, rsh, tsh.clone())
+                    } else {
+                        let cur = target.clone();
+                        let rv2 = if is_matrix(&rsh) {
+                            rv
                         } else {
-                            let cur = target.clone();
-                            let rv2 = if is_matrix(&rsh) {
-                                rv
-                            } else {
-                                coerce(rv, rsh, tsh.clone())
-                            };
-                            format!("({cur} {} {rv2})", bin_sym(op))
+                            coerce(rv, rsh, tsh.clone())
                         };
-                        let tmp = env.next_swizzle_tmp();
-                        flush_hoist(env, wgsl, &indent);
-                        let _ =
-                            writeln!(wgsl, "{indent}let {tmp}: {} = {value};", shape_wgsl(&tsh));
-                        for (i, ch) in wgsl_field.chars().enumerate() {
-                            let _ = writeln!(wgsl, "{indent}{base}.{ch} = {tmp}[{i}];");
-                        }
-                        return Ok(());
+                        format!("({cur} {} {rv2})", bin_sym(op))
+                    };
+                    let tmp = env.next_swizzle_tmp();
+                    flush_hoist(env, wgsl, &indent);
+                    let _ = writeln!(wgsl, "{indent}let {tmp}: {} = {value};", shape_wgsl(&tsh));
+                    for (i, ch) in wgsl_field.chars().enumerate() {
+                        let _ = writeln!(wgsl, "{indent}{base}.{ch} = {tmp}[{i}];");
                     }
+                    return Ok(());
                 }
             }
             let (rv, rsh) = texpr(rhs, env)?;
@@ -2959,10 +2959,10 @@ pub fn render_wgsl(program: &GlslProgram, config: &GlslConfig) -> Result<String,
         }
         // Handle sized, binary-size, and unsized `[]` (with init inference) arrays.
         let len = arr_len(&g.arr_len, &env).or_else(|| {
-            if let Some(Expr::Num(n)) = &g.arr_len {
-                if n.is_nan() {
-                    return inferred_arr_len(&g.init);
-                }
+            if let Some(Expr::Num(n)) = &g.arr_len
+                && n.is_nan()
+            {
+                return inferred_arr_len(&g.init);
             }
             None
         });
@@ -3051,19 +3051,19 @@ pub fn render_wgsl(program: &GlslProgram, config: &GlslConfig) -> Result<String,
     );
 
     // Custom uniform struct from config.
-    if let Some(block) = &config.custom_uniform_block {
-        if !block.fields.is_empty() {
-            let _ = writeln!(wgsl, "struct {} {{", block.struct_name);
-            for f in &block.fields {
-                let _ = writeln!(wgsl, "    {}: {},", sanitize(&f.name), f.wgsl_type);
-            }
-            let _ = writeln!(wgsl, "}}\n");
-            let _ = writeln!(
-                wgsl,
-                "@group({}) @binding({})\nvar<uniform> {}: {};\n",
-                block.group, block.binding, block.instance_name, block.struct_name
-            );
+    if let Some(block) = &config.custom_uniform_block
+        && !block.fields.is_empty()
+    {
+        let _ = writeln!(wgsl, "struct {} {{", block.struct_name);
+        for f in &block.fields {
+            let _ = writeln!(wgsl, "    {}: {},", sanitize(&f.name), f.wgsl_type);
         }
+        let _ = writeln!(wgsl, "}}\n");
+        let _ = writeln!(
+            wgsl,
+            "@group({}) @binding({})\nvar<uniform> {}: {};\n",
+            block.group, block.binding, block.instance_name, block.struct_name
+        );
     }
 
     // iChannel bindings.

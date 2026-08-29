@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use milk_parser::{join_sources, BlockKind, Preset};
+use milk_parser::{BlockKind, Preset, join_sources};
 
 use crate::model::{MainWave, PresetIR, Shaders, Shape, ShapeCode, Wave, WaveCode};
 

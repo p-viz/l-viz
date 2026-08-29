@@ -11,10 +11,10 @@ fn main() {
     let report = transpile(&text);
     for b in &report.blocks {
         let kind = b.id.split('.').next().unwrap();
-        if let Some(only) = &only {
-            if only != kind {
-                continue;
-            }
+        if let Some(only) = &only
+            && only != kind
+        {
+            continue;
         }
         println!(
             "----- [{kind}] transpiled={} validated={}\nerror={:?}",

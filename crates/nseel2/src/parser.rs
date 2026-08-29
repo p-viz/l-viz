@@ -21,7 +21,7 @@
 //! ```
 
 use crate::ast::{BinOp, Expr, Program, Stmt, UnOp};
-use crate::token::{tokenize, Tok};
+use crate::token::{Tok, tokenize};
 
 /// An error produced while parsing a token stream.
 #[derive(Debug, Clone, PartialEq, Eq)]

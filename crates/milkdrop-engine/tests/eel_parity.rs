@@ -61,7 +61,7 @@ fn both(src: &str, probe: &str, seed_vars: &[(&str, f64)]) -> (f64, f64) {
             _ => {}
         }
     }
-    let _ = engine.run_per_frame(&feats, 0.0, 1.0 / 60.0, (800, 600));
+    engine.run_per_frame(&feats, 0.0, 1.0 / 60.0, (800, 600));
     let cpu = engine.get_param_float(probe, 0.0);
 
     // ---- nseel2 substrate ----

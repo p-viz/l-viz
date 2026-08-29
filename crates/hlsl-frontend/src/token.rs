@@ -470,7 +470,9 @@ mod tests {
     #[test]
     fn lexes_two_char_ops() {
         assert_eq!(
-            kinds("a += 1; b == 2; c != 3; d <= 4; e >= 5; f && g; h || i; a -= 2; a *= 3; a /= 4; a %= 5; a << 1; a >> 2;"),
+            kinds(
+                "a += 1; b == 2; c != 3; d <= 4; e >= 5; f && g; h || i; a -= 2; a *= 3; a /= 4; a %= 5; a << 1; a >> 2;"
+            ),
             vec![
                 TokKind::Ident("a".into()),
                 TokKind::Sym(Sym::PlusEq),

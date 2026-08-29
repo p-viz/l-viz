@@ -3,9 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
-use milk_ir::{from_preset, PresetIR};
+use milk_ir::{PresetIR, from_preset};
 use milk_parser::Preset;
-use nseel2_to_wgsl::{render_module, Pass};
+use nseel2_to_wgsl::{Pass, render_module};
 
 fn corpus_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

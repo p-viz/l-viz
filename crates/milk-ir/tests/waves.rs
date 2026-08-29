@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use milk_ir::{from_preset, PresetIR};
+use milk_ir::{PresetIR, from_preset};
 use milk_parser::Preset;
 
 fn corpus_dir() -> PathBuf {
@@ -144,18 +144,20 @@ fn snapshot_252_json() {
 #[test]
 fn fixture_260_composite_shader_captured() {
     let ir = ir("260-compshader-noise_lq.milk");
-    assert!(ir
-        .shaders
-        .composite
-        .contains("tex2D(sampler_fw_noise_lq, uv)"));
+    assert!(
+        ir.shaders
+            .composite
+            .contains("tex2D(sampler_fw_noise_lq, uv)")
+    );
     assert!(ir.shaders.warp.is_empty());
 }
 
 #[test]
 fn fixture_261_composite_shader_captured() {
     let ir = ir("261-compshader-noisevol_lq.milk");
-    assert!(ir
-        .shaders
-        .composite
-        .contains("tex3D(sampler_fw_noisevol_lq"));
+    assert!(
+        ir.shaders
+            .composite
+            .contains("tex3D(sampler_fw_noisevol_lq")
+    );
 }

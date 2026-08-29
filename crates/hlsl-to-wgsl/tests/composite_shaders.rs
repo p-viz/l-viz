@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use hlsl_frontend::parse;
 use hlsl_to_wgsl::render_wgsl;
-use milk_ir::{from_preset, PresetIR};
+use milk_ir::{PresetIR, from_preset};
 use milk_parser::Preset;
 
 fn corpus_dir() -> PathBuf {

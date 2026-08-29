@@ -11,8 +11,9 @@ use milkdrop_engine::defaults::MILKDROP_DEFAULTS;
 use milkdrop_engine::math_expr::rewrite_buffer_expressions;
 use nseel2::Interpreter;
 use nseel2_to_wgsl::{
-    codegen::assigned_variables, derive_frame_state_vars, render_geometry_contract_wgsl,
-    render_per_frame_and_vertex_contract_wgsl, GeometryModuleInfo, ShapeGpuSpec, WaveGpuSpec,
+    GeometryModuleInfo, ShapeGpuSpec, WaveGpuSpec, codegen::assigned_variables,
+    derive_frame_state_vars, render_geometry_contract_wgsl,
+    render_per_frame_and_vertex_contract_wgsl,
 };
 
 /// Defaults for `shapecode_N_<field>` when the preset omits the key —
@@ -186,25 +187,25 @@ pub fn compose_milkdrop_per_frame_module(
 
     // Run the init program against a defaults+params scope and capture the
     // Q pool it leaves behind; those values re-seed q1..q32 every dispatch.
-    if let Some(init_src) = per_frame_init_src {
-        if !init_src.trim().is_empty() {
-            let mut scope = nseel2::Scope::new();
-            for (k, v) in &seed_params {
-                scope.set(k, *v);
+    if let Some(init_src) = per_frame_init_src
+        && !init_src.trim().is_empty()
+    {
+        let mut scope = nseel2::Scope::new();
+        for (k, v) in &seed_params {
+            scope.set(k, *v);
+        }
+        for i in 1..=32 {
+            let name = format!("q{i}");
+            if scope.get_opt(&name).is_none() {
+                scope.set(&name, 0.0);
             }
-            for i in 1..=32 {
-                let name = format!("q{i}");
-                if scope.get_opt(&name).is_none() {
-                    scope.set(&name, 0.0);
-                }
-            }
-            let program = nseel2::parse(&rewrite_buffer_expressions(init_src))
-                .map_err(|e| format!("nseel2 parse per_frame_init: {e}"))?;
-            Interpreter::new().eval_program_tolerant(&program, &mut scope);
-            for i in 1..=32 {
-                let name = format!("q{i}");
-                seed_params.insert(name.clone(), scope.get(&name));
-            }
+        }
+        let program = nseel2::parse(&rewrite_buffer_expressions(init_src))
+            .map_err(|e| format!("nseel2 parse per_frame_init: {e}"))?;
+        Interpreter::new().eval_program_tolerant(&program, &mut scope);
+        for i in 1..=32 {
+            let name = format!("q{i}");
+            seed_params.insert(name.clone(), scope.get(&name));
         }
     }
 
@@ -803,8 +804,9 @@ mod tests {
         let p = params(&[("wavecode_0_enabled", 1.0), ("wavecode_0_bspectrum", 1.0)]);
         let info = render_milkdrop_geometry_wgsl(&[None, None, None, None], &waves, &p).unwrap();
         assert!(info.wgsl.contains("var bspectrum = true;"));
-        assert!(info
-            .wgsl
-            .contains("let base_l = select(1024u, 0u, bspectrum);"));
+        assert!(
+            info.wgsl
+                .contains("let base_l = select(1024u, 0u, bspectrum);")
+        );
     }
 }

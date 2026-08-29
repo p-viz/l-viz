@@ -814,11 +814,7 @@ impl Interpreter {
             "inv" => {
                 arity!(1);
                 let a = arg!(0);
-                if a.abs() < 1e-12 {
-                    0.0
-                } else {
-                    1.0 / a
-                }
+                if a.abs() < 1e-12 { 0.0 } else { 1.0 / a }
             }
             "mod" => {
                 arity!(2);
@@ -1058,7 +1054,7 @@ mod tests {
         // patterns and takes one warm-up LCG step, then every `_rand_next()`
         // is an LCG step + xor-shift-high hash (nseel2-to-wgsl prelude).
         let seed = 0x1234_5678_9abc_def0u64;
-        let mut gpu_mirror = ((((seed >> 32) as u32) ^ (seed as u32)) as u32)
+        let mut gpu_mirror = (((seed >> 32) as u32) ^ (seed as u32))
             .wrapping_mul(747796405)
             .wrapping_add(2891336453);
         let program = parse("a = rand(1000000); b = rand(1000000); c = rand(1000000);").unwrap();

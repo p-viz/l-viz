@@ -578,11 +578,7 @@ fn max_shape(a: Shape, b: Shape) -> Shape {
     if is_matrix(b) {
         return a;
     }
-    if a.rank() >= b.rank() {
-        a
-    } else {
-        b
-    }
+    if a.rank() >= b.rank() { a } else { b }
 }
 
 /// Insert the implicit HLSL cast converting a value of `from` shape to `to`.
@@ -1551,14 +1547,16 @@ fn emit_stmt(
                 }
             }
             let (target, tsh) = lvalue(lhs, env)?;
-            if let Expr::Call { name, args } = rhs {
-                if name.eq_ignore_ascii_case("modf") && args.len() >= 2 && *op == AssignOp::Eq {
-                    let (arg0, _) = texpr(arg_expr(args, 0)?, env)?;
-                    let (arg1, _) = lvalue(arg_expr(args, 1)?, env)?;
-                    let _ = writeln!(wgsl, "{indent}{arg1} = trunc({arg0});");
-                    let _ = writeln!(wgsl, "{indent}{target} = fract({arg0});");
-                    return Ok(());
-                }
+            if let Expr::Call { name, args } = rhs
+                && name.eq_ignore_ascii_case("modf")
+                && args.len() >= 2
+                && *op == AssignOp::Eq
+            {
+                let (arg0, _) = texpr(arg_expr(args, 0)?, env)?;
+                let (arg1, _) = lvalue(arg_expr(args, 1)?, env)?;
+                let _ = writeln!(wgsl, "{indent}{arg1} = trunc({arg0});");
+                let _ = writeln!(wgsl, "{indent}{target} = fract({arg0});");
+                return Ok(());
             }
             let (rv, rsh) = texpr(rhs, env)?;
             let rv = coerce(rv, rsh, tsh);
@@ -1701,10 +1699,9 @@ fn lvalue(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
             if matches!(
                 field.as_str(),
                 "xy" | "rg" | "xyz" | "rgb" | "xyzw" | "rgba"
-            ) {
-                if let Expr::Var(name) = base.as_ref() {
-                    return Ok((sanitize(name), env.get(name)));
-                }
+            ) && let Expr::Var(name) = base.as_ref()
+            {
+                return Ok((sanitize(name), env.get(name)));
             }
             let (bv, bsh) = texpr(base, env)?;
             if bsh == Shape::S {
@@ -1734,7 +1731,9 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
         let (t, _) = texpr(&args[0], env)?;
         let (s, _) = texpr(&args[1], env)?;
         return Ok((
-            format!("mat3x2<f32>(vec2f(({t}).x, ({s}).x), vec2f(({t}).y, ({s}).y), vec2f(({t}).z, ({s}).z))"),
+            format!(
+                "mat3x2<f32>(vec2f(({t}).x, ({s}).x), vec2f(({t}).y, ({s}).y), vec2f(({t}).z, ({s}).z))"
+            ),
             Shape::M4,
         ));
     }
@@ -1813,11 +1812,7 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
                 for r in 0..n {
                     let idx = (c * n + r) as usize;
                     let e = if ash == Shape::S {
-                        if c == r {
-                            a.clone()
-                        } else {
-                            "0.0".to_string()
-                        }
+                        if c == r { a.clone() } else { "0.0".to_string() }
                     } else if idx < width as usize {
                         format!("{a}[{idx}]")
                     } else {
@@ -1835,7 +1830,7 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
                 (Shape::V2, Shape::V3 | Shape::V4) => return Ok((format!("({av}).xy"), Shape::V2)),
                 (Shape::V3, Shape::V4) => return Ok((format!("({av}).xyz"), Shape::V3)),
                 (Shape::V2, Shape::V2) | (Shape::V3, Shape::V3) | (Shape::V4, Shape::V4) => {
-                    return Ok((av, sh))
+                    return Ok((av, sh));
                 }
                 _ => {}
             }
@@ -1869,7 +1864,7 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             _ => {
                 return Err(GenError::Internal(format!(
                     "{name} first argument must be a sampler variable"
-                )))
+                )));
             }
         };
         // Aliased sampler names resolve to their canonical binding-slot vars
@@ -2561,12 +2556,11 @@ pub fn render_contract_wgsl(
 
 /// MilkDrop Q-variable storage index (0-based into `q_vars[44]`), or `None`.
 fn qvar_index(name: &str) -> Option<u32> {
-    if let Some(rest) = name.strip_prefix('q') {
-        if let Ok(n) = rest.parse::<u32>() {
-            if (1..=32).contains(&n) {
-                return Some(n - 1);
-            }
-        }
+    if let Some(rest) = name.strip_prefix('q')
+        && let Ok(n) = rest.parse::<u32>()
+        && (1..=32).contains(&n)
+    {
+        return Some(n - 1);
     }
     match name {
         "dx" => Some(32),

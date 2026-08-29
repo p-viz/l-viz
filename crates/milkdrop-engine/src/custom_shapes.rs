@@ -3,6 +3,9 @@ use crate::vertex_types::{DynamicDrawCall, GeometryVertex};
 
 const T_VAR_NAMES: [&str; 8] = ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"];
 
+// Signature mirrors the MilkDrop shape pipeline (4 slots, init/live state,
+// vertex + draw-call outputs); bundling into a struct would obscure callers.
+#[allow(clippy::too_many_arguments)]
 pub fn evaluate_shapes(
     context: &nseel2::Scope,
     interp: &mut nseel2::Interpreter,

@@ -282,7 +282,7 @@ impl Parser {
                 return Err(ParseError::Unexpected {
                     pos: self.peek().pos,
                     expected: "function name",
-                })
+                });
             }
         };
         self.expect(Sym::LParen)?;
@@ -305,7 +305,7 @@ impl Parser {
                         return Err(ParseError::Unexpected {
                             pos: self.peek().pos,
                             expected: "parameter type",
-                        })
+                        });
                     }
                 };
                 let pname = match self.peek_ident() {
@@ -318,7 +318,7 @@ impl Parser {
                         return Err(ParseError::Unexpected {
                             pos: self.peek().pos,
                             expected: "parameter name",
-                        })
+                        });
                     }
                 };
                 // Skip an optional array suffix `[N]`.
@@ -530,7 +530,7 @@ impl Parser {
                     return Err(ParseError::Unexpected {
                         pos: self.peek().pos,
                         expected: "declaration name",
-                    })
+                    });
                 }
             };
             let init = if self.eat(Sym::Eq) {
@@ -664,7 +664,7 @@ impl Parser {
                         return Err(ParseError::Unexpected {
                             pos: self.toks[self.idx - 1].pos,
                             expected: "function name",
-                        })
+                        });
                     }
                 };
                 let mut args = Vec::new();
@@ -689,7 +689,7 @@ impl Parser {
                         return Err(ParseError::Unexpected {
                             pos: self.peek().pos,
                             expected: "field name",
-                        })
+                        });
                     }
                 };
                 e = Expr::Member {

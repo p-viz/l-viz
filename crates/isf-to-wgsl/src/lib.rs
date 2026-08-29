@@ -10,4 +10,4 @@
 pub mod codegen;
 pub mod contract;
 
-pub use codegen::{render_wgsl, sanitize, GenError};
+pub use codegen::{GenError, render_wgsl, sanitize};

@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 
 use glsl_frontend::ast::GlslProgram;
 pub use glsl_to_wgsl::{
-    sanitize, shape_of_ty, ChannelKind, CustomUniformBlock, CustomUniformField, EntryConvention,
-    GenError, GlslConfig, Shape,
+    ChannelKind, CustomUniformBlock, CustomUniformField, EntryConvention, GenError, GlslConfig,
+    Shape, sanitize, shape_of_ty,
 };
-use shadertoy_frontend::{detect_ichannels, ShadertoyPass, ShadertoyProgram};
+use shadertoy_frontend::{ShadertoyPass, ShadertoyProgram, detect_ichannels};
 
 /// Render WGSL for a single Shadertoy pass.
 pub fn render_pass_wgsl(pass: &ShadertoyPass) -> Result<String, GenError> {

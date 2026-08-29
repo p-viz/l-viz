@@ -6,8 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
-use milk_parser::{join_sources, BlockKind, Preset};
-use nseel2_to_wgsl::{render_module, Pass};
+use milk_parser::{BlockKind, Preset, join_sources};
+use nseel2_to_wgsl::{Pass, render_module};
 
 fn corpus_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

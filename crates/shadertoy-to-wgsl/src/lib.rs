@@ -4,7 +4,7 @@ pub mod codegen;
 pub mod contract;
 
 pub use codegen::{
-    render_effect_wgsl, render_image_wgsl, render_pass_wgsl, render_wgsl, sanitize, shape_of_ty,
-    GenError,
+    GenError, render_effect_wgsl, render_image_wgsl, render_pass_wgsl, render_wgsl, sanitize,
+    shape_of_ty,
 };
 pub use contract::*;

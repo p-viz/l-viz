@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
-use l_viz::{transpile, transpile_isf, transpile_shadertoy, Report};
+use l_viz::{Report, transpile, transpile_isf, transpile_shadertoy};
 
 #[derive(Parser)]
 #[command(

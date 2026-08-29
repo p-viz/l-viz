@@ -251,30 +251,31 @@ fn resolve_sampler2d_parameters(glsl: &str) -> String {
                         while j < chars.len() && chars[j].is_whitespace() {
                             j += 1;
                         }
-                        if j < chars.len() && chars[j] == '(' {
-                            if let Some(close) = find_matching_paren(&chars, j) {
-                                // Skip definition heads (`)` followed by `{`)
-                                // and different-overload arities: only
-                                // same-signature call sites lose the
-                                // sampler parameter.
-                                let mut k = close + 1;
-                                while k < chars.len() && chars[k].is_whitespace() {
-                                    k += 1;
-                                }
-                                let is_def_head = k < chars.len() && chars[k] == '{';
-                                let call_args_str: String = chars[j + 1..close].iter().collect();
-                                let call_args = split_args_balanced(&call_args_str);
-                                if !is_def_head && call_args.len() == parts.len() {
-                                    if let Some(arg) = call_args.get(idx) {
-                                        if arg.starts_with("iChannel") {
-                                            channel_name = arg.clone();
-                                        }
-                                    }
-                                    call_positions.push((scan, close + 1));
-                                }
-                                scan = close + 1;
-                                continue;
+                        if j < chars.len()
+                            && chars[j] == '('
+                            && let Some(close) = find_matching_paren(&chars, j)
+                        {
+                            // Skip definition heads (`)` followed by `{`)
+                            // and different-overload arities: only
+                            // same-signature call sites lose the
+                            // sampler parameter.
+                            let mut k = close + 1;
+                            while k < chars.len() && chars[k].is_whitespace() {
+                                k += 1;
                             }
+                            let is_def_head = k < chars.len() && chars[k] == '{';
+                            let call_args_str: String = chars[j + 1..close].iter().collect();
+                            let call_args = split_args_balanced(&call_args_str);
+                            if !is_def_head && call_args.len() == parts.len() {
+                                if let Some(arg) = call_args.get(idx)
+                                    && arg.starts_with("iChannel")
+                                {
+                                    channel_name = arg.clone();
+                                }
+                                call_positions.push((scan, close + 1));
+                            }
+                            scan = close + 1;
+                            continue;
                         }
                     }
                     scan += 1;
@@ -388,10 +389,10 @@ pub fn parse_shadertoy_json(json_src: &str) -> Result<ShadertoyProgram, ParseErr
 
 /// Parse a raw GLSL string (no JSON wrapper) as a single Image pass.
 pub fn parse_json(src: &str) -> Result<ShadertoyProgram, ParseError> {
-    if src.trim_start().starts_with('{') {
-        if let Ok(p) = parse_shadertoy_json(src) {
-            return Ok(p);
-        }
+    if src.trim_start().starts_with('{')
+        && let Ok(p) = parse_shadertoy_json(src)
+    {
+        return Ok(p);
     }
     parse_shader(src)
 }
@@ -443,12 +444,13 @@ pub fn detect_ichannels(src: &str) -> Vec<usize> {
     let mut out = Vec::new();
     let bytes = src.as_bytes();
     for i in 0..bytes.len().saturating_sub(9) {
-        if bytes[i] == b'i' && src[i..].starts_with("iChannel") {
-            if let Some(ch) = src[i + 8..].chars().next().and_then(|c| c.to_digit(10)) {
-                let n = ch as usize;
-                if n <= 9 && !out.contains(&n) {
-                    out.push(n);
-                }
+        if bytes[i] == b'i'
+            && src[i..].starts_with("iChannel")
+            && let Some(ch) = src[i + 8..].chars().next().and_then(|c| c.to_digit(10))
+        {
+            let n = ch as usize;
+            if n <= 9 && !out.contains(&n) {
+                out.push(n);
             }
         }
     }
@@ -498,11 +500,13 @@ mod tests {
             .unwrap();
         assert_eq!(helper.params.len(), 1, "sampler2D param should be removed");
         assert_eq!(helper.params[0].2, "uv");
-        assert!(prog.passes[0]
-            .program
-            .funcs
-            .iter()
-            .any(|f| f.name == "mainImage"));
+        assert!(
+            prog.passes[0]
+                .program
+                .funcs
+                .iter()
+                .any(|f| f.name == "mainImage")
+        );
     }
 
     #[test]
@@ -510,16 +514,20 @@ mod tests {
         let json = r#"{"ver":"0.1","renderpass":[{"name":"Image","type":"image","code":"vec4 helper(sampler2D tex, vec2 uv);\nvec4 helper(sampler2D tex, vec2 uv){ return texture(tex, uv); }\nvoid mainImage(out vec4 c, in vec2 p){ c = helper(iChannel0, p); }","inputs":[{"channel":0,"type":"texture","id":"t0"}],"outputs":[{"channel":0,"id":"x"}]}]}"#;
         let prog = parse_shadertoy_json(json).unwrap();
         assert_eq!(prog.passes[0].program.funcs.len(), 2);
-        assert!(prog.passes[0]
-            .program
-            .funcs
-            .iter()
-            .any(|f| f.name == "helper"));
-        assert!(prog.passes[0]
-            .program
-            .funcs
-            .iter()
-            .any(|f| f.name == "mainImage"));
+        assert!(
+            prog.passes[0]
+                .program
+                .funcs
+                .iter()
+                .any(|f| f.name == "helper")
+        );
+        assert!(
+            prog.passes[0]
+                .program
+                .funcs
+                .iter()
+                .any(|f| f.name == "mainImage")
+        );
     }
 
     #[test]

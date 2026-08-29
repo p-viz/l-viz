@@ -11,6 +11,6 @@ pub use glsl_frontend::ast::{
 };
 pub use glsl_frontend::parser::ParseError as GlslParseError;
 pub use program::{
-    detect_ichannels, parse_json, parse_shader, parse_shadertoy_json, ParseError, ShaderToyInfo,
-    ShaderToyInput, ShaderToyOutput, ShadertoyPass, ShadertoyProgram,
+    ParseError, ShaderToyInfo, ShaderToyInput, ShaderToyOutput, ShadertoyPass, ShadertoyProgram,
+    detect_ichannels, parse_json, parse_shader, parse_shadertoy_json,
 };

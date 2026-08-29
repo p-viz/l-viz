@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use milk_parser::{parse, Preset};
+use milk_parser::{Preset, parse};
 
 fn corpus_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
