@@ -763,3 +763,36 @@ Decision: keep CPU as `fallback + test oracle` for now; hard delete only
 after (1) is green. `RENDER-CONTRACT` 2.1 already documents the
 promotion (`T_VIZ_GPU_PER_FRAME=0` forces legacy).
 
+## 9. Whole-Corpus Validation Pass & Failure Classification (2026-08-30)
+
+In preparation for migrating presets to an isolated curated pack repository, a comprehensive 9,802-preset validation test was executed across the full corpus in `t-viz` (`tests/milkdrop_fixtures.rs`) with GPU pipeline compilation, uniform update, and multi-pass render validation compared directly against `l-viz` reporting (`l-viz/target/release/milk-report.json`).
+
+### 9.1 Corpus Metrics
+
+```
+Total presets scanned:                       9,802
+--------------------------------------------------
+Compiled & rendered in t-viz:                9,346  (95.35% with UTF-8 fix)
+Failed in l-viz report (e2e_ok false):         466  ( 4.75%)
+Failed in t-viz (pre-UTF-8 fix):               471  ( 4.81%)
+Failed in both l-viz & t-viz:                  408
+Failed in l-viz only (CPU fallback pass):       58
+Failed in t-viz only (hidden errors):           63  (15 UTF-8 fixed, 48 scope/helper pending)
+```
+
+### 9.2 Identified Failure Buckets
+
+1. **CPU MathEngine Graceful Fallback (58 presets):**
+   - **Mechanism:** In `l-viz`, `e2e_ok` enforces that 100% of blocks (per-frame compute module, shapes, waves, warp, composite) compile and validate with Naga. In `t-viz`, when per-frame equations fail to lower to compute WGSL, the system logs a fallback warning and routes math evaluation through the CPU `MathEngine`, allowing the Warp and Composite fragment passes to render successfully.
+   - **Disposition:** Kept in `l-viz/shaders/milkdrop/full-shader-suite` for testing during CPU math engine retirement, but excluded from the standalone curated pack.
+
+2. **Non-UTF-8 Legacy Character Encoding (15 presets) — RESOLVED:**
+   - **Mechanism:** Legacy `.milk` presets containing Latin-1 / non-UTF-8 byte sequences (e.g. copyright symbols, accents in preset names `LuxXx`, `geite'`) caused `std::fs::read_to_string` to error. Additionally, multi-byte UTF-8 replacement characters (`\xEF\xBF\xBD`) caused byte-stepping (`i += 1`) in `milkdrop-engine/src/math_expr.rs` to split character boundaries.
+   - **Resolution:** Updated file loaders in `t-viz`, `g-viz`, and `l-viz` (`read_shader_source`, `parse_milk_file`, `read_zip_entry`) to use `fs::read` with `String::from_utf8_lossy`, and updated `preprocess_legacy_arrays` in `math_expr.rs` to step by UTF-8 character lengths (`ch.len_utf8()`). All 15 presets verified passing on GPU render passes.
+
+3. **Helper Function Variable Scope in Render Contract (48 presets) — OUTSTANDING:**
+   - **Mechanism:** Community presets often author HLSL helper functions before `shader_body` that access dynamic preset variables assigned in the shader body (e.g. `res`, `res2`, `sunpos`, `hordist`, `dist`, `struc`, `ffac`, `change`, `sustain`).
+   - **Root Cause:** In `l-viz-cli` standalone compute mode, shader variables are emitted as module-level `var<private>`. However, in contract mode (`transpile_contract`), `shader_body` statements are emitted inside `@fragment fn fs_main(...)` as local `var`s. Because helper functions are emitted ahead of `fs_main`, they cannot see variables scoped locally to `fs_main`, resulting in Naga/WGPU validation errors (`Shader parsing error: no definition in scope for identifier: <var>`).
+   - **Disposition:** Moved all 48 affected `.milk` files from `l-viz/shaders/milkdrop/full-shader-suite` into `l-viz/shaders/milkdrop/debugging/` (total 514 non-working presets in debugging, 9,288 clean in suite).
+   - **Next Actions (Dedicated Session):** Implement an AST variable-hoisting pass in `crates/hlsl-to-wgsl/src/codegen.rs` that detects variables referenced in helper functions and hoists their declarations to module-level `var<private>`, with initializers/assignments placed at the top of `fs_main`.
+

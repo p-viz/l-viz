@@ -292,7 +292,11 @@ pub fn rewrite_buffer_expressions(eq: &str) -> String {
             }
         }
 
-        i += 1;
+        if let Some(ch) = s[i..].chars().next() {
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
     }
     s
 }
