@@ -66,8 +66,7 @@ enum Command {
     },
     /// Transpile a Shadertoy JSON shader to WGSL (Image pass).
     ShadertoyTranspile {
-        /// Path to the .json shader (or raw .glsl, or a .zip archive
-        /// containing one).
+        /// Path to the .json shader (or a .zip archive containing one).
         shader: PathBuf,
         /// Write the emitted WGSL module to this path.
         #[arg(long)]
@@ -83,9 +82,10 @@ enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Batch report over every Shadertoy `.json` shader in a directory.
+    /// Batch report over every Shadertoy `.json` shader (loose or in a
+    /// `.zip` archive) in a directory.
     ShadertoyReport {
-        /// Directory tree of Shadertoy shaders (.json / .glsl).
+        /// Directory tree of Shadertoy shaders (.json / .zip).
         dir: PathBuf,
         /// Write a detailed JSON report to this path.
         #[arg(long)]
@@ -317,8 +317,7 @@ fn isf_run_report(dir: &Path, json: Option<&Path>) -> Result<()> {
 }
 
 fn shadertoy_transpile_single(shader: &Path, out: Option<&Path>) -> Result<()> {
-    let (_entry, text) =
-        read_shader_text(shader, ".json").or_else(|_| read_shader_text(shader, ".glsl"))?;
+    let (_entry, text) = read_shader_text(shader, ".json")?;
     let outcome = transpile_shadertoy(&text)
         .map_err(|e| anyhow::anyhow!("Shadertoy transpile failed: {e}"))?;
     println!(
@@ -348,10 +347,7 @@ fn collect_shadertoy(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         let path = entry.path();
         if path.is_dir() {
             collect_shadertoy(&path, out)?;
-        } else if path
-            .extension()
-            .is_some_and(|x| x == "json" || x == "glsl" || x == "zip")
-        {
+        } else if path.extension().is_some_and(|x| x == "json" || x == "zip") {
             out.push(path);
         }
     }
@@ -369,16 +365,15 @@ fn shadertoy_run_report(dir: &Path, json: Option<&Path>) -> Result<()> {
         use std::sync::Mutex;
         let out = Mutex::new(Vec::new());
         files.into_par_iter().for_each(|f| {
-            let text =
-                match read_shader_text(&f, ".json").or_else(|_| read_shader_text(&f, ".glsl")) {
-                    Ok((_, t)) => t,
-                    Err(e) => {
-                        out.lock()
-                            .unwrap()
-                            .push((f, false, false, Some(format!("read: {e}"))));
-                        return;
-                    }
-                };
+            let text = match read_shader_text(&f, ".json") {
+                Ok((_, t)) => t,
+                Err(e) => {
+                    out.lock()
+                        .unwrap()
+                        .push((f, false, false, Some(format!("read: {e}"))));
+                    return;
+                }
+            };
             let program = match shadertoy_frontend::parse_shader(&text) {
                 Ok(p) => p,
                 Err(e) => {
