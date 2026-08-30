@@ -871,3 +871,20 @@ contract-valid presets fail standalone stages (per-frame compute emission or
 HLSL parse) and stay in debugging; the 410-parse-error bucket is the next
 fidelity work stream.
 
+**Amendment (corpus soak, 2026-08-30):** the §8.1 default-on soak over the
+full 9,323-preset pack surfaced a regression in the hoisting pass: a body
+declaration named like a q-var (`float zoom`) that a helper references was
+hoisted to a SECOND module-scope declaration next to the existing q-var copy
+(`redefinition of \`zoom\``), failing effect init in t-viz for 15 pack
+presets (flexi/gwadeloag/Zylot/fishbrain families — all hidden errors, i.e.
+l-viz standalone green). Fix: the hoister skips names that already have a
+module-scope declaration (q-vars, uniforms, computed, fallbacks, rad/ang,
+uv/uv_orig) — helpers read the existing module copy (for q-var names that is
+the correct per-frame value from `q_vars`), the body's declaration stays a
+local that shadows it. Fixture added
+(`contract_mode_hoist_does_not_collide_with_qvar_module_decls`); regression
+gate on the host side: `t-viz/tests/milkdrop_pack_init_gate.rs` (the 15
+named presets compile/init/update/render on hardware). All 15 verified
+naga-valid via `l-viz-cli contract` and green through the t-viz init gate;
+debugging sweep 72/479 contract-valid (unchanged modulo the promotion wave).
+

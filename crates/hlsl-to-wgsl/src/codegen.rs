@@ -2398,39 +2398,54 @@ pub fn render_contract_wgsl(
     // Module-scope private copies of every contract input, so helper functions
     // and the entry point both see them. Populated at the top of `fs_main`.
     // Fallback inputs (not in the contract) carry a zero initializer instead.
+    // `module_decls` tracks every raw name already declared at module scope —
+    // the helper-hoist pass below must not re-declare any of them (a body
+    // local named like a q-var, e.g. `float zoom`, must not produce a second
+    // `var<private> zoom` next to the q-var copy: WGSL rejects redefinition).
+    let mut module_decls: BTreeSet<String> = BTreeSet::new();
     for name in uniform_inputs.keys() {
         let ty = shape_ty(env.get(name));
         let _ = writeln!(wgsl, "var<private> {}: {ty};", sanitize(name));
+        module_decls.insert(name.clone());
     }
     for name in computed_sources.keys() {
         let ty = shape_ty(env.get(name));
         let _ = writeln!(wgsl, "var<private> {}: {ty};", sanitize(name));
+        module_decls.insert(name.clone());
     }
     if radials_used || warp_radials_used {
         wgsl.push_str("var<private> rad: f32;\nvar<private> ang: f32;\n");
+        module_decls.insert("rad".to_string());
+        module_decls.insert("ang".to_string());
     }
     if hue_used {
         wgsl.push_str("var<private> hue_shader: vec3f;\n");
+        module_decls.insert("hue_shader".to_string());
     }
     if referenced.contains("uv") || kind == FragmentKind::Warp {
         wgsl.push_str("var<private> uv: vec2f;\n");
+        module_decls.insert("uv".to_string());
     }
     if referenced.contains("uv_orig") || warp_radials_used || kind == FragmentKind::Warp {
         wgsl.push_str("var<private> uv_orig: vec2f;\n");
+        module_decls.insert("uv_orig".to_string());
     }
     if q_vars_used {
         for name in &referenced {
             if qvar_index(name).is_some() {
                 let _ = writeln!(wgsl, "var<private> {}: f32;", sanitize(name));
+                module_decls.insert(name.clone());
             }
         }
         for name in grouped_q.keys() {
             let _ = writeln!(wgsl, "var<private> {}: vec4f;", sanitize(name));
+            module_decls.insert(name.clone());
         }
     }
     for (name, sh) in &fallback_shapes {
         let ty = shape_ty(*sh);
         let _ = writeln!(wgsl, "var<private> {}: {ty} = {}(0.0);", sanitize(name), ty);
+        module_decls.insert(name.clone());
     }
 
     // Helper-referenced shader-body declarations (community presets declare
@@ -2440,14 +2455,18 @@ pub fn render_contract_wgsl(
     // zero initializer; the body's declaration statement becomes an
     // assignment at its original position, preserving HLSL execution order
     // (the declarations sit at the top of the body, so they run before any
-    // helper call).
+    // helper call). Names that already have a module-scope declaration
+    // (q-vars, uniforms, fallbacks, rad/ang, uv…) are skipped: helpers read
+    // the existing module copy (for q-var names that is the correct per-frame
+    // value from `q_vars`), and the body's declaration stays a local that
+    // shadows it — the pre-hoisting behavior.
     let mut body_decls = BTreeMap::new();
     for s in &program.body {
         collect_body_decls(s, &mut body_decls);
     }
     let mut hoisted: BTreeSet<String> = BTreeSet::new();
     for (name, ty) in &body_decls {
-        if name == "ret" || !helper_referenced.contains(name) {
+        if name == "ret" || !helper_referenced.contains(name) || module_decls.contains(name) {
             continue;
         }
         let ty_s = ty_wgsl(*ty);

@@ -109,6 +109,35 @@ fn standalone_mode_scope_fix_holds() {
     );
 }
 
+/// Corpus-soak regression (t-viz, 2026-08-30): a body declaration named like
+/// a q-var (`float zoom`) that a helper references must NOT hoist to a second
+/// module-scope declaration next to the q-var copy
+/// (`redefinition of \`zoom\``). Helpers read the existing q-var module copy;
+/// the body's declaration stays a fs_main local that shadows it.
+#[test]
+fn contract_mode_hoist_does_not_collide_with_qvar_module_decls() {
+    let program = parse(REPRO_QVAR_COLLISION).unwrap();
+    let wgsl = render_contract_wgsl(&program, FragmentKind::Warp).unwrap();
+    let decls = wgsl.matches("var<private> zoom").count();
+    assert_eq!(
+        decls, 1,
+        "zoom must be declared exactly once at module scope (got {decls}):\n{wgsl}"
+    );
+    assert!(
+        naga_ok(&wgsl),
+        "qvar/hoist collision must still naga-validate:\n{wgsl}"
+    );
+}
+
+const REPRO_QVAR_COLLISION: &str = r#"
+float zoom = 1.0;
+float GetZoomed(float2 uvi) { return tex2D(sampler_main, uv * zoom).x; }
+shader_body {
+  zoom = q7;
+  ret = vec3(GetZoomed(uv), rad, 0.0);
+}
+"#;
+
 /// The canonical corpus repro: the full mandelbox preset whose warp module
 /// exercised both failure classes on hardware (t-viz hidden error, 2026-08-30).
 #[test]
