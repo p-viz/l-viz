@@ -4,7 +4,7 @@
 fn main() {
     let dir = std::env::args()
         .nth(1)
-        .unwrap_or_else(|| "shaders/full-shader-suite".to_string());
+        .unwrap_or_else(|| "shaders/milkdrop/test-shaders".to_string());
     let limit: usize = std::env::args()
         .nth(2)
         .and_then(|s| s.parse().ok())

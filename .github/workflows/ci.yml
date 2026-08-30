@@ -31,7 +31,11 @@ jobs:
       - name: Test workspace (includes the 43-fixture regression gate)
         run: cargo test --workspace
 
-      # Smoke-test the CI gate directly against the curated corpus and the
-      # batch report against it. Kept to the small corpus so the job stays fast.
-      - name: CLI report over test-shaders
-        run: cargo run -q -p webgpu-milk-cli -- report shaders/test-shaders
+      # Smoke-test the CLI gates directly against the curated per-format
+      # regression corpora. Kept small so the job stays fast; the hard gate
+      # remains `cargo test --workspace` above.
+      - name: CLI report over curated test-shaders
+        run: |
+          cargo run -q -p l-viz-cli -- report shaders/milkdrop/test-shaders
+          cargo run -q -p l-viz-cli -- isf-report shaders/isf/test-shaders
+          cargo run -q -p l-viz-cli -- shadertoy-report shaders/shadertoy/test-shaders

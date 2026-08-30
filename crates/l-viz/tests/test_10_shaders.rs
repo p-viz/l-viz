@@ -5,43 +5,43 @@ fn test_all_10_shaders_transpile() {
     let shaders = [
         (
             "BitStreamer",
-            include_str!("../../../shaders/isf/full-shader-suite/BitStreamer.fs"),
+            include_str!("../../../shaders/isf/test-shaders/BitStreamer.fs"),
         ),
         (
             "Cubes",
-            include_str!("../../../shaders/isf/full-shader-suite/Cubes.fs"),
+            include_str!("../../../shaders/isf/test-shaders/Cubes.fs"),
         ),
         (
             "Cubes+Spheres",
-            include_str!("../../../shaders/isf/full-shader-suite/Cubes+Spheres.fs"),
+            include_str!("../../../shaders/isf/test-shaders/Cubes+Spheres.fs"),
         ),
         (
             "DotWorld",
-            include_str!("../../../shaders/isf/full-shader-suite/DotWorld.fs"),
+            include_str!("../../../shaders/isf/test-shaders/DotWorld.fs"),
         ),
         (
             "FluidDynamics",
-            include_str!("../../../shaders/isf/full-shader-suite/FluidDynamics.fs"),
+            include_str!("../../../shaders/isf/test-shaders/FluidDynamics.fs"),
         ),
         (
             "HoleWorld1",
-            include_str!("../../../shaders/isf/full-shader-suite/HoleWorld1.fs"),
+            include_str!("../../../shaders/isf/test-shaders/HoleWorld1.fs"),
         ),
         (
             "Jazz Universe",
-            include_str!("../../../shaders/isf/full-shader-suite/Jazz Universe.fs"),
+            include_str!("../../../shaders/isf/test-shaders/Jazz Universe.fs"),
         ),
         (
             "VoxelEngine",
-            include_str!("../../../shaders/isf/full-shader-suite/VoxelEngine.fs"),
+            include_str!("../../../shaders/isf/test-shaders/VoxelEngine.fs"),
         ),
         (
             "PhiPiSpiral",
-            include_str!("../../../shaders/isf/full-shader-suite/PhiPiSpiral.fs"),
+            include_str!("../../../shaders/isf/test-shaders/PhiPiSpiral.fs"),
         ),
         (
             "RepeatedObjects",
-            include_str!("../../../shaders/isf/full-shader-suite/RepeatedObjects.fs"),
+            include_str!("../../../shaders/isf/test-shaders/RepeatedObjects.fs"),
         ),
     ];
 

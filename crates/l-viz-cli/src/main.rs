@@ -1,5 +1,6 @@
 //! Command-line transpiler for `.milk` presets: single-file conversion with
-//! naga validation, and batch reports across a corpus (e.g. `full-shader-suite`).
+//! naga validation, and batch reports across a corpus (e.g. the curated
+//! `test-shaders` regression fixtures).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -38,10 +39,11 @@ enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Batch report across every .milk file in a directory (default: full corpus).
+    /// Batch report across every .milk file in a directory (default: the
+    /// curated MilkDrop regression corpus).
     Report {
         /// Directory of .milk presets.
-        #[arg(default_value = "shaders/full-shader-suite")]
+        #[arg(default_value = "shaders/milkdrop/test-shaders")]
         dir: PathBuf,
         /// Write a detailed JSON report to this path.
         #[arg(long)]
