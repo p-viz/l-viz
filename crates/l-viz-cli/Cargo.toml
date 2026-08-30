@@ -17,6 +17,7 @@ isf-frontend.workspace = true
 isf-to-wgsl.workspace = true
 shadertoy-frontend.workspace = true
 shadertoy-to-wgsl.workspace = true
+zip.workspace = true
 rayon = "1"
 
 [dev-dependencies]

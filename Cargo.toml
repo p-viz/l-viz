@@ -49,6 +49,7 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 insta = "1"
 regex = "1"
+zip = "2"
 
 [workspace.lints.clippy]
 all = "warn"

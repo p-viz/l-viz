@@ -811,14 +811,13 @@ Failed in t-viz only (hidden errors):           63  (15 UTF-8 fixed, 48 scope/he
 The curated corpus now lives in the standalone **`p-viz-preset-pack`**
 repository; the sibling repos reference it as a sibling checkout.
 
-- **Pack contents:** `milkdrop/` 9,288 presets (100% `e2e_ok`, 64,272/64,272
-  blocks naga-valid), `isf/` 322 zip archives, `shadertoy/` 321 zip archives.
-  `validation/manifest.sha256` pins every file; `validation/milkdrop-baseline.json`
-  and `validation/milkdrop-debugging-baseline.json` are committed `l-viz-cli`
-  reports (schema + promote-from-debugging diff policy in
-  `validation/README.md`). The debugging baseline's 48 `e2e_ok` entries are
-  exactly the §9.2.3 helper-scope bucket — the classification reconciles with
-  §9.1.
+- **Pack contents:** `milkdrop/` 9,323 presets (100% `e2e_ok`), `isf/` 322
+  zip archives, `shadertoy/` 321 zip archives. `validation/manifest.sha256`
+  pins every file; committed `l-viz-cli` baselines cover all three formats
+  (`milkdrop-`, `isf-`, `shadertoy-baseline.json` + the debugging baseline;
+  schema + promote-from-debugging diff policy in `validation/README.md`).
+  The `l-viz-cli` batch commands read the pack's zip archives directly
+  (first matching `.fs`/`.json` entry, mirroring the hosts' zip loaders).
 - **l-viz:** `shaders/` is reduced to the hermetic regression fixtures —
   `shaders/{milkdrop,isf,shadertoy}/test-shaders` (47/54/24 files) +
   `shaders/milkdrop/debugging/` (514 known-failing presets). The

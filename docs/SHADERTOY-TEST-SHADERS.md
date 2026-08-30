@@ -19,7 +19,9 @@ cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/test-shaders --json
 ```
 
 > The former 322-preset `full-shader-suite` corpus has moved to
-> `p-viz-preset-pack/shadertoy` (zip archives); the standing hermetic gate is
+> `p-viz-preset-pack/shadertoy` (zip archives; batchable via
+> `l-viz-cli shadertoy-report ../p-viz-preset-pack/shadertoy`, which reads
+> the `.json` entry out of each zip); the standing hermetic gate is
 > `shadertoy/test-shaders`. The dated status entries below are historical
 > records against the corpus at its former location.
 
