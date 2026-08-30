@@ -798,7 +798,13 @@ Failed in t-viz only (hidden errors):           63  (15 UTF-8 fixed, 48 scope/he
    - **Mechanism:** Community presets often author HLSL helper functions before `shader_body` that access dynamic preset variables assigned in the shader body (e.g. `res`, `res2`, `sunpos`, `hordist`, `dist`, `struc`, `ffac`, `change`, `sustain`).
    - **Root Cause:** In `l-viz-cli` standalone compute mode, shader variables are emitted as module-level `var<private>`. However, in contract mode (`transpile_contract`), `shader_body` statements are emitted inside `@fragment fn fs_main(...)` as local `var`s. Because helper functions are emitted ahead of `fs_main`, they cannot see variables scoped locally to `fs_main`, resulting in Naga/WGPU validation errors (`Shader parsing error: no definition in scope for identifier: <var>`).
    - **Disposition:** Moved all 48 affected `.milk` files from `l-viz/shaders/milkdrop/full-shader-suite` into `l-viz/shaders/milkdrop/debugging/` (total 514 non-working presets in debugging, 9,288 clean — the clean set now lives in the curated `p-viz-preset-pack/milkdrop`).
-   - **Next Actions (Dedicated Session):** Implement an AST variable-hoisting pass in `crates/hlsl-to-wgsl/src/codegen.rs` that detects variables referenced in helper functions and hoists their declarations to module-level `var<private>`, with initializers/assignments placed at the top of `fs_main`.
+   - **Resolution (2026-08-30, §9.5):** the AST variable-hoisting pass landed
+     in `crates/hlsl-to-wgsl/src/codegen.rs` (helper-referenced body
+     declarations hoisted to module `var<private>`) together with scope-aware
+     declaration emission in `emit_stmt`. Regression gate:
+     `crates/hlsl-to-wgsl/tests/helper_scope_regression.rs` (distilled repro +
+     the mandelbox fixture). 35 presets promoted to the pack in the first
+     promotion wave.
 
 ### 9.4 Preset-pack migration (2026-08-30)
 
@@ -828,4 +834,40 @@ repository; the sibling repos reference it as a sibling checkout.
   a hidden error.
 - **Promotion loop:** fix lands in l-viz fixture-first → preset passes the
   CLI report → move `debugging/` → pack → shrink the debugging baseline.
+
+### 9.5 Helper-scope hoisting + scope-aware declarations landed (2026-08-30)
+
+Two codegen bugs in `hlsl-to-wgsl` were the root cause of the §9.2.3 bucket
+(and, via the scope bug, of standalone-mode failures too):
+
+1. **Helper-referenced body declarations (§9.2.3 mechanism):** community
+   presets declare module-level `float`/`static const` state (often seeded
+   from q-vars) that the AST folds into the shader body; helpers are emitted
+   ahead of `fs_main` and cannot see its locals. Fix: `render_contract_wgsl`
+   now intersects `analyse`'s `helper_referenced` set with the body
+   declarations (`collect_body_decls`, hoisted to module scope alongside the
+   legacy path) and emits each as module `var<private>` with a zero
+   initializer; the body's declaration statement becomes an assignment at its
+   original position, preserving HLSL execution order.
+2. **Scope-flat `declared` tracking:** `emit_stmt` turned a re-declaration of
+   an already-declared name into an assignment — wrong when the
+   re-declaration lives in a sibling scope (per-block `float3 ret7 = ret;`
+   accumulators inside `if`/`else` branches), producing
+   `no definition in scope for identifier: ret7` in both contract and
+   standalone modes. Fix: every emitted WGSL scope (if/else branches, while /
+   for / do-while bodies, braced blocks) now snapshot-restores `declared`, so
+   branch-local declarations emit fresh `var`s (WGSL shadowing) instead of
+   leaking.
+
+Verification: `helper_scope_regression.rs` (4 tests incl. the mandelbox
+fixture `tests/fixtures/mandelbox_helper_scope.milk`); contract sweep over
+`shaders/milkdrop/debugging` went 48 → **104** naga-valid presets; full
+l-viz workspace suite green; standalone report over the pack still
+9,288/9,288; t-viz golden gates (per-frame Q ≤1e-4, geometry ≤1e-3, P1 flip)
+green on hardware. First promotion wave: **35** presets (pass CLI report +
+contract) moved `debugging/` → `p-viz-preset-pack/milkdrop` (pack now
+9,323; debugging 479); baselines + manifest regenerated. The remaining 69
+contract-valid presets fail standalone stages (per-frame compute emission or
+HLSL parse) and stay in debugging; the 410-parse-error bucket is the next
+fidelity work stream.
 

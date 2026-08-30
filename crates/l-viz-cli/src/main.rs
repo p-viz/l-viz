@@ -71,6 +71,16 @@ enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Dump the contract-targeted warp/composite/per-pixel WGSL for a .milk
+    /// preset (the modules a host renderer would build pipelines from).
+    Contract {
+        /// Path to the .milk preset.
+        preset: PathBuf,
+        /// Write `<stem>__{warp,composite,per_pixel}.wgsl` into this directory
+        /// instead of printing to stdout.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Batch report over every Shadertoy `.json` shader in a directory.
     ShadertoyReport {
         /// Directory tree of Shadertoy shaders (.json / .glsl).
@@ -106,6 +116,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::ShadertoyTranspile { shader, out } => {
             shadertoy_transpile_single(&shader, out.as_deref())
         }
+        Command::Contract { preset, out } => contract_dump(&preset, out.as_deref()),
         Command::ShadertoyReport { dir, json } => shadertoy_run_report(&dir, json.as_deref()),
     }
 }
@@ -428,6 +439,50 @@ fn naga_check(wgsl: &str) -> Result<(), String> {
     v.validate(&module)
         .map(|_| ())
         .map_err(|e| format!("naga validate: {e:?}"))
+}
+
+/// Dump the contract-targeted WGSL for a preset; each stage is naga-validated
+/// (mirroring the host gate) and written to `<dir>/<stem>__<stage>.wgsl` or
+/// printed with its validation status.
+fn contract_dump(preset: &Path, out_dir: Option<&Path>) -> Result<()> {
+    let bytes = fs::read(preset).with_context(|| format!("reading {}", preset.display()))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let out = l_viz::transpile_contract(&text)
+        .map_err(|e| anyhow::anyhow!("contract transpile failed: {e}"))?;
+
+    let stem = preset
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("preset")
+        .to_string();
+    let stages = [
+        ("warp", out.warp.as_deref()),
+        ("composite", out.composite.as_deref()),
+        ("per_pixel", out.per_pixel.as_deref()),
+    ];
+    if let Some(dir) = out_dir {
+        fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    for (stage, wgsl) in stages {
+        let Some(wgsl) = wgsl else { continue };
+        let status = match naga_check(wgsl) {
+            Ok(()) => "naga-valid".to_string(),
+            Err(e) => format!("NAGA-FAIL: {e}"),
+        };
+        println!("{stage}: {status}");
+        match out_dir {
+            Some(dir) => {
+                let path = dir.join(format!("{stem}__{stage}.wgsl"));
+                fs::write(&path, wgsl).with_context(|| format!("writing {}", path.display()))?;
+                println!("  wrote {}", path.display());
+            }
+            None => {
+                println!("----- {stage} -----");
+                println!("{wgsl}");
+            }
+        }
+    }
+    Ok(())
 }
 
 fn run_report(dir: &Path, json: Option<&Path>, limit: Option<usize>, verbose: bool) -> Result<()> {

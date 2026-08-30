@@ -1159,6 +1159,34 @@ fn analyse(
     (referenced, samplers, helper_referenced)
 }
 
+/// Collect every local declaration in a shader body (recursing through
+/// blocks / if / loops), keyed by name. Used to hoist helper-referenced
+/// declarations to module scope (WGSL helpers cannot see `fs_main` locals).
+fn collect_body_decls(s: &Stmt, out: &mut BTreeMap<String, Ty>) {
+    match s {
+        Stmt::Decls(ds) => {
+            for d in ds {
+                out.insert(d.name.clone(), d.ty);
+            }
+        }
+        Stmt::Block(list) => {
+            for item in list {
+                collect_body_decls(item, out);
+            }
+        }
+        Stmt::If { then, else_, .. } => {
+            collect_body_decls(then, out);
+            if let Some(e) = else_ {
+                collect_body_decls(e, out);
+            }
+        }
+        Stmt::While { body, .. } | Stmt::For { body, .. } | Stmt::DoWhile { body, .. } => {
+            collect_body_decls(body, out);
+        }
+        _ => {}
+    }
+}
+
 /// Lower a whole shader to a naga-valid WGSL module.
 pub fn render_wgsl(program: &ShaderProgram) -> Result<String, GenError> {
     let mut env = Env::default();
@@ -1243,30 +1271,6 @@ pub fn render_wgsl(program: &ShaderProgram) -> Result<String, GenError> {
         );
     }
 
-    fn collect_body_decls(s: &Stmt, out: &mut BTreeMap<String, Ty>) {
-        match s {
-            Stmt::Decls(ds) => {
-                for d in ds {
-                    out.insert(d.name.clone(), d.ty);
-                }
-            }
-            Stmt::Block(list) => {
-                for item in list {
-                    collect_body_decls(item, out);
-                }
-            }
-            Stmt::If { then, else_, .. } => {
-                collect_body_decls(then, out);
-                if let Some(e) = else_ {
-                    collect_body_decls(e, out);
-                }
-            }
-            Stmt::While { body, .. } | Stmt::For { body, .. } | Stmt::DoWhile { body, .. } => {
-                collect_body_decls(body, out);
-            }
-            _ => {}
-        }
-    }
     let mut body_decls = BTreeMap::new();
     for s in &program.body {
         collect_body_decls(s, &mut body_decls);
@@ -1574,11 +1578,18 @@ fn emit_stmt(
             let (cv, csh) = texpr(cond, env)?;
             let cn = format!("({} != 0.0)", scalarize(cv, csh));
             let _ = writeln!(wgsl, "{indent}if ({cn}) {{");
+            // WGSL scopes what it braces: declarations inside a branch must
+            // not leak past it (HLSL re-declaring the same local in sibling
+            // branches is common — e.g. per-block `ret7` accumulators).
+            let saved = declared.clone();
             emit_stmt(then, depth + 1, wgsl, env, declared)?;
+            *declared = saved;
             match else_ {
                 Some(e) => {
                     let _ = writeln!(wgsl, "{indent}}} else {{");
+                    let saved = declared.clone();
                     emit_stmt(e, depth + 1, wgsl, env, declared)?;
+                    *declared = saved;
                     let _ = writeln!(wgsl, "{indent}}}");
                 }
                 None => {
@@ -1590,7 +1601,9 @@ fn emit_stmt(
             let (cv, csh) = texpr(cond, env)?;
             let cn = format!("({} != 0.0)", scalarize(cv, csh));
             let _ = writeln!(wgsl, "{indent}while ({cn}) {{");
+            let saved = declared.clone();
             emit_stmt(body, depth + 1, wgsl, env, declared)?;
+            *declared = saved;
             let _ = writeln!(wgsl, "{indent}}}");
         }
         Stmt::For {
@@ -1609,7 +1622,9 @@ fn emit_stmt(
                 "true".to_string()
             };
             let _ = writeln!(wgsl, "{indent}while ({cond_str}) {{");
+            let saved = declared.clone();
             emit_stmt(body, depth + 1, wgsl, env, declared)?;
+            *declared = saved;
             if let Some(s) = step {
                 emit_stmt(&Stmt::Expr(s.clone()), depth + 1, wgsl, env, declared)?;
             }
@@ -1619,7 +1634,9 @@ fn emit_stmt(
             let (cv, csh) = texpr(cond, env)?;
             let cn = format!("({} != 0.0)", scalarize(cv, csh));
             let _ = writeln!(wgsl, "{indent}loop {{");
+            let saved = declared.clone();
             emit_stmt(body, depth + 1, wgsl, env, declared)?;
+            *declared = saved;
             let _ = writeln!(wgsl, "{indent}    if (!({cn})) {{ break; }}");
             let _ = writeln!(wgsl, "{indent}}}");
         }
@@ -1643,9 +1660,11 @@ fn emit_stmt(
         }
         Stmt::Block(list) => {
             let _ = writeln!(wgsl, "{indent}{{");
+            let saved = declared.clone();
             for s in list {
                 emit_stmt(s, depth + 1, wgsl, env, declared)?;
             }
+            *declared = saved;
             let _ = writeln!(wgsl, "{indent}}}");
         }
     }
@@ -2248,7 +2267,7 @@ pub fn render_contract_wgsl(
             },
         );
     }
-    let (referenced, samplers, _) = analyse(program, &mut env);
+    let (referenced, samplers, helper_referenced) = analyse(program, &mut env);
 
     // Classify each referenced name into: ContractUniform / Computed / Varying
     // (uv, rad/ang) / QVar / PrivateFallback. Params the shader's own locals
@@ -2413,6 +2432,36 @@ pub fn render_contract_wgsl(
         let ty = shape_ty(*sh);
         let _ = writeln!(wgsl, "var<private> {}: {ty} = {}(0.0);", sanitize(name), ty);
     }
+
+    // Helper-referenced shader-body declarations (community presets declare
+    // module-level `float`/`static const` state — often seeded from q-vars —
+    // that the AST folds into the body; helpers are emitted ahead of
+    // `fs_main` and cannot see its locals). Hoist each to module scope with a
+    // zero initializer; the body's declaration statement becomes an
+    // assignment at its original position, preserving HLSL execution order
+    // (the declarations sit at the top of the body, so they run before any
+    // helper call).
+    let mut body_decls = BTreeMap::new();
+    for s in &program.body {
+        collect_body_decls(s, &mut body_decls);
+    }
+    let mut hoisted: BTreeSet<String> = BTreeSet::new();
+    for (name, ty) in &body_decls {
+        if name == "ret" || !helper_referenced.contains(name) {
+            continue;
+        }
+        let ty_s = ty_wgsl(*ty);
+        let _ = writeln!(
+            wgsl,
+            "var<private> {}: {ty_s} = {};",
+            sanitize(name),
+            ty_zero(*ty)
+        );
+        hoisted.insert(name.clone());
+    }
+    if !hoisted.is_empty() {
+        wgsl.push('\n');
+    }
     wgsl.push('\n');
 
     // Helper functions precede the entry points (WGSL declaration order).
@@ -2546,6 +2595,10 @@ pub fn render_contract_wgsl(
     wgsl.push_str("    var ret: vec3f = vec3f(0.0);\n");
     let mut declared = BTreeSet::new();
     declared.insert("ret".to_string());
+    // Hoisted declarations are module-scope now: emit assignment, not `var`.
+    for name in &hoisted {
+        declared.insert(name.clone());
+    }
     for s in &program.body {
         emit_stmt(s, 1, &mut wgsl, &mut env, &mut declared)?;
     }
