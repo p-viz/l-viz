@@ -887,3 +887,37 @@ named presets compile/init/update/render on hardware). All 15 verified
 naga-valid via `l-viz-cli contract` and green through the t-viz init gate;
 debugging sweep 72/479 contract-valid (unchanged modulo the promotion wave).
 
+
+### 9.6 Matrix lowering fixes + second promotion wave (2026-08-30)
+
+Two further codegen bugs in `hlsl-to-wgsl` were swept from the debugging
+corpus:
+
+1. **Matrix × scalar mul (the `ofs` family, 60 presets):** HLSL `mat * s` is
+   element-wise and keeps the matrix type. `tbinary`'s Mul coerced the scalar
+   to a vector, turning `float2x2(...) * 4` into a mat-vec product (-> vec2)
+   and breaking module-level matrix declarations
+   (`the type of \`ofs\` is expected to be mat2x2<f32>, but got vec2<f32>`).
+   Fix: Mul returns the matrix shape when one operand is a matrix and the
+   other is a SCALAR (both orders); only a vector operand is a mat-vec
+   product.
+2. **Matrix-typed contract fallbacks (the `sub-access` family, 9+ presets):**
+   `shape_ty`'s catch-all emitted non-contract matrix inputs (`rot_s*` /
+   `rot_d*` / …, Shape::M4) as scalar f32, so indexed access (`rot_d1[1].x`)
+   failed with `Invalid sub-access into type [0]`. Fix: `shape_ty` gained the
+   matrix arms and fallbacks emit `shape_zero` initializers (zero-column
+   matrix constructors) instead of `f32(0.0)`.
+
+Fixtures: `matrix_scalar_mul_keeps_matrix_shape` +
+`contract_mode_matrix_inputs_emit_typed_fallbacks` in
+`helper_scope_regression.rs` (7 tests). Contract sweeps over `debugging/`:
+48 → 104 (§9.5) → **141** contract-valid. Promotion waves (standalone
+`e2e_ok` + contract naga-valid): 35 (§9.5), then **73** (the ofs fix also
+unblocked 59 standalone paths). Pack now **9,396** MilkDrop (9,396/9,396
+e2e_ok, 65,031 blocks naga-valid; total 10,039 incl. ISF/Shadertoy),
+debugging 406 — by construction every standalone-passing preset is promoted,
+so the remaining classes are: 68 contract-valid but standalone-failing
+(per-frame compute emission, nseel2-to-wgsl work per §9.2.1), ~338 HLSL
+parse errors, and 3 deeper naga validate errors (next sessions). t-viz
+golden gates (per-frame Q, geometry, P1, pack init gate) green on hardware
+throughout — the Mul shape change feeds the contract path.

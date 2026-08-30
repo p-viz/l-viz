@@ -138,6 +138,63 @@ shader_body {
 }
 "#;
 
+/// Corpus regression (2026-08-30, ofs family — 60 presets): HLSL matrix *
+/// scalar is element-wise and keeps the matrix type. Coercing the scalar to
+/// a vector turned `mat2x2(...) * 4` into a mat-vec product (-> vec2) and
+/// broke module-level matrix declarations
+/// (`the type of \`ofs\` is expected to be mat2x2<f32>, but got vec2<f32>`).
+#[test]
+fn matrix_scalar_mul_keeps_matrix_shape() {
+    let program = parse(REPRO_OFS).unwrap();
+    let wgsl = render_contract_wgsl(&program, FragmentKind::Warp).unwrap();
+    // The matrix declaration survives as a matrix (element-wise scalar mul).
+    assert!(
+        wgsl.contains("var ofs: mat2x2<f32>"),
+        "ofs must stay a mat2x2:\n{wgsl}"
+    );
+    assert!(
+        naga_ok(&wgsl),
+        "matrix*scalar module must be naga-valid:\n{wgsl}"
+    );
+}
+
+const REPRO_OFS: &str = r#"
+static float2x2 ofs = float2x2(texsize.z, 0, 0, texsize.w) * 4;
+static float2x2 ofs2 = 4.0 * float2x2(1, 0, 0, 1);
+shader_body {
+  dx = tex2D(sampler_main, uv + ofs[0]).x - tex2D(sampler_main, uv - ofs[1]).x;
+  ret = tex2D(sampler_main, uv * ofs).xyz;
+}
+"#;
+
+/// Matrix-typed implicit inputs that are not part of the contract (the
+/// `rot_s*/rot_d*` family) must emit correctly typed fallbacks — previously
+/// `shape_ty`'s catch-all emitted them as scalar f32 and any indexed access
+/// (`rot_d1[1].x`) failed with `Invalid sub-access into type [0]`.
+#[test]
+fn contract_mode_matrix_inputs_emit_typed_fallbacks() {
+    let program = parse(REPRO_ROT).unwrap();
+    let wgsl = render_contract_wgsl(&program, FragmentKind::Warp).unwrap();
+    assert!(
+        wgsl.contains("var<private> rot_d1: mat4x4<f32>"),
+        "rot_d1 must be declared as mat4x4 fallback:\n{wgsl}"
+    );
+    assert!(
+        naga_ok(&wgsl),
+        "indexed matrix input must naga-validate:\n{wgsl}"
+    );
+}
+
+const REPRO_ROT: &str = r#"
+shader_body {
+  float3 ret1 = float3(
+    GetPixel(uv + q4 * 0.06 * abs(rot_d1[1].x)).x,
+    GetPixel(uv + float2(0.0, rot_d1[1].y)).y,
+    GetPixel(uv).z);
+  ret = ret1;
+}
+"#;
+
 /// The canonical corpus repro: the full mandelbox preset whose warp module
 /// exercised both failure classes on hardware (t-viz hidden error, 2026-08-30).
 #[test]

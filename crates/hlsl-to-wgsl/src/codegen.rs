@@ -875,6 +875,15 @@ fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), 
             let (rs, rsh) = texpr(r, env)?;
             if matches!(op, Mul) && (is_matrix(lsh) || is_matrix(rsh)) {
                 if is_matrix(lsh) && !is_matrix(rsh) {
+                    // HLSL matrix * scalar is element-wise and keeps the
+                    // matrix type; only a VECTOR operand is a mat-vec product
+                    // ( WGSL `mat * vec` -> vec). Coercing a scalar to a
+                    // vector here turned `mat2x2 * 4.0` into `mat * vec2`
+                    // and broke module-level matrix state declarations
+                    // (`the type of \`ofs\` is expected to be mat2x2...`).
+                    if rsh == Shape::S {
+                        return Ok((format!("({ls} * {rs})"), lsh));
+                    }
                     match lsh {
                         Shape::M2 => {
                             let rs = coerce(rs, rsh, Shape::V2);
@@ -909,6 +918,11 @@ fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), 
                         }
                     }
                 } else if is_matrix(rsh) && !is_matrix(lsh) {
+                    // Matrix on the right: same element-wise rule for a
+                    // scalar operand (`4.0 * mat` keeps the matrix shape).
+                    if lsh == Shape::S {
+                        return Ok((format!("({ls} * {rs})"), rsh));
+                    }
                     match rsh {
                         Shape::M2 => {
                             let ls = coerce(ls, lsh, Shape::V2);
@@ -2392,7 +2406,24 @@ pub fn render_contract_wgsl(
         Shape::V2 => "vec2f",
         Shape::V3 => "vec3f",
         Shape::V4 => "vec4f",
+        Shape::M2 => "mat2x2<f32>",
+        Shape::M3x2 => "mat3x2<f32>",
+        Shape::M2x3 => "mat2x3<f32>",
+        Shape::M3 => "mat3x3<f32>",
+        Shape::M4 => "mat4x4<f32>",
         _ => "f32",
+    };
+    // Zero initializer per shape. WGSL matrices have no single-scalar
+    // constructor — declare them from zero columns so matrix inputs that are
+    // not part of the contract (e.g. the implicit `rot_s*/rot_d*` family)
+    // emit correctly typed fallbacks instead of a lying scalar.
+    let shape_zero = |sh: Shape| match sh {
+        Shape::M2 => "mat2x2<f32>(vec2f(0.0), vec2f(0.0))".to_string(),
+        Shape::M3x2 => "mat3x2<f32>(vec2f(0.0), vec2f(0.0), vec2f(0.0))".to_string(),
+        Shape::M2x3 => "mat2x3<f32>(vec3f(0.0), vec3f(0.0))".to_string(),
+        Shape::M3 => "mat3x3<f32>(vec3f(0.0), vec3f(0.0), vec3f(0.0))".to_string(),
+        Shape::M4 => "mat4x4<f32>(vec4f(0.0), vec4f(0.0), vec4f(0.0), vec4f(0.0))".to_string(),
+        other => format!("{}(0.0)", shape_ty(other)),
     };
 
     // Module-scope private copies of every contract input, so helper functions
@@ -2444,7 +2475,12 @@ pub fn render_contract_wgsl(
     }
     for (name, sh) in &fallback_shapes {
         let ty = shape_ty(*sh);
-        let _ = writeln!(wgsl, "var<private> {}: {ty} = {}(0.0);", sanitize(name), ty);
+        let _ = writeln!(
+            wgsl,
+            "var<private> {}: {ty} = {};",
+            sanitize(name),
+            shape_zero(*sh)
+        );
         module_decls.insert(name.clone());
     }
 
