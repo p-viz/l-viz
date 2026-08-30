@@ -421,12 +421,18 @@ impl Parser {
 
     /// One call argument. Semicolons sequence statements WITHIN the argument:
     /// `if (cond, a; b, c)` parses as `if(cond, Block[a, b], c)` — the EEL
-    /// idiom for multi-statement branches (projectM-eval parity).
+    /// idiom for multi-statement branches (projectM-eval parity). Runs of
+    /// `;;` between statements are tolerated exactly like at program level
+    /// (community presets emit them after statement-block tails: `...;;
+    /// ,0)`).
     fn arg(&mut self) -> Result<Expr, ParseError> {
         let mut items = vec![self.assign()?];
-        while self.eat(&Tok::Semi) {
-            // Tolerate a trailing `;` before `,` or `)` (empty tail item).
-            if matches!(self.peek(), Some(Tok::RParen) | Some(Tok::Comma)) {
+        loop {
+            let mut ate_semi = false;
+            while self.eat(&Tok::Semi) {
+                ate_semi = true;
+            }
+            if !ate_semi || matches!(self.peek(), Some(Tok::RParen) | Some(Tok::Comma)) {
                 break;
             }
             items.push(self.assign()?);
@@ -447,6 +453,70 @@ pub fn parse(src: &str) -> Result<Program, ParseError> {
     })?;
     let mut parser = Parser { toks, pos: 0 };
     parser.program()
+}
+
+/// Split `src` into top-level statement fragments at `;` and newlines,
+/// tracking nesting depth and skipping `//` / `/* */` comments (a separator
+/// inside a comment or any open `(`/`[` does not split).
+fn split_top_level_statements(src: &str) -> Vec<&str> {
+    let bytes = src.as_bytes();
+    let mut frags = Vec::new();
+    let mut start = 0usize;
+    let mut depth: i32 = 0;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' | b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' | b']' => {
+                depth -= 1;
+                i += 1;
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+            }
+            b';' | b'\n' if depth == 0 => {
+                frags.push(&src[start..i]);
+                start = i + 1;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    frags.push(&src[start..]);
+    frags
+}
+
+/// Parse a whole block with per-statement fault tolerance: the source is
+/// split into top-level statements and each is parsed independently — one
+/// malformed community-preset equation is dropped (mirroring the CPU engine's
+/// per-equation tolerance in `milkdrop_engine`'s `parse_program_block`)
+/// instead of poisoning the entire block. Returns the program and the
+/// diagnostics of dropped statements.
+pub fn parse_block_tolerant(src: &str) -> (Program, Vec<String>) {
+    let mut stmts = Vec::new();
+    let mut warnings = Vec::new();
+    for frag in split_top_level_statements(src) {
+        if frag.trim().is_empty() {
+            continue;
+        }
+        match parse(frag) {
+            Ok(p) => stmts.extend(p.0),
+            Err(e) => warnings.push(format!("dropped equation ({e}): {}", frag.trim())),
+        }
+    }
+    (Program(stmts), warnings)
 }
 
 #[cfg(test)]
@@ -539,5 +609,40 @@ mod tests {
         assert!(matches!(p.0[0], Stmt::Expr(Expr::Assign(..))));
         assert!(matches!(p.0[1], Stmt::Expr(Expr::Assign(..))));
         assert!(matches!(p.0[2], Stmt::Expr(Expr::MegabufWrite { .. })));
+    }
+
+    /// Corpus regression (2026-08-30, beamer family): community presets emit
+    /// runs of `;;` between statements inside call arguments
+    /// (`if (cond, stmts;;, 0)`). `arg()` must tolerate semi-runs exactly
+    /// like `program()` does.
+    #[test]
+    fn tolerates_semicolon_runs_in_call_arguments() {
+        let p = parse("x = if (cond, a = 1; b = 2;;, 0);\n").unwrap();
+        assert_eq!(p.0.len(), 1);
+
+        // Inside loop bodies too (args position), with a trailing `;;` tail.
+        let p = parse("loop (2,\n  x = x + 1;;\n  y = x * 2;;\n);\n").unwrap();
+        assert_eq!(p.0.len(), 1);
+        assert!(matches!(p.0[0], Stmt::Loop { .. }));
+    }
+
+    /// Per-statement fault tolerance (parity with the CPU engine's
+    /// per-equation handling): one malformed equation is dropped, the rest of
+    /// the block survives.
+    #[test]
+    fn tolerant_parse_drops_malformed_statements() {
+        let (p, warnings) = parse_block_tolerant("ok1 = 1;\nbroken = ;\nok2 = 2;\n0 = 3;\n");
+        assert_eq!(p.0.len(), 2, "surviving statements: {p:?}");
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings[0].contains("dropped equation"));
+    }
+
+    #[test]
+    fn tolerant_parse_preserves_loop_bodies_across_newlines() {
+        let (p, warnings) =
+            parse_block_tolerant("sig = 0;\nloop (2,\n  x = x + 1;;\n  y = x * 2);\nsig += 1;\n");
+        assert_eq!(p.0.len(), 3, "{p:?}");
+        assert!(warnings.is_empty());
+        assert!(matches!(p.0[1], Stmt::Loop { .. }));
     }
 }

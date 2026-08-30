@@ -50,7 +50,7 @@ pub fn transpile_contract(src: &str) -> Result<ContractOutput, String> {
     let per_pixel = if ir.per_pixel.trim().is_empty() {
         None
     } else {
-        let program = nseel2::parse(&ir.per_pixel).map_err(|e| e.to_string())?;
+        let (program, _warnings) = nseel2::parse_block_tolerant(&ir.per_pixel);
         Some(nseel2_to_wgsl::render_per_pixel_contract_wgsl(&program).map_err(|e| e.to_string())?)
     };
     Ok(ContractOutput {

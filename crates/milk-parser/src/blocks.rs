@@ -182,6 +182,16 @@ pub fn join_sources<'a>(blocks: impl IntoIterator<Item = &'a CodeBlock>) -> Stri
         let last_char = trimmed_out.chars().last().unwrap_or(' ');
         let first_char = s.chars().next().unwrap_or(' ');
 
+        // A trailing `//` comment ends the logical line: glueing the next
+        // fragment onto it would swallow that fragment into the comment
+        // (e.g. `//lok. MAXloop (num_res,` — the loop opener disappeared and
+        // its closer later read as a stray `)`). Always break the line.
+        if last_two_comment_prefix(trimmed_out) {
+            out.push('\n');
+            out.push_str(s);
+            continue;
+        }
+
         let mut depth: i32 = 0;
         for c in trimmed_out.chars() {
             match c {
@@ -206,6 +216,17 @@ pub fn join_sources<'a>(blocks: impl IntoIterator<Item = &'a CodeBlock>) -> Stri
         }
     }
     out
+}
+
+/// True when the accumulated source's final line contains an unterminated
+/// `//` comment (the comment may contain `/`-containing text, so check the
+/// last line's tail rather than the whole buffer).
+fn last_two_comment_prefix(s: &str) -> bool {
+    let last_line = s.rsplit('\n').next().unwrap_or(s);
+    // split on `//` and see whether a `//` survives outside strings; EEL
+    // presets have no string literals in equation lines, so the first `//`
+    // starts the comment.
+    last_line.contains("//")
 }
 
 #[cfg(test)]
@@ -259,6 +280,38 @@ shape_0_init=i=9;
 
         // backtick stripping
         assert_eq!(blocks[4].source, "shader_body");
+    }
+
+    /// Corpus regression (2026-08-30, `$$$ Royal - Mashup` family): the
+    /// continuation heuristic glued the next fragment onto a line ending in a
+    /// `//` comment, swallowing that fragment into the comment
+    /// (`//lok. MAXloop (num_res,` — the loop opener vanished and its closer
+    /// later read as a stray `)`). A trailing `//` comment always ends the
+    /// logical line, so fragments after it must go on a new line.
+    #[test]
+    fn join_does_not_glue_onto_comment_lines() {
+        let src = "\
+[preset00]
+per_frame_1=gmegabuf(m+2) = 0.001; //lok. MW
+per_frame_2=gmegabuf(m+3) = 0; //lok. MAX
+per_frame_3=loop (num_res,
+per_frame_4=  n = index + 1;
+per_frame_5=  index += 1;
+per_frame_6=);
+";
+        let joined = join_sources(
+            blocks_of(src)
+                .iter()
+                .filter(|b| b.kind == BlockKind::PerFrame),
+        );
+        assert!(
+            joined.contains("loop (num_res,\n"),
+            "the loop opener must start its own line, not be glued onto the comment:\n{joined}"
+        );
+        assert!(
+            !joined.contains("MAXloop"),
+            "no fragment may be glued onto a comment line:\n{joined}"
+        );
     }
 
     #[test]

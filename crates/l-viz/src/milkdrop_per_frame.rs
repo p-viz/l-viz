@@ -55,9 +55,11 @@ pub struct WavePrograms {
 /// `geom_consts[39]`, which flip mode (CPU evaluation skipped) cannot
 /// upload; such presets must stay on the dual path.
 pub fn program_assigns_any(src: &str, names: &[&str]) -> bool {
-    let Ok(program) = nseel2::parse(src) else {
-        return true;
-    };
+    // Tolerant parse matches the module composition: statements that fail to
+    // parse are dropped there, so only surviving assignments count. (The old
+    // strict-parse failure path returned `true` — conservative — which
+    // unnecessarily forced the dual path.)
+    let (program, _warnings) = nseel2::parse_block_tolerant(src);
     assigned_variables(&program)
         .iter()
         .any(|name| names.iter().any(|n| n == name))
@@ -200,8 +202,8 @@ pub fn compose_milkdrop_per_frame_module(
                 scope.set(&name, 0.0);
             }
         }
-        let program = nseel2::parse(&rewrite_buffer_expressions(init_src))
-            .map_err(|e| format!("nseel2 parse per_frame_init: {e}"))?;
+        let (program, _warnings) =
+            nseel2::parse_block_tolerant(&rewrite_buffer_expressions(init_src));
         Interpreter::new().eval_program_tolerant(&program, &mut scope);
         for i in 1..=32 {
             let name = format!("q{i}");
@@ -209,8 +211,8 @@ pub fn compose_milkdrop_per_frame_module(
         }
     }
 
-    let program = nseel2::parse(&rewrite_buffer_expressions(per_frame_src))
-        .map_err(|e| format!("nseel2 parse per_frame: {e}"))?;
+    let (program, _warnings) =
+        nseel2::parse_block_tolerant(&rewrite_buffer_expressions(per_frame_src));
     if program.0.is_empty() {
         return Ok(PerFrameModule {
             wgsl: String::new(),
@@ -220,10 +222,11 @@ pub fn compose_milkdrop_per_frame_module(
     }
     // Per-vertex: parse when present; an empty block degrades to None.
     let pv_program = match per_vertex_src {
-        Some(src) if !src.trim().is_empty() => Some(
-            nseel2::parse(&rewrite_buffer_expressions(src))
-                .map_err(|e| format!("nseel2 parse per_vertex: {e}"))?,
-        ),
+        Some(src) if !src.trim().is_empty() => {
+            let (program, _warnings) =
+                nseel2::parse_block_tolerant(&rewrite_buffer_expressions(src));
+            Some(program)
+        }
         _ => None,
     };
     // Persistent user-state derivation (binding 34).
@@ -293,8 +296,7 @@ pub fn render_milkdrop_geometry_wgsl(
         if src.trim().is_empty() {
             continue;
         }
-        let prog = nseel2::parse(&rewrite_buffer_expressions(src))
-            .map_err(|e| format!("nseel2 parse shape {slot}: {e}"))?;
+        let (prog, _warnings) = nseel2::parse_block_tolerant(&rewrite_buffer_expressions(src));
         parsed[slot] = Some(prog);
 
         let pfx = format!("shapecode_{slot}_");
@@ -403,10 +405,10 @@ pub fn render_milkdrop_geometry_wgsl(
         if prog_pair.per_frame.trim().is_empty() && prog_pair.per_point.trim().is_empty() {
             continue;
         }
-        let pf_prog = nseel2::parse(&rewrite_buffer_expressions(&prog_pair.per_frame))
-            .map_err(|e| format!("nseel2 parse wave {slot} per_frame: {e}"))?;
-        let pp_prog = nseel2::parse(&rewrite_buffer_expressions(&prog_pair.per_point))
-            .map_err(|e| format!("nseel2 parse wave {slot} per_point: {e}"))?;
+        let (pf_prog, _w) =
+            nseel2::parse_block_tolerant(&rewrite_buffer_expressions(&prog_pair.per_frame));
+        let (pp_prog, _w) =
+            nseel2::parse_block_tolerant(&rewrite_buffer_expressions(&prog_pair.per_point));
         wave_parsed_pf[slot] = Some(pf_prog);
         wave_parsed_pp[slot] = Some(pp_prog);
 
@@ -670,8 +672,11 @@ mod tests {
         assert!(!program_assigns_any("x = fshader + q1;", &["fshader"]));
         // Unrelated writes don't either.
         assert!(!program_assigns_any("zoom = 1.1;", &["fshader"]));
-        // Unparseable source conservatively reports mutating.
-        assert!(program_assigns_any("fshader = ", &["fshader"]));
+        // Malformed equations are DROPPED by the tolerant parse (parity with
+        // the CPU engine's per-equation tolerance) — they never reach the
+        // composed module, so they cannot write fshader and the fallback-only
+        // flip stays enabled.
+        assert!(!program_assigns_any("fshader = ", &["fshader"]));
     }
 
     #[test]

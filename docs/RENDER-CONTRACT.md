@@ -921,3 +921,44 @@ so the remaining classes are: 68 contract-valid but standalone-failing
 parse errors, and 3 deeper naga validate errors (next sessions). t-viz
 golden gates (per-frame Q, geometry, P1, pack init gate) green on hardware
 throughout — the Mul shape change feeds the contract path.
+
+### 9.7 Join comment-break, args semi-runs, per-statement tolerance (2026-08-30)
+
+The per-frame-emission bucket (§9.2.1, 55 presets failing standalone
+`per_frame`/wave/shape compute emission) traced to two parser-layer bugs plus
+one deliberate parity change:
+
+1. **`join_sources` glued fragments onto `//` comment lines
+   (`milk-parser`):** the continuation heuristic fires whenever the whole
+   accumulated text has open parens — which is ALWAYS true inside an open
+   `loop (` — so a fragment following `per_frame_N=...; //lok. MAX` was glued
+   onto the comment line and lexed away (`//lok. MAXloop (num_res,` — the
+   loop opener vanished, its closer later read as a stray `)`). Fix: a
+   trailing `//` comment always ends the logical line; the next fragment
+   starts a new line. Fixture: `join_does_not_glue_onto_comment_lines`.
+2. **Semi-runs in call arguments (`nseel2`):** `arg()` tolerated one trailing
+   `;` but community presets emit runs (`if (cond, stmts;;, 0)`,
+   `loop (n, x = x + 1;; y = x * 2;;)`). Fix: `arg()` eats semi-runs exactly
+   like `program()`. Fixture: `tolerates_semicolon_runs_in_call_arguments`.
+3. **Per-statement fault tolerance in the emitters (`nseel2::parse_block_tolerant`):**
+   the CPU engine has always parsed equations independently and dropped
+   malformed ones (`parse_program_block`); the WGSL emitter paths parsed the
+   joined block STRICTLY, so one malformed community equation
+   (`0 = 0.01*rand(100)`, `blank;; * (fastpace)`, `0.99l`) poisoned the whole
+   block. All emitter parse sites (pipeline blocks, contract per-pixel,
+   per-frame/per-vertex composition, shape/wave program composition, the
+   `program_assigns_any` fshader guard) now use `parse_block_tolerant` —
+   statements that fail to parse are dropped, the rest of the block emits.
+   `program_assigns_any` checks assignments on the SURVIVING program (a
+   dropped `fshader = ` cannot write the uniform, so the fallback-only flip
+   stays enabled).
+
+Sweeps over `debugging/`: 48 → 104 (§9.5) → 141 (§9.6) → **~209
+contract-valid**; promotion waves: 35 + 73 + **71** (this batch — all 55
+per-frame-emission presets cleared the standalone gate plus 16 matrix-era
+contract-valids). Pack now **9,467** MilkDrop (9,467/9,467 e2e_ok, 65,815
+blocks naga-valid; total 10,110), debugging 335 (332 HLSL parse errors + 3
+deeper naga validate errors — the parse-error families are the last big
+bucket). l-viz workspace (48 suites incl. 3 new nseel2/parser fixtures + 1
+milk-parser fixture), fmt, clippy green; pack standalone report unchanged
+9,467/9,467; t-viz golden gates + pack init gate green on hardware.

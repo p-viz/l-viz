@@ -59,20 +59,11 @@ fn naga_validate(wgsl: &str) -> Result<(), String> {
         .map_err(|e| format!("naga validate: {e:?}"))
 }
 
-/// Transpile one NS-EEL2 program to WGSL and naga-validate it.
+/// Transpile one NS-EEL2 program to WGSL and naga-validate it. Statements
+/// that fail to parse are dropped (per-equation fault tolerance, matching the
+/// CPU engine) instead of poisoning the block.
 fn nseel_block(id: &str, src: &str) -> BlockOutcome {
-    let program = match nseel2::parse(src) {
-        Ok(p) => p,
-        Err(e) => {
-            return BlockOutcome {
-                id: id.to_string(),
-                transpiled: false,
-                validated: false,
-                wgsl: None,
-                error: Some(format!("nseel2 parse: {e}")),
-            };
-        }
-    };
+    let (program, _warnings) = nseel2::parse_block_tolerant(src);
     let wgsl = match render_module(&[Pass {
         name: id.replace('.', "_"),
         program,

@@ -26,5 +26,5 @@ mod token;
 
 pub use ast::{BinOp, Expr, Program, Stmt, UnOp};
 pub use interp::{EvalError, Interpreter, MAX_LOOP_ITERATIONS, MEGABUF_SLOTS, PcgRand, Scope};
-pub use parser::{ParseError, parse};
+pub use parser::{ParseError, parse, parse_block_tolerant};
 pub use token::{LexError, Lexer, Tok, tokenize};
