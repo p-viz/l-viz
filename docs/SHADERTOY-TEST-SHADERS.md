@@ -15,8 +15,13 @@ Batch validation across a corpus:
 ```
 cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/test-shaders
 cargo run -p l-viz-cli -- shadertoy-transpile shaders/shadertoy/test-shaders/090-noise-fbm.json --out /tmp/out.wgsl
-cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/full-shader-suite --json report.json
+cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/test-shaders --json report.json
 ```
+
+> The former 322-preset `full-shader-suite` corpus has moved to
+> `p-viz-preset-pack/shadertoy` (zip archives); the standing hermetic gate is
+> `shadertoy/test-shaders`. The dated status entries below are historical
+> records against the corpus at its former location.
 
 ### Category 1: Basics
 | File | What It Tests | Status |
@@ -140,6 +145,10 @@ Validated 2026-08-24: `cargo run -p l-viz-cli -- shadertoy-report shaders/shader
 | 1 | **Integer scalar subsystem** | codegen | 1 | `ttBcWm` (Everflow) | `unknown function 'floatBitsToUint'` | Codegen models all scalars as f32; uint bit-level arithmetic (`floatBitsToUint`, `uintBitsToFloat`, `%` on u32) needs i32/u32 local typing + `bitcast<u32>/bitcast<f32>` intrinsics | Add u32-typed locals for `uint` decls + `floatBitsToUint/uintBitsToFloat` → `bitcast` lowering; audit bitwise/mod paths for u32 operands | M |
 
 **Next milestone:** fixing `ttBcWm` → **322/322 (100%)**. Re-run `cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/full-shader-suite --json report.json` and `cargo run -p l-viz-cli -- shadertoy-transpile shaders/shadertoy/full-shader-suite/ttBcWm.json --out /tmp/out.wgsl` after the fix.
+
+> **Resolved 2026-08-30:** `ttBcWm` moved to `shaders/shadertoy/debugging/`; the
+> curated pack ships 321/322 and the promotion loop (fixture-first fix →
+> pack) is defined in `p-viz-preset-pack/validation/README.md`.
 
 Known follow-up (not corpus-failing): global-array initializers are currently dropped during codegen emission (globals are emitted as bare `var<private>` declarations), which silently zeroes e.g. large hex-literal lookup tables in Buffer passes; parse/naga stay green so these don't count as failures, but rendering fidelity of such presets depends on it.
 

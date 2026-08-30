@@ -1,12 +1,12 @@
-# Test Shader Suite & Validation Plan — webgpu-milk
+# Test Shader Suite & Validation Plan — l-viz
 
 Every `.milk` file below is enforced by the **permanent CI regression gate**
-(`crates/webgpu-milk/tests/regression.rs`): each preset must parse, and every
+(`crates/l-viz/tests/regression.rs`): each preset must parse, and every
 NS-EEL2 code block and HLSL shader body it contains must transpile to WGSL that
-passes naga validation. The batch CLI mirrors this over the full corpus:
+passes naga validation. The batch CLI mirrors this over the curated corpus:
 
 ```
-cargo run -p webgpu-milk-cli -- report shaders/full-shader-suite --json report.json
+cargo run -p l-viz-cli -- report shaders/milkdrop/test-shaders --json report.json
 ```
 
 ### Category 1: Empty/Basic Presets

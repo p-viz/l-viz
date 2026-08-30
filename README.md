@@ -297,8 +297,8 @@ cargo run -p l-viz-cli -- isf-transpile presets/isf/shader.fs --out /tmp/shader.
 # Batch report across a tree of ISF shaders
 cargo run -p l-viz-cli -- isf-report shaders/isf/test-shaders --json report.json
 
-# Run batch report across preset corpus
-cargo run -p l-viz-cli -- report shaders/full-shader-suite/ --json report.json
+# Run batch report across curated MilkDrop regression corpus
+cargo run -p l-viz-cli -- report shaders/milkdrop/test-shaders/ --json report.json
 ```
 
 ---

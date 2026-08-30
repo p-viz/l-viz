@@ -4,9 +4,10 @@ Status: **FROZEN** — decisions confirmed; both consumers implement to this.
 
 ## 1. Purpose
 
-Single, canonical, format-agnostic contract that **webgpu-milk** (and future
-ISF / Shadertoy frontends) produce and any **host renderer** (t-viz today)
-provides at runtime. Freezing this contract lets:
+Single, canonical, format-agnostic contract that **l-viz** (née *webgpu-milk*;
+the name appears in older entries below) and future **ISF / Shadertoy
+frontends** produce and any **host renderer** (t-viz today) provides at
+runtime. Freezing this contract lets:
 
 - a host renderer stay unchanged while the *frontends* move to wgsl-in;
 - MilkDrop / ISF / Shadertoy share one uniform struct, one binding layout, one
@@ -784,7 +785,10 @@ Failed in t-viz only (hidden errors):           63  (15 UTF-8 fixed, 48 scope/he
 
 1. **CPU MathEngine Graceful Fallback (58 presets):**
    - **Mechanism:** In `l-viz`, `e2e_ok` enforces that 100% of blocks (per-frame compute module, shapes, waves, warp, composite) compile and validate with Naga. In `t-viz`, when per-frame equations fail to lower to compute WGSL, the system logs a fallback warning and routes math evaluation through the CPU `MathEngine`, allowing the Warp and Composite fragment passes to render successfully.
-   - **Disposition:** Kept in `l-viz/shaders/milkdrop/full-shader-suite` for testing during CPU math engine retirement, but excluded from the standalone curated pack.
+   - **Disposition:** Held in `l-viz/shaders/milkdrop/debugging/` (the full
+     514-preset known-failing corpus now lives there) for testing during CPU
+     math engine retirement, and excluded from the standalone curated pack.
+     Promotions follow `p-viz-preset-pack/validation/README.md`.
 
 2. **Non-UTF-8 Legacy Character Encoding (15 presets) — RESOLVED:**
    - **Mechanism:** Legacy `.milk` presets containing Latin-1 / non-UTF-8 byte sequences (e.g. copyright symbols, accents in preset names `LuxXx`, `geite'`) caused `std::fs::read_to_string` to error. Additionally, multi-byte UTF-8 replacement characters (`\xEF\xBF\xBD`) caused byte-stepping (`i += 1`) in `milkdrop-engine/src/math_expr.rs` to split character boundaries.
@@ -793,6 +797,35 @@ Failed in t-viz only (hidden errors):           63  (15 UTF-8 fixed, 48 scope/he
 3. **Helper Function Variable Scope in Render Contract (48 presets) — OUTSTANDING:**
    - **Mechanism:** Community presets often author HLSL helper functions before `shader_body` that access dynamic preset variables assigned in the shader body (e.g. `res`, `res2`, `sunpos`, `hordist`, `dist`, `struc`, `ffac`, `change`, `sustain`).
    - **Root Cause:** In `l-viz-cli` standalone compute mode, shader variables are emitted as module-level `var<private>`. However, in contract mode (`transpile_contract`), `shader_body` statements are emitted inside `@fragment fn fs_main(...)` as local `var`s. Because helper functions are emitted ahead of `fs_main`, they cannot see variables scoped locally to `fs_main`, resulting in Naga/WGPU validation errors (`Shader parsing error: no definition in scope for identifier: <var>`).
-   - **Disposition:** Moved all 48 affected `.milk` files from `l-viz/shaders/milkdrop/full-shader-suite` into `l-viz/shaders/milkdrop/debugging/` (total 514 non-working presets in debugging, 9,288 clean in suite).
+   - **Disposition:** Moved all 48 affected `.milk` files from `l-viz/shaders/milkdrop/full-shader-suite` into `l-viz/shaders/milkdrop/debugging/` (total 514 non-working presets in debugging, 9,288 clean — the clean set now lives in the curated `p-viz-preset-pack/milkdrop`).
    - **Next Actions (Dedicated Session):** Implement an AST variable-hoisting pass in `crates/hlsl-to-wgsl/src/codegen.rs` that detects variables referenced in helper functions and hoists their declarations to module-level `var<private>`, with initializers/assignments placed at the top of `fs_main`.
+
+### 9.4 Preset-pack migration (2026-08-30)
+
+The curated corpus now lives in the standalone **`p-viz-preset-pack`**
+repository; the sibling repos reference it as a sibling checkout.
+
+- **Pack contents:** `milkdrop/` 9,288 presets (100% `e2e_ok`, 64,272/64,272
+  blocks naga-valid), `isf/` 322 zip archives, `shadertoy/` 321 zip archives.
+  `validation/manifest.sha256` pins every file; `validation/milkdrop-baseline.json`
+  and `validation/milkdrop-debugging-baseline.json` are committed `l-viz-cli`
+  reports (schema + promote-from-debugging diff policy in
+  `validation/README.md`). The debugging baseline's 48 `e2e_ok` entries are
+  exactly the §9.2.3 helper-scope bucket — the classification reconciles with
+  §9.1.
+- **l-viz:** `shaders/` is reduced to the hermetic regression fixtures —
+  `shaders/{milkdrop,isf,shadertoy}/test-shaders` (47/54/24 files) +
+  `shaders/milkdrop/debugging/` (514 known-failing presets). The
+  `full-shader-suite` corpora are deleted from this repo. The 10 named ISF
+  presets of `test_10_shaders.rs` were extracted into
+  `shaders/isf/test-shaders/`, restoring workspace test compilation.
+- **t-viz:** `presets/` (10,446 files) removed from the repository. The
+  corpus tests (`test_milkdrop_pack_full_validation`, `shadertoy_corpus`,
+  `isf_render_10`, `isf_transitions`, `test_orientation_and_heartz`) load from
+  `../p-viz-preset-pack/` and skip gracefully when the pack is not checked
+  out. The corpus test reads the pack's committed baseline instead of
+  `../l-viz/target/release/milk-report.json`, so any pack regression shows as
+  a hidden error.
+- **Promotion loop:** fix lands in l-viz fixture-first → preset passes the
+  CLI report → move `debugging/` → pack → shrink the debugging baseline.
 

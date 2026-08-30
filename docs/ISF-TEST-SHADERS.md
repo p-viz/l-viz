@@ -111,7 +111,10 @@ cargo run -p l-viz-cli -- isf-report /path/to/full-corpus --json report.json
 
 ## Status against the full 157-preset corpus
 
-Run with `l-viz-cli isf-report` over the full-shader-suite corpus.
+Run with `l-viz-cli isf-report` over the curated `shaders/isf/test-shaders`
+corpus. *(The former 157- and 321-shader full suites have moved to
+`p-viz-preset-pack/isf` as zip archives — the batch CLI does not read zips
+yet, so the standing hermetic gate is `test-shaders`.)*
 Current status:
 
 | Stage | Coverage |
@@ -122,7 +125,8 @@ Current status:
 
 ## Status against the 321 full-shader-suite-plus corpus:
 
-Run with `l-viz-cli isf-report` over the full-shader-suite-plus corpus.
+Run with `l-viz-cli isf-report` over `p-viz-preset-pack/isf` once the CLI
+gains zip support; historically run over `shaders/isf/full-shader-suite-plus`.
 Current status:
 
 | Stage | Coverage |
