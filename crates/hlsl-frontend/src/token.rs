@@ -373,7 +373,10 @@ fn lex_number(src: &str, pos: usize) -> Result<(TokKind, usize), LexError> {
 
     let mut is_float = false;
 
-    // Fractional part (`.5` handled by the caller, `1.5` here).
+    // Fractional part (`.5` handled by the caller, `1.5` here). A TRAILING
+    // dot with no digits (`0.`, `7.` — common in community presets) is also a
+    // float literal: refusing it would lex `0.+x` as member access on an
+    // integer and fail with "expected field".
     if i < bytes.len() && bytes[i] == b'.' {
         let mut j = i + 1;
         let mut has_digit = false;
@@ -383,6 +386,14 @@ fn lex_number(src: &str, pos: usize) -> Result<(TokKind, usize), LexError> {
         }
         if has_digit {
             i = j;
+            is_float = true;
+        } else if i + 1 < bytes.len()
+            && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'_')
+        {
+            // `0.x`-shaped: the dot starts an identifier-ish continuation that
+            // is never valid HLSL member syntax on a literal — leave it.
+        } else {
+            i += 1;
             is_float = true;
         }
     }

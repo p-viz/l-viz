@@ -599,6 +599,13 @@ fn coerce(v: String, from: Shape, to: Shape) -> String {
         (Shape::V2, Shape::S) => format!("({v}).x"),
         (Shape::V3, Shape::S) => format!("({v}).x"),
         (Shape::V4, Shape::S) => format!("({v}).x"),
+        // HLSL fxc truncates a matrix to its top-left element when a scalar
+        // is required (`ret.x -= rot_f3;` community presets).
+        (Shape::M2, Shape::S) => format!("({v})[0][0]"),
+        (Shape::M3, Shape::S) => format!("({v})[0][0]"),
+        (Shape::M4, Shape::S) => format!("({v})[0][0]"),
+        (Shape::M3x2, Shape::S) => format!("({v})[0][0]"),
+        (Shape::M2x3, Shape::S) => format!("({v})[0][0]"),
         _ => v,
     }
 }
@@ -639,6 +646,10 @@ struct FuncSig {
 #[derive(Default, Clone)]
 struct Env {
     shapes: BTreeMap<String, Shape>,
+    /// Fixed-size array variables (`float3 inp[5]`): element shape per name.
+    /// The array var itself never flows into arithmetic — only indexed
+    /// element access does — so the element shape lives beside `shapes`.
+    array_elem: BTreeMap<String, Shape>,
     funcs: BTreeMap<String, FuncSig>,
     /// Contract-targeted emission: canonicalize sampler aliases to their fixed
     /// binding slots and lower `tex3D` to t-viz's 2D volume atlas.
@@ -715,9 +726,24 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
         Expr::Index { base, index } => {
             let (b, bsh) = texpr(base, env)?;
             let (idx, _) = texpr(index, env)?;
-            let res_sh = match bsh {
-                Shape::M4 => Shape::V4,
-                _ => Shape::S,
+            let res_sh = match base.as_ref() {
+                Expr::Var(name) => {
+                    env.array_elem
+                        .get(name)
+                        .copied()
+                        .unwrap_or(if bsh == Shape::M4 {
+                            Shape::V4
+                        } else {
+                            Shape::S
+                        })
+                }
+                _ => {
+                    if bsh == Shape::M4 {
+                        Shape::V4
+                    } else {
+                        Shape::S
+                    }
+                }
             };
             Ok((format!("{b}[i32({idx})]"), res_sh))
         }
@@ -725,7 +751,9 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
             let (v, vs) = texpr(inner, env)?;
             match op {
                 UnOp::Neg => {
-                    if vs == Shape::M4 {
+                    // WGSL has no unary minus for matrices — negate via
+                    // scalar multiplication (any matrix shape).
+                    if is_matrix(vs) {
                         Ok((format!("({v} * -1.0)"), vs))
                     } else {
                         Ok((format!("(-{v})"), vs))
@@ -958,6 +986,42 @@ fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), 
                     }
                 }
             }
+            // Matrix ± / ÷ scalar (element-wise in HLSL). WGSL defines
+            // `mat * s`, `mat / s` — but NOT `mat ± s`, which must be
+            // expanded per column (`rot - 0.01` in community presets).
+            if matches!(op, Add | Sub | Div)
+                && (is_matrix(lsh) || is_matrix(rsh))
+                && (lsh == Shape::S || rsh == Shape::S)
+            {
+                let (m, msh, s_val) = if is_matrix(lsh) {
+                    (ls, lsh, rs)
+                } else {
+                    (rs, rsh, ls)
+                };
+                let (cols, _rows, ty) = match msh {
+                    Shape::M2 => (2usize, 2usize, "mat2x2<f32>"),
+                    Shape::M3 => (3, 3, "mat3x3<f32>"),
+                    Shape::M3x2 => (3, 2, "mat3x2<f32>"),
+                    Shape::M2x3 => (2, 3, "mat2x3<f32>"),
+                    _ => (4, 4, "mat4x4<f32>"),
+                };
+                let sym = match op {
+                    Add => "+",
+                    Sub => "-",
+                    _ => "/",
+                };
+                let mut col_exprs = Vec::new();
+                for c in 0..cols {
+                    let col = format!("({m})[{c}]");
+                    let col_expr = if is_matrix(lsh) {
+                        format!("({col} {sym} {s_val})")
+                    } else {
+                        format!("({s_val} {sym} {col})")
+                    };
+                    col_exprs.push(col_expr);
+                }
+                return Ok((format!("{ty}({})", col_exprs.join(", ")), msh));
+            }
             let to = max_shape(lsh, rsh);
             let ls = coerce(ls, lsh, to);
             let rs = coerce(rs, rsh, to);
@@ -1094,6 +1158,9 @@ fn analyse(
             Stmt::Decls(decls) => {
                 for d in decls {
                     env.shapes.insert(d.name.clone(), shape_of_ty(d.ty));
+                    if d.array_size.is_some() {
+                        env.array_elem.insert(d.name.clone(), shape_of_ty(d.ty));
+                    }
                     if let Some(init) = &d.init {
                         walk_expr(init, referenced, samplers);
                     }
@@ -1128,7 +1195,7 @@ fn analyse(
                     walk_expr(c, referenced, samplers);
                 }
                 if let Some(s) = step {
-                    walk_expr(s, referenced, samplers);
+                    walk_stmt(s, env, referenced, samplers);
                 }
                 walk_stmt(body, env, referenced, samplers);
             }
@@ -1180,6 +1247,11 @@ fn collect_body_decls(s: &Stmt, out: &mut BTreeMap<String, Ty>) {
     match s {
         Stmt::Decls(ds) => {
             for d in ds {
+                // Array declarators stay at their declaration site — the
+                // helper-globals hoist has no array typing.
+                if d.array_size.is_some() {
+                    continue;
+                }
                 out.insert(d.name.clone(), d.ty);
             }
         }
@@ -1375,7 +1447,7 @@ fn topo_order<'a>(funcs: &'a [Function], env: &Env) -> Vec<&'a Function> {
                     walk_calls_expr(c, funcs, out);
                 }
                 if let Some(s) = step {
-                    walk_calls_expr(s, funcs, out);
+                    collect_calls(s, funcs, out);
                 }
                 collect_calls(body, funcs, out);
             }
@@ -1481,6 +1553,76 @@ fn emit_stmt(
             for d in decls {
                 let tsh = shape_of_ty(d.ty);
                 let ty = ty_wgsl(d.ty);
+                // Array declarator (`float3 inp[5];` /
+                // `const float4 samples[4] = { ... };`): fixed-size array var
+                // whose initializer groups flat scalars into elements.
+                if let Some(size_expr) = &d.array_size {
+                    let Expr::Num(n) = size_expr else {
+                        return Err(GenError::Internal(format!(
+                            "array size for {} must be an integer literal",
+                            d.name
+                        )));
+                    };
+                    let n = *n as usize;
+                    env.shapes.insert(d.name.clone(), tsh);
+                    env.array_elem.insert(d.name.clone(), tsh);
+                    if declared.contains(&d.name) {
+                        continue;
+                    }
+                    declared.insert(d.name.clone());
+                    let array_ty = format!("array<{ty}, {n}>");
+                    match &d.init {
+                        Some(init) => {
+                            let Expr::Call { args, .. } = init else {
+                                return Err(GenError::Internal(format!(
+                                    "array initializer for {} must be a brace list",
+                                    d.name
+                                )));
+                            };
+                            let mut vals = Vec::new();
+                            for a in args {
+                                let (v, vsh) = texpr(a, env)?;
+                                vals.push((v, vsh));
+                            }
+                            let width = vec_width(tsh).unwrap_or(1) as usize;
+                            let elems: Vec<String> = if vals.len() == n {
+                                vals.into_iter().map(|(v, vs)| coerce(v, vs, tsh)).collect()
+                            } else if width > 1 && vals.len() == n * width {
+                                // Flat scalar list — HLSL groups scalars into
+                                // row vectors sequentially.
+                                vals.chunks(width)
+                                    .map(|chunk| {
+                                        format!(
+                                            "{ty}({})",
+                                            chunk
+                                                .iter()
+                                                .map(|(v, _)| v.clone())
+                                                .collect::<Vec<_>>()
+                                                .join(", ")
+                                        )
+                                    })
+                                    .collect()
+                            } else {
+                                return Err(GenError::Internal(format!(
+                                    "array initializer for {} has {} elements, expected {n} (or {n}×{width})",
+                                    d.name,
+                                    vals.len()
+                                )));
+                            };
+                            let _ = writeln!(
+                                wgsl,
+                                "{indent}var {}: {array_ty} = {array_ty}({});",
+                                sanitize(&d.name),
+                                elems.join(", ")
+                            );
+                        }
+                        None => {
+                            let _ =
+                                writeln!(wgsl, "{indent}var {}: {array_ty};", sanitize(&d.name));
+                        }
+                    }
+                    continue;
+                }
                 if declared.contains(&d.name) {
                     // Already declared. Keep the existing WGSL variable's shape!
                     let existing_sh = env.get(&d.name);
@@ -1640,7 +1782,7 @@ fn emit_stmt(
             emit_stmt(body, depth + 1, wgsl, env, declared)?;
             *declared = saved;
             if let Some(s) = step {
-                emit_stmt(&Stmt::Expr(s.clone()), depth + 1, wgsl, env, declared)?;
+                emit_stmt(s, depth + 1, wgsl, env, declared)?;
             }
             let _ = writeln!(wgsl, "{indent}}}");
         }
@@ -1742,6 +1884,24 @@ fn lvalue(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
             }
             let sh = member_shape(bsh, field);
             Ok((format!("{bv}.{field}"), sh))
+        }
+        Expr::Index { base, index } => {
+            let (b, bsh) = texpr(base, env)?;
+            let (i, _) = texpr(index, env)?;
+            let sh = match base.as_ref() {
+                Expr::Var(name) => {
+                    env.array_elem
+                        .get(name)
+                        .copied()
+                        .unwrap_or(if bsh == Shape::M4 {
+                            Shape::V4
+                        } else {
+                            Shape::S
+                        })
+                }
+                _ => Shape::S,
+            };
+            Ok((format!("{b}[i32({i})]"), sh))
         }
         other => Err(GenError::BadTarget(hlsl_frontend::ast::expr(other))),
     }
@@ -1869,14 +2029,34 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             }
         }
         let mut parts = Vec::new();
+        // Width budget: a vector constructor whose args are themselves
+        // vectors must not overflow the target width (`vec2f(v2, v2)` —
+        // community presets emit these; fxc flattens then truncates).
+        let budget = vec_width(sh).map(|w| w as i32).unwrap_or(i32::MAX);
+        let mut used = 0i32;
         for (i, a) in flat_args.iter().enumerate() {
             let (av, ash) = texpr(a, env)?;
+            let aw = vec_width(ash).map(|w| w as i32).unwrap_or(1);
+            let remaining = budget - used;
+            if remaining <= 0 {
+                continue;
+            }
             let part = match (sh, flat_args.len(), ash) {
                 (Shape::V3, 2, Shape::V3 | Shape::V4) if i == 0 => format!("({av}).xy"),
                 (Shape::V4, 2, Shape::V4) if i == 0 => format!("({av}).xyz"),
                 (Shape::V4, 3, Shape::V3 | Shape::V4) if i == 0 => format!("({av}).xy"),
-                _ => av,
+                _ => {
+                    let take = remaining.min(aw);
+                    match take {
+                        _ if aw == 1 || take >= aw => av,
+                        1 => format!("({av}).x"),
+                        2 => format!("({av}).x, ({av}).y"),
+                        3 => format!("({av}).x, ({av}).y, ({av}).z"),
+                        _ => av,
+                    }
+                }
             };
+            used += aw.min(remaining);
             parts.push(part);
         }
         return Ok((format!("{wgsl}({})", parts.join(", ")), sh));

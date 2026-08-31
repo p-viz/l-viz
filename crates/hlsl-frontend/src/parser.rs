@@ -27,7 +27,11 @@ pub fn parse(src: &str) -> Result<ShaderProgram> {
         pos: 0,
         expected: "lex",
     })?;
-    let mut p = Parser { toks, idx: 0 };
+    let mut p = Parser {
+        toks,
+        idx: 0,
+        pending: Vec::new(),
+    };
 
     let mut body = Vec::new();
     let mut functions = Vec::new();
@@ -91,6 +95,11 @@ pub fn parse(src: &str) -> Result<ShaderProgram> {
 struct Parser {
     toks: Vec<Token>,
     idx: usize,
+    /// Statements desugared out of a construct that grammatically yields one
+    /// statement (chained declaration-assignments, comma-chained assignments):
+    /// the prelude statements are parked here and drained by `statement()`
+    /// before the next parse.
+    pending: Vec<Stmt>,
 }
 
 impl Parser {
@@ -142,7 +151,21 @@ impl Parser {
     fn parse_if(&mut self) -> Result<Stmt> {
         self.idx += 1; // `if`
         self.expect(Sym::LParen)?;
-        let cond = self.expr()?;
+        let mut cond = self.expr()?;
+        // Assignment-in-condition: `if (l1 = length(uv)) ...` — hoist the
+        // assignment before the `if` and test the variable.
+        if let Some(op) = self.peek_assign_op()
+            && let Expr::Var(v) = cond.clone()
+        {
+            self.idx += 1;
+            let rhs = self.expr()?;
+            self.pending.push(Stmt::Assign {
+                lhs: Expr::Var(v.clone()),
+                op,
+                rhs,
+            });
+            cond = Expr::Var(v);
+        }
         self.expect(Sym::RParen)?;
         let then = self.statement()?.unwrap_or(Stmt::Expr(Expr::Num(0.0)));
         let else_ = if self.eat_ident("else") {
@@ -195,7 +218,25 @@ impl Parser {
         let step = if self.at(Sym::RParen) {
             None
         } else {
-            Some(self.expr()?)
+            // The step may be an assignment (`n += 1`, `i = i + 1`) — parse
+            // the lvalue, then the compound/assign operator explicitly.
+            let e = self.expr()?;
+            let step = if let Some(op) = self.peek_assign_op() {
+                let is_lvalue =
+                    matches!(e, Expr::Var(_) | Expr::Member { .. } | Expr::Index { .. });
+                if !is_lvalue {
+                    return Err(ParseError::Unexpected {
+                        pos: self.peek().pos,
+                        expected: "assignment target (variable or member)",
+                    });
+                }
+                self.idx += 1;
+                let rhs = self.expr()?;
+                Stmt::Assign { lhs: e, op, rhs }
+            } else {
+                Stmt::Expr(e)
+            };
+            Some(Box::new(step))
         };
         self.expect(Sym::RParen)?;
         let body = self.statement()?.unwrap_or(Stmt::Expr(Expr::Num(0.0)));
@@ -357,6 +398,10 @@ impl Parser {
 
     /// Declare `float a = 1, b = 2;` (or `if`, `{`, or an expression).
     fn statement(&mut self) -> Result<Option<Stmt>> {
+        // Drain desugared prelude statements first.
+        if !self.pending.is_empty() {
+            return Ok(Some(self.pending.remove(0)));
+        }
         let s = self.statement_inner()?;
         if let Some(st) = &s {
             match st {
@@ -384,6 +429,12 @@ impl Parser {
     fn statement_inner(&mut self) -> Result<Option<Stmt>> {
         if self.eat(Sym::Semi) {
             return Ok(None); // empty statement
+        }
+        // A duplicated `shader_body` marker (community presets occasionally
+        // repeat it, with doubled braces) is not executable code — skip it.
+        if self.peek().is_ident("shader_body") {
+            self.idx += 1;
+            return Ok(None);
         }
         if self.at(Sym::LBrace) {
             self.idx += 1;
@@ -449,7 +500,10 @@ impl Parser {
         }
 
         let expr = self.expr()?;
-        let is_lvalue = matches!(expr, Expr::Var(_) | Expr::Member { .. });
+        let is_lvalue = matches!(
+            expr,
+            Expr::Var(_) | Expr::Member { .. } | Expr::Index { .. }
+        );
         if let Some(op) = self.peek_assign_op() {
             if !is_lvalue {
                 return Err(ParseError::Unexpected {
@@ -458,8 +512,49 @@ impl Parser {
                 });
             }
             self.idx += 1;
-            let rhs = self.expr()?;
-            return Ok(Some(Stmt::Assign { lhs: expr, op, rhs }));
+            // Comma-chained assignments: `x = uv.x, y = uv.y;` — the AST has
+            // no assignment expressions, so when the right-hand side parses
+            // as a comma tree ending in a bare variable that is itself
+            // assigned, split the chain into a statement sequence (prelude
+            // statements parked in `pending`, the last assignment returned).
+            let mut assigns = Vec::new();
+            let mut lhs_cur = expr;
+            let mut op_cur = op;
+            loop {
+                let rhs = self.expr()?;
+                assigns.push((lhs_cur, op_cur, rhs));
+                let Some(op2) = self.peek_assign_op() else {
+                    break;
+                };
+                let split = match assigns.last().unwrap().2.clone() {
+                    Expr::Binary {
+                        op: BinOp::Comma,
+                        l,
+                        r,
+                    } => Some((*l, *r)),
+                    _ => None,
+                };
+                let Some((head, Expr::Var(last))) = split else {
+                    break;
+                };
+                assigns.last_mut().unwrap().2 = head;
+                lhs_cur = Expr::Var(last);
+                op_cur = op2;
+                self.idx += 1; // consume the assign operator
+            }
+            if assigns.len() == 1 {
+                let (lhs, op, rhs) = assigns.pop().expect("checked len");
+                return Ok(Some(Stmt::Assign { lhs, op, rhs }));
+            }
+            let (lhs, op, rhs) = assigns.pop().expect("checked len");
+            for (l, o, r) in assigns {
+                self.pending.push(Stmt::Assign {
+                    lhs: l,
+                    op: o,
+                    rhs: r,
+                });
+            }
+            return Ok(Some(Stmt::Assign { lhs, op, rhs }));
         }
         Ok(Some(Stmt::Expr(expr)))
     }
@@ -517,6 +612,7 @@ impl Parser {
 
     fn parse_stmt_decls(&mut self) -> Result<Stmt> {
         let ty = type_keyword(self.peek_ident().unwrap()).unwrap();
+        let ty_name = self.peek_ident().unwrap().to_string();
         self.idx += 1; // type keyword
         let mut decls = Vec::new();
         loop {
@@ -533,18 +629,112 @@ impl Parser {
                     });
                 }
             };
+            // Optional array suffix `[N]` — a fixed-size array declarator.
+            // The element type is the declaration type; the size must be an
+            // integer literal (corpus forms: `float3 inp[5];`,
+            // `const float4 samples[4] = { ... };`).
+            let mut array_size = None;
+            if self.at(Sym::LBracket) {
+                self.idx += 1;
+                let size = match self.peek().kind.clone() {
+                    TokKind::Int(n) => {
+                        self.idx += 1;
+                        Expr::Num(n as f64)
+                    }
+                    _ => {
+                        return Err(ParseError::Unexpected {
+                            pos: self.peek().pos,
+                            expected: "array size (integer literal)",
+                        });
+                    }
+                };
+                self.expect(Sym::RBracket)?;
+                array_size = Some(size);
+            }
             let init = if self.eat(Sym::Eq) {
-                Some(self.expr_no_comma()?)
+                if self.at(Sym::LBrace) {
+                    // HLSL brace initializer: `float2x2 rot = { a, b, c, d };`
+                    // — desugars to the type's constructor call so the emitter
+                    // uses its established column-major path. For ARRAY
+                    // declarators the same list is the array initializer (the
+                    // emitter groups flat scalars into elements).
+                    Some(self.brace_init_list(&ty_name)?)
+                } else {
+                    let first = self.expr_no_comma()?;
+                    // Chained declaration-assignment: `float2 ruv = uv = expr;`
+                    // — HLSL assigns the initializer leftwards. The AST has no
+                    // assignment expressions, so desugar: the parsed fragments
+                    // are [target, ..., value] — assign the value to the
+                    // FIRST target, then thread each target from the previous
+                    // one (the value expression evaluates exactly once, so
+                    // `rand()` stays correct), and declare the variable from
+                    // the last assigned target.
+                    let mut chain = vec![first];
+                    while self.peek_assign_op().is_some() {
+                        if !self.eat(Sym::Eq) {
+                            break; // compound-assign chains are not supported
+                        }
+                        chain.push(self.expr_no_comma()?);
+                    }
+                    if chain.len() == 1 {
+                        chain.pop()
+                    } else {
+                        let value = chain.pop().expect("non-empty chain");
+                        let mut prev = value;
+                        for target in chain {
+                            let Expr::Var(v) = target else {
+                                return Err(ParseError::Unexpected {
+                                    pos: self.peek().pos,
+                                    expected: "assignment chain target",
+                                });
+                            };
+                            self.pending.push(Stmt::Assign {
+                                lhs: Expr::Var(v.clone()),
+                                op: AssignOp::Eq,
+                                rhs: prev,
+                            });
+                            prev = Expr::Var(v);
+                        }
+                        Some(prev)
+                    }
+                }
             } else {
                 None
             };
-            decls.push(Decl { ty, name, init });
+            decls.push(Decl {
+                ty,
+                name,
+                init,
+                array_size: array_size.take(),
+            });
             if !self.eat(Sym::Comma) {
                 break;
             }
         }
         self.expect(Sym::Semi)?;
         Ok(Stmt::Decls(decls))
+    }
+
+    /// `{ expr, expr, ... }` — an HLSL initializer list. Desugars to a
+    /// constructor call of the declared type (the emitter's constructor path
+    /// flattens comma trees and handles scalar/vector/matrix widths).
+    fn brace_init_list(&mut self, ty_name: &str) -> Result<Expr> {
+        self.expect(Sym::LBrace)?;
+        let mut args = Vec::new();
+        loop {
+            if self.eat(Sym::RBrace) {
+                break;
+            }
+            args.push(self.expr_no_comma()?);
+            if !self.eat(Sym::Comma) {
+                self.expect(Sym::RBrace)?;
+                break;
+            }
+        }
+        Ok(Expr::Call {
+            name: ty_name.to_string(),
+            args,
+        })
     }
 
     fn expr(&mut self) -> Result<Expr> {
@@ -670,7 +860,24 @@ impl Parser {
                 let mut args = Vec::new();
                 if !self.at(Sym::RParen) {
                     loop {
-                        args.push(self.binary(3)?);
+                        let mut a = self.binary(3)?;
+                        // Assignment-in-argument: `lerp(a, tmp = b, c)` —
+                        // hoist the assignment before the enclosing statement
+                        // and yield the target variable (the pending assign
+                        // runs first, so the argument reads the new value).
+                        if let Some(op) = self.peek_assign_op()
+                            && let Expr::Var(v) = a.clone()
+                        {
+                            self.idx += 1;
+                            let rhs = self.binary(3)?;
+                            self.pending.push(Stmt::Assign {
+                                lhs: Expr::Var(v.clone()),
+                                op,
+                                rhs,
+                            });
+                            a = Expr::Var(v);
+                        }
+                        args.push(a);
                         if !self.eat(Sym::Comma) {
                             break;
                         }
@@ -890,5 +1097,37 @@ mod tests {
             }",
         );
         assert!(matches!(&p.body[0], Stmt::Decls(_)));
+    }
+}
+
+#[cfg(test)]
+mod probe_tmp {
+    use super::*;
+
+    #[test]
+    fn probe_multidecl_static() {
+        for (label, src) in [
+            (
+                "plain multidecl",
+                "static const float myzoom = q7, res = 128;\nshader_body { ret = 0; }",
+            ),
+            (
+                "two-line",
+                "static const float myzoom = q7,\nres = 128;\nshader_body { ret = 0; }",
+            ),
+            (
+                "with float3x3 before",
+                "static const float3x3 RotMat = float3x3(q20,q21);\nstatic const float myzoom = q7,\nres = 128;\nshader_body { ret = 0; }",
+            ),
+            (
+                "with plain multidecl before",
+                "float limit, dist, len;\nstatic const float myzoom = q7,\nres = 128;\nshader_body { ret = 0; }",
+            ),
+        ] {
+            match parse(src) {
+                Ok(p) => println!("{label}: OK {} stmts", p.body.len()),
+                Err(e) => println!("{label}: ERR: {e}"),
+            }
+        }
     }
 }

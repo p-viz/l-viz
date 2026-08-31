@@ -962,3 +962,43 @@ deeper naga validate errors — the parse-error families are the last big
 bucket). l-viz workspace (48 suites incl. 3 new nseel2/parser fixtures + 1
 milk-parser fixture), fmt, clippy green; pack standalone report unchanged
 9,467/9,467; t-viz golden gates + pack init gate green on hardware.
+
+### 9.8 Parse-error sweep complete — full corpus 100% (2026-08-30)
+
+The 332 remaining HLSL parse failures decomposed into seven frontend gaps,
+all fixed in `hlsl-frontend` / `hlsl-to-wgsl`:
+
+1. **Trailing-dot float literals** (`0.`, `7.` — the single biggest family,
+   ~100 presets): the lexer refused a dot without following digits, so
+   `*0.+1.075` lexed as member-access on an integer ("expected field").
+   `N.` is now a float literal.
+2. **Brace initializer lists** (~60): `float2x2 rot = { cos(q9), sin(q9),
+   -sin(q9), cos(q9) };` desugars to the type's constructor call, reusing the
+   emitter's established column-major path.
+3. **Chained declaration-assignments** (~40): `float2 ruv = uv = expr;` —
+   desugared via a parse-level pending-statement queue (`t1 = e; t2 = t1;`
+   … — the value evaluates exactly once, `rand()`-safe).
+4. **Fixed-size array declarators** (~25): `const float4 samples[4] = { … };`
+   and `float3 inp[5];` — the codegen gained an array-element shape registry
+   (`env.array_elem`), `array<T, N>` declaration emission with flat-scalar
+   grouping into element vectors, and indexed lvalue/rvalue access
+   (`samples[i32(i)]`).
+5. **Matrix ± scalar and matrix ÷ scalar** (~7): WGSL has no `mat ± s` —
+   expanded per column (`mat2x2<f32>((rot)[0] - s, (rot)[1] - s)`); unary
+   minus on any matrix lowers to `mat * -1.0`; matrix→scalar coercion
+   truncates to `[0][0]` (fxc behaviour, `ret.x -= rot_f3;`).
+6. **Over-wide vector constructors** (`vec2f(v2, v2)`): constructor args are
+   budget-flattened/truncated to the target width.
+7. **Assignment expressions in call arguments / if-conditions**
+   (`lerp(a, tmp = b, c)`, `if (l1 = length(uv))`) and **comma-chained
+   assignment statements** (`x = uv.x, y = uv.y;`) — hoisted/split at parse
+   level; a duplicated `shader_body` marker is skipped.
+
+Result: `l-viz-cli contract` is naga-valid for **335/335** remaining presets
+and the standalone report passes for all of them. The entire known corpus is
+now compatible: **pack 9,802/9,802 MilkDrop e2e_ok (68,257 blocks
+naga-valid; 10,445 presets total with ISF/Shadertoy)**. The
+`l-viz/shaders/milkdrop/debugging/` corpus is empty and removed; the
+promotion waves totalled 35 + 73 + 71 + 335. The remaining known issues are
+GPU-render soak verification of the newly promoted presets (§8.1) and the
+CPU MathEngine retirement path (§8.2–8.4).

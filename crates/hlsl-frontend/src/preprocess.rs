@@ -540,16 +540,12 @@ fn next_starts_new_statement(src: &str, idx: usize) -> bool {
     ) {
         return true;
     }
-    // Skip whitespace to see if next token is `=` or `+=` etc.
-    while j < b.len() && (b[j] == b' ' || b[j] == b'\t') {
-        j += 1;
-    }
-    if j < b.len()
-        && (b[j] == b'='
-            || (j + 1 < b.len() && b[j + 1] == b'=' && matches!(b[j], b'+' | b'-' | b'*' | b'/')))
-    {
-        return true;
-    }
+    // NOTE: a comma before a plain `word = ...` line is NOT dropped — that
+    // shape is ambiguous between a multi-declarator continuation
+    // (`float a = 1,\nb = 2;`) and a comma-chained assignment (`x = 1,\ny =
+    // 2;`), both of which the parser now handles natively. Dropping the comma
+    // here broke multi-declarator declarations (the `res = 128` continuation
+    // of `static const float myzoom = q7,` lost its declarator link).
     false
 }
 
