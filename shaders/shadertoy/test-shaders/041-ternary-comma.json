@@ -1,0 +1,14 @@
+{
+  "ver": "0.1",
+  "info": { "id": "041-ternary-comma", "name": "041-ternary-comma", "username": "l-viz" },
+  "renderpass": [
+    {
+      "name": "Image",
+      "type": "image",
+      "code": "void mainImage(out vec4 fragColor, in vec2 fragCoord) {\n    vec2 uv = fragCoord / iResolution.xy;\n    float f = 0.0;\n    float o = 1.0;\n    float c = 2.0;\n    float g = 3.0;\n    for (float h = 0.0; h < 0.6; h += 0.2)\n        f += uv.x < h\n            ? o = h * 2.0, c = o + h, g = g * 1.1\n            : g;\n    fragColor = vec4(f, o, c, min(g, 4.0));\n}",
+      "inputs": [],
+      "outputs": [{ "channel": 0, "id": "4dfGRr" }],
+      "description": "041: golfed multiline ternary with comma-separated assignment bodies keeps conditional execution (Lava Planet)"
+    }
+  ]
+}

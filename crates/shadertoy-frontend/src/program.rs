@@ -97,12 +97,29 @@ fn preprocess_shadertoy_code(code: &str) -> String {
         });
         s = RE_ICHANNELTIME_INDEXED.replace_all(&s, "iTime").to_string();
     }
-    s = s.replace("iChannelTime", "iTime");
-    // texelFetch(iChannelN, ivec2, lod) -> texture(iChannelN, vec2(ivec2)/iResolution.xy)
-    s = s.replace("texelFetch", "texture");
     // Resolve sampler2D params (t-viz parity: `vec4 f(sampler2D s, vec2 uv)` -> `vec4 f(vec2 uv)` with `s` -> iChannelN)
     s = resolve_sampler2d_parameters(&s);
+    // Strip explicit sampler declarations (`uniform samplerCube iChannel1;`,
+    // `uniform sampler3D iChannel0;`). Shadertoy pre-declares iChannels
+    // implicitly; locally-compilable shaders often carry explicit uniforms
+    // that neither our AST nor WGSL can represent (the host binds real
+    // texture of the JSON-declared kind instead).
+    s = strip_sampler_declarations(&s);
     s
+}
+
+/// Remove global `uniform sampler* name;` / `uniform sampler* name;`-style
+/// declaration lines for sampler types we model implicitly (samplerCube,
+/// sampler3D, sampler2D). Mirrors the trailing-statement filter applied to
+/// leftover sampler2D lines at the end of `resolve_sampler2d_parameters`.
+fn strip_sampler_declarations(glsl: &str) -> String {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static RE_UNIFORM_SAMPLER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?im)^[ \t]*(?:uniform[ \t]+)?(?:lowp[ \t]+|mediump[ \t]+|highp[ \t]+)?sampler(?:2D|3D|Cube)[ \t]+\w+[ \t]*;[ \t]*$")
+            .expect("RE_UNIFORM_SAMPLER valid")
+    });
+    RE_UNIFORM_SAMPLER.replace_all(glsl, "").to_string()
 }
 
 /// Resolve `sampler2D` function parameters (Shadertoy helper texture params).
@@ -234,19 +251,31 @@ fn resolve_sampler2d_parameters(glsl: &str) -> String {
                         while j < chars.len() && chars[j].is_whitespace() {
                             j += 1;
                         }
-                        if j < chars.len() && chars[j] == '(' {
-                            if let Some(close) = find_matching_paren(&chars, j) {
-                                let call_args_str: String = chars[j + 1..close].iter().collect();
-                                let call_args = split_args_balanced(&call_args_str);
-                                if let Some(arg) = call_args.get(idx) {
-                                    if arg.starts_with("iChannel") {
-                                        channel_name = arg.clone();
-                                    }
+                        if j < chars.len()
+                            && chars[j] == '('
+                            && let Some(close) = find_matching_paren(&chars, j)
+                        {
+                            // Skip definition heads (`)` followed by `{`)
+                            // and different-overload arities: only
+                            // same-signature call sites lose the
+                            // sampler parameter.
+                            let mut k = close + 1;
+                            while k < chars.len() && chars[k].is_whitespace() {
+                                k += 1;
+                            }
+                            let is_def_head = k < chars.len() && chars[k] == '{';
+                            let call_args_str: String = chars[j + 1..close].iter().collect();
+                            let call_args = split_args_balanced(&call_args_str);
+                            if !is_def_head && call_args.len() == parts.len() {
+                                if let Some(arg) = call_args.get(idx)
+                                    && arg.starts_with("iChannel")
+                                {
+                                    channel_name = arg.clone();
                                 }
                                 call_positions.push((scan, close + 1));
-                                scan = close + 1;
-                                continue;
                             }
+                            scan = close + 1;
+                            continue;
                         }
                     }
                     scan += 1;
@@ -360,10 +389,10 @@ pub fn parse_shadertoy_json(json_src: &str) -> Result<ShadertoyProgram, ParseErr
 
 /// Parse a raw GLSL string (no JSON wrapper) as a single Image pass.
 pub fn parse_json(src: &str) -> Result<ShadertoyProgram, ParseError> {
-    if src.trim_start().starts_with('{') {
-        if let Ok(p) = parse_shadertoy_json(src) {
-            return Ok(p);
-        }
+    if src.trim_start().starts_with('{')
+        && let Ok(p) = parse_shadertoy_json(src)
+    {
+        return Ok(p);
     }
     parse_shader(src)
 }
@@ -371,9 +400,10 @@ pub fn parse_json(src: &str) -> Result<ShadertoyProgram, ParseError> {
 /// Parse a shader source that may be JSON or raw GLSL. For raw GLSL, synth a single Image pass.
 pub fn parse_shader(src: &str) -> Result<ShadertoyProgram, ParseError> {
     if src.trim_start().starts_with('{') && src.contains("\"renderpass\"") {
-        if let Ok(p) = parse_shadertoy_json(src) {
-            return Ok(p);
-        }
+        // Detected as Shadertoy JSON: propagate the real per-pass parse
+        // error instead of silently retrying the whole JSON blob as raw
+        // GLSL (which reports a misleading offset-0 lex failure).
+        return parse_shadertoy_json(src);
     }
     let ichannels = detect_ichannels(src);
     let inputs: Vec<ShaderToyInput> = ichannels
@@ -414,12 +444,13 @@ pub fn detect_ichannels(src: &str) -> Vec<usize> {
     let mut out = Vec::new();
     let bytes = src.as_bytes();
     for i in 0..bytes.len().saturating_sub(9) {
-        if bytes[i] == b'i' && src[i..].starts_with("iChannel") {
-            if let Some(ch) = src[i + 8..].chars().next().and_then(|c| c.to_digit(10)) {
-                let n = ch as usize;
-                if n <= 9 && !out.contains(&n) {
-                    out.push(n);
-                }
+        if bytes[i] == b'i'
+            && src[i..].starts_with("iChannel")
+            && let Some(ch) = src[i + 8..].chars().next().and_then(|c| c.to_digit(10))
+        {
+            let n = ch as usize;
+            if n <= 9 && !out.contains(&n) {
+                out.push(n);
             }
         }
     }
@@ -469,11 +500,13 @@ mod tests {
             .unwrap();
         assert_eq!(helper.params.len(), 1, "sampler2D param should be removed");
         assert_eq!(helper.params[0].2, "uv");
-        assert!(prog.passes[0]
-            .program
-            .funcs
-            .iter()
-            .any(|f| f.name == "mainImage"));
+        assert!(
+            prog.passes[0]
+                .program
+                .funcs
+                .iter()
+                .any(|f| f.name == "mainImage")
+        );
     }
 
     #[test]
@@ -481,15 +514,44 @@ mod tests {
         let json = r#"{"ver":"0.1","renderpass":[{"name":"Image","type":"image","code":"vec4 helper(sampler2D tex, vec2 uv);\nvec4 helper(sampler2D tex, vec2 uv){ return texture(tex, uv); }\nvoid mainImage(out vec4 c, in vec2 p){ c = helper(iChannel0, p); }","inputs":[{"channel":0,"type":"texture","id":"t0"}],"outputs":[{"channel":0,"id":"x"}]}]}"#;
         let prog = parse_shadertoy_json(json).unwrap();
         assert_eq!(prog.passes[0].program.funcs.len(), 2);
-        assert!(prog.passes[0]
-            .program
-            .funcs
-            .iter()
-            .any(|f| f.name == "helper"));
-        assert!(prog.passes[0]
-            .program
-            .funcs
-            .iter()
-            .any(|f| f.name == "mainImage"));
+        assert!(
+            prog.passes[0]
+                .program
+                .funcs
+                .iter()
+                .any(|f| f.name == "helper")
+        );
+        assert!(
+            prog.passes[0]
+                .program
+                .funcs
+                .iter()
+                .any(|f| f.name == "mainImage")
+        );
+    }
+
+    #[test]
+    fn musicstream_input_is_preserved() {
+        // SoundCloud shaders declare `type: "musicstream"` with a numeric
+        // track id and a SoundCloud URL filepath. The host pipes its own
+        // audio into that channel; the frontend must keep the input
+        // metadata intact and treat it exactly like `mic`/`music`.
+        let json = r#"{"ver":"0.1","renderpass":[{"name":"Image","type":"image","code":"void mainImage(out vec4 fragColor, in vec2 fragCoord){ fragColor = vec4(texture(iChannel0, fragCoord / iResolution.xy).xyz, 1.0); }","inputs":[{"channel":0,"type":"musicstream","id":123456,"filepath":"https://soundcloud.com/example/some-track"}],"outputs":[{"channel":0,"id":"4dfGRr"}]}]}"#;
+        let prog = parse_shadertoy_json(json).unwrap();
+        let inputs = &prog.passes[0].inputs;
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(
+            inputs[0].type_, "musicstream",
+            "input type preserved verbatim"
+        );
+        assert_eq!(inputs[0].channel, 0);
+        assert!(
+            inputs[0].id.is_some(),
+            "numeric SoundCloud id must not break parsing"
+        );
+        assert_eq!(
+            prog.passes[0].ty, "image",
+            "the image pass itself is never skipped"
+        );
     }
 }

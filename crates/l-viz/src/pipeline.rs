@@ -9,9 +9,9 @@
 
 use hlsl_frontend as hfront;
 use hlsl_to_wgsl as hwgsl;
-use milk_ir::{from_preset, PresetIR};
+use milk_ir::{PresetIR, from_preset};
 use milk_parser::Preset;
-use nseel2_to_wgsl::{render_module, Pass};
+use nseel2_to_wgsl::{Pass, render_module};
 
 /// Outcome for a single transpiled code block.
 #[derive(Debug, Clone, PartialEq)]
@@ -59,20 +59,11 @@ fn naga_validate(wgsl: &str) -> Result<(), String> {
         .map_err(|e| format!("naga validate: {e:?}"))
 }
 
-/// Transpile one NS-EEL2 program to WGSL and naga-validate it.
+/// Transpile one NS-EEL2 program to WGSL and naga-validate it. Statements
+/// that fail to parse are dropped (per-equation fault tolerance, matching the
+/// CPU engine) instead of poisoning the block.
 fn nseel_block(id: &str, src: &str) -> BlockOutcome {
-    let program = match nseel2::parse(src) {
-        Ok(p) => p,
-        Err(e) => {
-            return BlockOutcome {
-                id: id.to_string(),
-                transpiled: false,
-                validated: false,
-                wgsl: None,
-                error: Some(format!("nseel2 parse: {e}")),
-            }
-        }
-    };
+    let (program, _warnings) = nseel2::parse_block_tolerant(src);
     let wgsl = match render_module(&[Pass {
         name: id.replace('.', "_"),
         program,
@@ -85,7 +76,7 @@ fn nseel_block(id: &str, src: &str) -> BlockOutcome {
                 validated: false,
                 wgsl: None,
                 error: Some(format!("codegen: {e}")),
-            }
+            };
         }
     };
     let vres = naga_validate(&wgsl);
@@ -114,7 +105,7 @@ fn hlsl_block(id: &str, body: &str) -> BlockOutcome {
                 validated: false,
                 wgsl: None,
                 error: Some(format!("hlsl parse: {e}")),
-            }
+            };
         }
     };
     let wgsl = match hwgsl::render_wgsl(&program) {
@@ -126,7 +117,7 @@ fn hlsl_block(id: &str, body: &str) -> BlockOutcome {
                 validated: false,
                 wgsl: None,
                 error: Some(format!("hlsl codegen: {e}")),
-            }
+            };
         }
     };
     let validated = naga_validate(&wgsl);
@@ -202,7 +193,7 @@ pub fn transpile(src: &str) -> Report {
                 parse_ok: false,
                 parse_error: Some(e.to_string()),
                 blocks: Vec::new(),
-            }
+            };
         }
     };
     let ir: PresetIR = from_preset(&preset);

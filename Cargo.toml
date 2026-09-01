@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
     "crates/milk-parser",
     "crates/nseel2",
@@ -7,6 +7,7 @@ members = [
     "crates/hlsl-frontend",
     "crates/hlsl-to-wgsl",
     "crates/milk-ir",
+    "crates/milkdrop-engine",
     "crates/glsl-frontend",
     "crates/glsl-to-wgsl",
     "crates/isf-frontend",
@@ -19,10 +20,10 @@ members = [
 
 [workspace.package]
 version = "0.1.0"
-edition = "2021"
-rust-version = "1.96"
-license = "MIT OR Apache-2.0"
-repository = "https://github.com/example/l-viz"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+repository = "https://github.com/p-viz/l-viz"
 
 [workspace.dependencies]
 # Shared across crates; each crate opts in with `X.workspace = true`.
@@ -33,6 +34,7 @@ nseel2-to-wgsl = { path = "crates/nseel2-to-wgsl" }
 hlsl-frontend = { path = "crates/hlsl-frontend" }
 hlsl-to-wgsl = { path = "crates/hlsl-to-wgsl" }
 milk-ir = { path = "crates/milk-ir" }
+milkdrop-engine = { path = "crates/milkdrop-engine" }
 glsl-frontend = { path = "crates/glsl-frontend" }
 glsl-to-wgsl = { path = "crates/glsl-to-wgsl" }
 isf-frontend = { path = "crates/isf-frontend" }
@@ -47,6 +49,7 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 insta = "1"
 regex = "1"
+zip = "2"
 
 [workspace.lints.clippy]
 all = "warn"

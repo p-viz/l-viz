@@ -50,6 +50,10 @@ pub enum Expr {
     Num(f64),
     /// Variable reference.
     Var(String),
+    /// A `;`-sequenced group of expressions inside call arguments — the
+    /// multi-statement arms of `if (cond, a; b, c)`. Evaluates each item in
+    /// order and yields the last value (EEL statement sequencing).
+    Block(Vec<Expr>),
     /// Unary application.
     Unary(UnOp, Box<Expr>),
     /// Binary application.

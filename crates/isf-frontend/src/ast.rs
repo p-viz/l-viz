@@ -1,8 +1,8 @@
 //! AST extensions and metadata structures for ISF (Interactive Shader Format 2.x).
 
 pub use glsl_frontend::ast::{
-    expr, pretty, AssignOp, BinOp, Decl, Expr, Function, Global, GlslProgram, RetTy, Stmt,
-    StructDef, StructField, Ty, UnOp,
+    AssignOp, BinOp, Decl, Expr, Function, Global, GlslProgram, RetTy, Stmt, StructDef,
+    StructField, Ty, UnOp, expr, pretty,
 };
 use serde::Deserialize;
 

@@ -1,0 +1,18 @@
+{
+  "ver": "0.1",
+  "info": { "id": "073-explicit-samplers", "name": "073-explicit-samplers", "username": "l-viz" },
+  "renderpass": [
+    {
+      "name": "Image",
+      "type": "image",
+      "code": "uniform samplerCube iChannel1;\nuniform sampler3D iChannel0;\nuniform samplerCube iChannel2;\nvoid mainImage(out vec4 fragColor, in vec2 fragCoord){ vec3 d = normalize(vec3(fragCoord.xy - 0.5 * iResolution.xy, 1.0)); fragColor = texture(iChannel1, d) + texture(iChannel2, d * 0.5) + texture(iChannel0, vec3(0.5)); }",
+      "inputs": [
+        { "channel": 0, "type": "volume", "id": "0", "filepath": "/media/a/27012b4eadd0c3ce12498b867058e4f717ce79e10a99568cca461682d84a4b04.bin" },
+        { "channel": 1, "type": "cubemap", "id": "XdX3zn", "filepath": "/media/a/488bd40303a2e2b9a71987e48c66ef41f5e937174bf316d3ed0e86410784b919.jpg" },
+        { "channel": 2, "type": "cubemap", "id": "4dX3zn", "filepath": "/media/a/550a8cce1bf403869fde66dddf6028dd171f1852f4a704a465e1b80d23955663.png" }
+      ],
+      "outputs": [{ "channel": 0, "id": "4dfGRr" }],
+      "description": "073: locally-compilable shaders carrying explicit uniform sampler declarations still parse and lower correctly"
+    }
+  ]
+}

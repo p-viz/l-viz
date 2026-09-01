@@ -5,7 +5,7 @@ use std::path::PathBuf;
 fn main() {
     let dir = std::env::args()
         .nth(1)
-        .unwrap_or_else(|| "shaders/full-shader-suite".to_string());
+        .unwrap_or_else(|| "shaders/milkdrop/test-shaders".to_string());
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
         .expect("read dir")
         .filter_map(Result::ok)

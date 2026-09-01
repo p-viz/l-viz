@@ -219,8 +219,8 @@ expression: json
   "main_wave": {
     "mode": 0.0,
     "scale": 1.0,
-    "alpha": 1.0,
-    "smoothing": 0.5,
+    "alpha": 0.8,
+    "smoothing": 0.75,
     "param": 0.0,
     "color": [
       0.0,

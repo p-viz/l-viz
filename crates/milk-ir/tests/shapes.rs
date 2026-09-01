@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use milk_ir::{from_preset, PresetIR, Shape};
+use milk_ir::{PresetIR, Shape, from_preset};
 use milk_parser::Preset;
 
 fn corpus_dir() -> PathBuf {
@@ -115,10 +115,11 @@ fn fixture_275_full_params() {
     assert_eq!(s.color, [0.9, 0.2, 0.4, 0.75]);
     assert_eq!(s.color2, [0.1, 0.9, 0.3, 0.25]);
     assert_eq!(s.border, [1.0, 1.0, 1.0, 0.05]);
-    assert!(s
-        .code
-        .frame
-        .contains("tex_zoom = tex_zoom + 0.1*sin(frame);"));
+    assert!(
+        s.code
+            .frame
+            .contains("tex_zoom = tex_zoom + 0.1*sin(frame);")
+    );
 }
 
 #[test]

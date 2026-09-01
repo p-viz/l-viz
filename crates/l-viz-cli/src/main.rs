@@ -1,5 +1,6 @@
 //! Command-line transpiler for `.milk` presets: single-file conversion with
-//! naga validation, and batch reports across a corpus (e.g. `full-shader-suite`).
+//! naga validation, and batch reports across a corpus (e.g. the curated
+//! `test-shaders` regression fixtures).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,7 +9,7 @@ use std::process::ExitCode;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
-use l_viz::{transpile, transpile_isf, transpile_shadertoy, Report};
+use l_viz::{Report, transpile, transpile_isf, transpile_shadertoy};
 
 #[derive(Parser)]
 #[command(
@@ -30,18 +31,20 @@ enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Transpile an ISF (Interactive Shader Format 2.x) `.fs` shader to WGSL.
+    /// Transpile an ISF (Interactive Shader Format 2.x) `.fs` shader (or a
+    /// `.zip` archive containing one) to WGSL.
     IsfTranspile {
-        /// Path to the .fs shader.
+        /// Path to the .fs shader (or .zip archive containing one).
         shader: PathBuf,
         /// Write the emitted WGSL module to this path.
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Batch report across every .milk file in a directory (default: full corpus).
+    /// Batch report across every .milk file in a directory (default: the
+    /// curated MilkDrop regression corpus).
     Report {
         /// Directory of .milk presets.
-        #[arg(default_value = "shaders/full-shader-suite")]
+        #[arg(default_value = "shaders/milkdrop/test-shaders")]
         dir: PathBuf,
         /// Write a detailed JSON report to this path.
         #[arg(long)]
@@ -63,15 +66,26 @@ enum Command {
     },
     /// Transpile a Shadertoy JSON shader to WGSL (Image pass).
     ShadertoyTranspile {
-        /// Path to the .json shader (or raw .glsl).
+        /// Path to the .json shader (or a .zip archive containing one).
         shader: PathBuf,
         /// Write the emitted WGSL module to this path.
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Batch report over every Shadertoy `.json` shader in a directory.
+    /// Dump the contract-targeted warp/composite/per-pixel WGSL for a .milk
+    /// preset (the modules a host renderer would build pipelines from).
+    Contract {
+        /// Path to the .milk preset.
+        preset: PathBuf,
+        /// Write `<stem>__{warp,composite,per_pixel}.wgsl` into this directory
+        /// instead of printing to stdout.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Batch report over every Shadertoy `.json` shader (loose or in a
+    /// `.zip` archive) in a directory.
     ShadertoyReport {
-        /// Directory tree of Shadertoy shaders (.json / .glsl).
+        /// Directory tree of Shadertoy shaders (.json / .zip).
         dir: PathBuf,
         /// Write a detailed JSON report to this path.
         #[arg(long)]
@@ -104,6 +118,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::ShadertoyTranspile { shader, out } => {
             shadertoy_transpile_single(&shader, out.as_deref())
         }
+        Command::Contract { preset, out } => contract_dump(&preset, out.as_deref()),
         Command::ShadertoyReport { dir, json } => shadertoy_run_report(&dir, json.as_deref()),
     }
 }
@@ -160,11 +175,10 @@ fn print_single_report(path: &Path, report: &Report) {
     }
 }
 
-/// Transpile and validate a single `.fs` ISF shader, optionally writing the
-/// emitted WGSL module to disk.
+/// Transpile and validate a single `.fs` ISF shader (loose or inside a `.zip`
+/// archive), optionally writing the emitted WGSL module to disk.
 fn isf_transpile_single(shader: &Path, out: Option<&Path>) -> Result<()> {
-    let text =
-        fs::read_to_string(shader).with_context(|| format!("reading {}", shader.display()))?;
+    let (_entry, text) = read_shader_text(shader, ".fs")?;
     let outcome = match transpile_isf(&text) {
         Ok(o) => o,
         Err(e) => return Err(anyhow::anyhow!("ISF transpile failed: {e}")),
@@ -190,14 +204,15 @@ fn isf_transpile_single(shader: &Path, out: Option<&Path>) -> Result<()> {
     }
 }
 
-/// Recursively collect ISF `.fs` shaders under `dir`.
+/// Recursively collect ISF `.fs` shaders (loose or inside `.zip` archives)
+/// under `dir`.
 fn collect_fs(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
         let entry = entry?;
         let path = entry.path();
         if path.is_dir() {
             collect_fs(&path, out)?;
-        } else if path.extension().is_some_and(|x| x == "fs") {
+        } else if path.extension().is_some_and(|x| x == "fs" || x == "zip") {
             out.push(path);
         }
     }
@@ -218,7 +233,15 @@ fn isf_run_report(dir: &Path, json: Option<&Path>) -> Result<()> {
         use std::sync::Mutex;
         let out = Mutex::new(Vec::new());
         files.into_par_iter().for_each(|f| {
-            let text = fs::read_to_string(&f).unwrap_or_default();
+            let text = match read_shader_text(&f, ".fs") {
+                Ok((_, t)) => t,
+                Err(e) => {
+                    out.lock()
+                        .unwrap()
+                        .push((f, false, false, Some(format!("read: {e:#}"))));
+                    return;
+                }
+            };
             let program = match isf_frontend::parse_shader(&text) {
                 Ok(p) => p,
                 Err(e) => {
@@ -294,8 +317,7 @@ fn isf_run_report(dir: &Path, json: Option<&Path>) -> Result<()> {
 }
 
 fn shadertoy_transpile_single(shader: &Path, out: Option<&Path>) -> Result<()> {
-    let text =
-        fs::read_to_string(shader).with_context(|| format!("reading {}", shader.display()))?;
+    let (_entry, text) = read_shader_text(shader, ".json")?;
     let outcome = transpile_shadertoy(&text)
         .map_err(|e| anyhow::anyhow!("Shadertoy transpile failed: {e}"))?;
     println!(
@@ -325,7 +347,7 @@ fn collect_shadertoy(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         let path = entry.path();
         if path.is_dir() {
             collect_shadertoy(&path, out)?;
-        } else if path.extension().is_some_and(|x| x == "json" || x == "glsl") {
+        } else if path.extension().is_some_and(|x| x == "json" || x == "zip") {
             out.push(path);
         }
     }
@@ -343,7 +365,15 @@ fn shadertoy_run_report(dir: &Path, json: Option<&Path>) -> Result<()> {
         use std::sync::Mutex;
         let out = Mutex::new(Vec::new());
         files.into_par_iter().for_each(|f| {
-            let text = fs::read_to_string(&f).unwrap_or_default();
+            let text = match read_shader_text(&f, ".json") {
+                Ok((_, t)) => t,
+                Err(e) => {
+                    out.lock()
+                        .unwrap()
+                        .push((f, false, false, Some(format!("read: {e}"))));
+                    return;
+                }
+            };
             let program = match shadertoy_frontend::parse_shader(&text) {
                 Ok(p) => p,
                 Err(e) => {
@@ -417,6 +447,46 @@ fn shadertoy_run_report(dir: &Path, json: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
+/// Read shader text from a loose file or from the first entry with `ext`
+/// inside a `.zip` archive (mirrors t-viz's `zip_loader::read_zip_entry`:
+/// first matching entry, UTF-8 lossy). Returns `(entry_name, text)`; for
+/// loose files the entry name is the file name.
+fn read_shader_text(path: &Path, ext: &str) -> Result<(String, String)> {
+    if path
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("zip"))
+    {
+        let file = fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let mut archive =
+            zip::ZipArchive::new(file).with_context(|| format!("reading {}", path.display()))?;
+        for i in 0..archive.len() {
+            let mut entry = archive
+                .by_index(i)
+                .with_context(|| format!("reading entry of {}", path.display()))?;
+            if entry.is_dir() || !entry.name().ends_with(ext) {
+                continue;
+            }
+            let name = entry.name().to_string();
+            let mut buf = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut buf)
+                .with_context(|| format!("reading {name} from {}", path.display()))?;
+            return Ok((name, String::from_utf8_lossy(&buf).into_owned()));
+        }
+        Err(anyhow::anyhow!(
+            "no '{ext}' entry found in {}",
+            path.display()
+        ))
+    } else {
+        let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        Ok((
+            path.file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            String::from_utf8_lossy(&bytes).into_owned(),
+        ))
+    }
+}
+
 fn naga_check(wgsl: &str) -> Result<(), String> {
     let module = naga::front::wgsl::parse_str(wgsl).map_err(|e| format!("wgsl parse: {e:?}"))?;
     let mut v = naga::valid::Validator::new(
@@ -426,6 +496,50 @@ fn naga_check(wgsl: &str) -> Result<(), String> {
     v.validate(&module)
         .map(|_| ())
         .map_err(|e| format!("naga validate: {e:?}"))
+}
+
+/// Dump the contract-targeted WGSL for a preset; each stage is naga-validated
+/// (mirroring the host gate) and written to `<dir>/<stem>__<stage>.wgsl` or
+/// printed with its validation status.
+fn contract_dump(preset: &Path, out_dir: Option<&Path>) -> Result<()> {
+    let bytes = fs::read(preset).with_context(|| format!("reading {}", preset.display()))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let out = l_viz::transpile_contract(&text)
+        .map_err(|e| anyhow::anyhow!("contract transpile failed: {e}"))?;
+
+    let stem = preset
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("preset")
+        .to_string();
+    let stages = [
+        ("warp", out.warp.as_deref()),
+        ("composite", out.composite.as_deref()),
+        ("per_pixel", out.per_pixel.as_deref()),
+    ];
+    if let Some(dir) = out_dir {
+        fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    for (stage, wgsl) in stages {
+        let Some(wgsl) = wgsl else { continue };
+        let status = match naga_check(wgsl) {
+            Ok(()) => "naga-valid".to_string(),
+            Err(e) => format!("NAGA-FAIL: {e}"),
+        };
+        println!("{stage}: {status}");
+        match out_dir {
+            Some(dir) => {
+                let path = dir.join(format!("{stem}__{stage}.wgsl"));
+                fs::write(&path, wgsl).with_context(|| format!("writing {}", path.display()))?;
+                println!("  wrote {}", path.display());
+            }
+            None => {
+                println!("----- {stage} -----");
+                println!("{wgsl}");
+            }
+        }
+    }
+    Ok(())
 }
 
 fn run_report(dir: &Path, json: Option<&Path>, limit: Option<usize>, verbose: bool) -> Result<()> {
@@ -550,4 +664,38 @@ fn run_report(dir: &Path, json: Option<&Path>, limit: Option<usize>, verbose: bo
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod zip_tests {
+    use super::*;
+
+    /// Write a minimal two-entry zip and verify `read_shader_text` extracts
+    /// the requested extension (first-match, mirroring t-viz's loader).
+    #[test]
+    fn reads_fs_entry_from_zip() {
+        let dir = std::env::temp_dir().join("l-viz-cli-zip-test");
+        fs::create_dir_all(&dir).unwrap();
+        let zip_path = dir.join("BitStreamer.zip");
+
+        let file = fs::File::create(&zip_path).unwrap();
+        let mut archive = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        archive.start_file("BitStreamer.fs", options).unwrap();
+        std::io::Write::write_all(&mut archive, b"shader_body { ret = vec3(0); }").unwrap();
+        archive.start_file("BitStreamer.vs", options).unwrap();
+        std::io::Write::write_all(&mut archive, b"void main() {}").unwrap();
+        archive.finish().unwrap();
+
+        let (entry, text) = read_shader_text(&zip_path, ".fs").unwrap();
+        assert_eq!(entry, "BitStreamer.fs");
+        assert!(text.contains("shader_body"));
+
+        // Loose files read straight through.
+        let loose = dir.join("loose.fs");
+        fs::write(&loose, b"shader_body { ret = vec3(0); }").unwrap();
+        let (entry, text) = read_shader_text(&loose, ".fs").unwrap();
+        assert_eq!(entry, "loose.fs");
+        assert!(text.contains("shader_body"));
+    }
 }

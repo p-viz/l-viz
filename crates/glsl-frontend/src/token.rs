@@ -65,6 +65,54 @@ pub enum Sym {
     RBracket,
 }
 
+impl Sym {
+    /// The literal source text of this punctuator.
+    pub fn text(self) -> &'static str {
+        match self {
+            Sym::LParen => "(",
+            Sym::RParen => ")",
+            Sym::LBrace => "{",
+            Sym::RBrace => "}",
+            Sym::Semi => ";",
+            Sym::Comma => ",",
+            Sym::Period => ".",
+            Sym::Question => "?",
+            Sym::Colon => ":",
+            Sym::Eq => "=",
+            Sym::Plus => "+",
+            Sym::Minus => "-",
+            Sym::Star => "*",
+            Sym::Slash => "/",
+            Sym::Percent => "%",
+            Sym::Amp => "&",
+            Sym::Pipe => "|",
+            Sym::Caret => "^",
+            Sym::Exclaim => "!",
+            Sym::Less => "<",
+            Sym::Greater => ">",
+            Sym::PlusEq => "+=",
+            Sym::MinusEq => "-=",
+            Sym::StarEq => "*=",
+            Sym::SlashEq => "/=",
+            Sym::PercentEq => "%=",
+            Sym::AmpAmp => "&&",
+            Sym::PipePipe => "||",
+            Sym::CaretCaret => "^^",
+            Sym::EqEq => "==",
+            Sym::NotEq => "!=",
+            Sym::LessEq => "<=",
+            Sym::GreaterEq => ">=",
+            Sym::ShiftL => "<<",
+            Sym::ShiftR => ">>",
+            Sym::PlusPlus => "++",
+            Sym::MinusMinus => "--",
+            Sym::Tilde => "~",
+            Sym::LBracket => "[",
+            Sym::RBracket => "]",
+        }
+    }
+}
+
 /// Errors produced while lexing.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LexError {

@@ -13,6 +13,8 @@ pub const BINDING_FEEDBACK: u32 = 3;
 pub const BINDING_SAMPLER: u32 = 24;
 pub const BINDING_MILKDROP_Q: u32 = 25;
 pub const BINDING_HUE: u32 = 26;
+pub const BINDING_GEOM_CONSTS: u32 = 31;
+pub const BINDING_WARP_FIELD: u32 = 35;
 
 /// iChannel `n`: texture at `4 + 2n`, sampler at `5 + 2n`.
 pub const fn ichannel_texture(n: u32) -> u32 {

@@ -3,4 +3,4 @@
 pub mod codegen;
 pub mod contract;
 
-pub use codegen::{render_contract_wgsl, render_wgsl, sanitize, FragmentKind, GenError};
+pub use codegen::{FragmentKind, GenError, render_contract_wgsl, render_wgsl, sanitize};

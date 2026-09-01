@@ -12,6 +12,8 @@ pub mod codegen;
 pub mod module;
 
 pub use codegen::{
-    expr, fmt_f32, render_per_pixel_contract_wgsl, render_statements, var_ref, GenError, Pass,
+    GenError, GeometryModuleInfo, Pass, ShapeGpuSpec, WaveGpuSpec, derive_frame_state_vars, expr,
+    fmt_f32, render_geometry_contract_wgsl, render_per_frame_and_vertex_contract_wgsl,
+    render_per_frame_contract_wgsl, render_per_pixel_contract_wgsl, render_statements, var_ref,
 };
 pub use module::render_module;

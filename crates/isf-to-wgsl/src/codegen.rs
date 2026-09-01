@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 pub use glsl_to_wgsl::{
-    sanitize, shape_of_ty, CustomUniformBlock, CustomUniformField, EntryConvention, GenError,
-    GlslConfig, Shape,
+    CustomUniformBlock, CustomUniformField, EntryConvention, GenError, GlslConfig, Shape, sanitize,
+    shape_of_ty,
 };
 use isf_frontend::ast::{IsfProgram, Ty};
 
@@ -127,6 +127,7 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         pass_index: last_pass_index,
         custom_uniform_block,
         channel_bindings,
+        channel_kinds: Default::default(),
     };
 
     glsl_to_wgsl::render_wgsl(&program.to_glsl(), &config)

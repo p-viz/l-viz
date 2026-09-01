@@ -3,20 +3,36 @@ source: crates/nseel2-to-wgsl/tests/fixture_wgsl.rs
 expression: "emit(\"105-per_frame_init.milk\")"
 ---
 struct Vars {
-    SPEED: f32,
     ib_r: f32,
+    speed: f32,
     time: f32,
 }
 
 @group(0) @binding(0)
 var<storage, read_write> vars: Vars;
 
+var<private> _rng_state: u32 = 0u;
+fn _rand_next() -> f32 {
+    _rng_state = _rng_state * 747796405u + 2891336453u;
+    let w = ((_rng_state >> ((_rng_state >> 28u) + 4u)) ^ _rng_state);
+    return f32(w & 0xffffffu) / 16777216.0;
+}
+fn _mb_read(_i: f32) -> f32 { return 0.0; }
+fn _gm_read(_i: f32) -> f32 { return 0.0; }
+
+fn _eel_pow(a: f32, b: f32) -> f32 {
+    if (a >= 0.0) { return pow(a, b); }
+    let r = round(b);
+    if (abs(r - b) > 1e-9) { return bitcast<f32>(0x7fc00000u); }
+    return select(pow(-a, b), -pow(-a, b), (r % 2.0) != 0.0);
+}
+
 fn pass_0_init() {
-    vars.SPEED = 10.0;
+    vars.speed = 10.0;
 }
 
 fn pass_1_frame() {
-    vars.ib_r = (0.7 + (0.4 * sin((vars.time * vars.SPEED))));
+    vars.ib_r = (0.7 + (0.4 * sin((vars.time * vars.speed))));
 }
 
 fn pass_2_pixel() {

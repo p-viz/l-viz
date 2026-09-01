@@ -1,0 +1,18 @@
+[package]
+name = "milkdrop-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "MilkDrop per-frame/per-vertex equation evaluation engine."
+
+[dependencies]
+evalexpr = "8.0"
+rand = "0.8"
+regex = "1"
+bytemuck = { version = "1.19", features = ["derive"] }
+tracing = "0.1"
+nseel2 = { path = "../nseel2" }
+
+[dev-dependencies]
+nseel2 = { path = "../nseel2" }

@@ -17,6 +17,9 @@ pub struct Decl {
     pub ty: Ty,
     pub name: String,
     pub init: Option<Expr>,
+    /// Array declarator size (`float3 inp[5]` → `Some(Num(5))`). The element
+    /// type is `ty`.
+    pub array_size: Option<Expr>,
 }
 
 /// A statement.
@@ -40,7 +43,7 @@ pub enum Stmt {
     For {
         init: Option<Box<Stmt>>,
         cond: Option<Expr>,
-        step: Option<Expr>,
+        step: Option<Box<Stmt>>,
         body: Box<Stmt>,
     },
     /// `do body while (cond);`.
@@ -236,7 +239,9 @@ fn stmt(s: &Stmt, depth: usize, out: &mut String) {
             }
             out.push_str("; ");
             if let Some(s) = step {
-                out.push_str(&expr(s));
+                let mut temp = String::new();
+                stmt(s, 0, &mut temp);
+                out.push_str(temp.trim());
             }
             out.push_str(") {\n");
             stmt(body, depth + 1, out);

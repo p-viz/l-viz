@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 
 use glsl_frontend::ast::GlslProgram;
 pub use glsl_to_wgsl::{
-    sanitize, shape_of_ty, CustomUniformBlock, CustomUniformField, EntryConvention, GenError,
-    GlslConfig, Shape,
+    ChannelKind, CustomUniformBlock, CustomUniformField, EntryConvention, GenError, GlslConfig,
+    Shape, sanitize, shape_of_ty,
 };
-use shadertoy_frontend::{detect_ichannels, ShadertoyPass, ShadertoyProgram};
+use shadertoy_frontend::{ShadertoyPass, ShadertoyProgram, detect_ichannels};
 
 /// Render WGSL for a single Shadertoy pass.
 pub fn render_pass_wgsl(pass: &ShadertoyPass) -> Result<String, GenError> {
@@ -18,11 +18,24 @@ pub fn render_pass_wgsl(pass: &ShadertoyPass) -> Result<String, GenError> {
     for ch in detect_ichannels(&pass.code) {
         channel_bindings.insert(format!("iChannel{ch}"), ch as u32);
     }
+    // Channel dimensionality follows the JSON input type: `cubemap` channels
+    // are cube-sampled (vec3 direction) and `volume` channels are 3D textures;
+    // everything else is a plain 2D texture.
+    let mut channel_kinds = BTreeMap::new();
+    for inp in &pass.inputs {
+        let kind = match inp.type_.as_str() {
+            "cubemap" => ChannelKind::Cube,
+            "volume" => ChannelKind::D3,
+            _ => ChannelKind::D2,
+        };
+        channel_kinds.insert(inp.channel as u32, kind);
+    }
     let config = GlslConfig {
         entry_convention: EntryConvention::MainImage,
         pass_index: pass.pass_index as f64,
         custom_uniform_block: None,
         channel_bindings,
+        channel_kinds,
     };
     glsl_to_wgsl::render_wgsl(&pass.program, &config)
 }
@@ -83,5 +96,52 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         assert!(wgsl.contains("@fragment"));
         assert!(wgsl.contains("fn fs_main"));
         assert!(validate(&wgsl).is_ok(), "wgsl:\n{wgsl}");
+    }
+
+    #[test]
+    fn cubemap_input_emits_cube_binding() {
+        let json = r#"{"ver":"0.1","renderpass":[{"name":"Image","type":"image","code":"void mainImage(out vec4 fragColor, in vec2 fragCoord){ vec3 d = normalize(vec3(fragCoord.xy, 1.0)); fragColor = texture(iChannel1, d); }","inputs":[{"channel":0,"type":"musicstream","id":123456,"filepath":"https://soundcloud.com/a/track"},{"channel":1,"type":"cubemap","id":"XdX3zn","filepath":"/media/a/488bd40303a2e2b9a71987e48c66ef41f5e937174bf316d3ed0e86410784b919.jpg"}],"outputs":[{"channel":0,"id":"4dfGRr"}]}]}"#;
+        let prog = parse_json(json).unwrap();
+        let wgsl = render_image_wgsl(&prog).unwrap();
+        assert!(
+            wgsl.contains("var tex_iChannel1: texture_cube<f32>;"),
+            "cubemap input must emit texture_cube binding:\n{wgsl}"
+        );
+        assert!(
+            !wgsl.contains(".rg)"),
+            "vec3 cube coord must not be truncated:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl:\n{wgsl}");
+    }
+
+    #[test]
+    fn volume_input_emits_3d_binding() {
+        let json = r#"{"ver":"0.1","renderpass":[{"name":"Image","type":"image","code":"void mainImage(out vec4 fragColor, in vec2 fragCoord){ vec2 uv = fragCoord / iResolution.xy; fragColor = texture(iChannel0, vec3(uv, fract(iTime))); }","inputs":[{"channel":0,"type":"volume","id":"0","filepath":"/media/a/27012b4eadd0c3ce12498b867058e4f717ce79e10a99568cca461682d84a4b04.bin"}],"outputs":[{"channel":0,"id":"4dfGRr"}]}]}"#;
+        let prog = parse_json(json).unwrap();
+        let wgsl = render_image_wgsl(&prog).unwrap();
+        assert!(
+            wgsl.contains("var tex_iChannel0: texture_3d<f32>;"),
+            "volume input must emit texture_3d binding:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl:\n{wgsl}");
+    }
+
+    #[test]
+    fn explicit_sampler_declarations_are_stripped() {
+        let src = r#"
+uniform samplerCube iChannel1;
+uniform sampler3D iChannel0;
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec3 d = normalize(vec3(fragCoord.xy, 1.0));
+    fragColor = texture(iChannel1, d) + texture(iChannel0, vec3(0.5));
+}
+"#;
+        let prog = parse_json(src).unwrap();
+        assert_eq!(prog.passes.len(), 1, "explicit declarations should parse");
+        let wgsl = render_image_wgsl(&prog).unwrap();
+        assert!(
+            !wgsl.contains("samplerCube") && !wgsl.contains("sampler3D"),
+            "GLSL sampler type names must not leak into WGSL:\n{wgsl}"
+        );
     }
 }

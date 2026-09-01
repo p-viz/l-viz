@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 pub use crate::config::{
-    CustomUniformBlock, CustomUniformField, EntryConvention, GlslConfig, Shape,
+    ChannelKind, CustomUniformBlock, CustomUniformField, EntryConvention, GlslConfig, Shape,
 };
 use glsl_frontend::ast::{
     AssignOp, BinOp, Expr, FuncParam, Function, Global, GlslProgram, RetTy, Stmt, StructDef, Ty,
@@ -476,6 +476,18 @@ fn ty_zero(ty: &Ty) -> String {
     }
 }
 
+/// Zero literal for a [`Shape`] (initialiser for ternary result temporaries).
+fn shape_zero(sh: &Shape) -> String {
+    match sh {
+        Shape::S => "0.0".to_string(),
+        Shape::V2 => "vec2f(0.0)".to_string(),
+        Shape::V3 => "vec3f(0.0)".to_string(),
+        Shape::V4 => "vec4f(0.0)".to_string(),
+        Shape::Mat(n) => ty_zero(&Ty::Mat(*n)),
+        Shape::Struct(name) => ty_zero(&Ty::Struct(name.clone())),
+    }
+}
+
 fn is_matrix(sh: &Shape) -> bool {
     matches!(sh, Shape::Mat(_))
 }
@@ -606,9 +618,15 @@ struct Env {
     entry_coord: Option<String>,
     /// Whether we are currently emitting inside the entry point (`fs_main`).
     is_entry: bool,
+    /// Per-channel dimensionality (channel index -> kind). Channels absent
+    /// from the map are plain 2D textures.
+    channel_kinds: BTreeMap<u32, ChannelKind>,
 }
 
 impl Env {
+    fn channel_kind(&self, ch: u32) -> ChannelKind {
+        self.channel_kinds.get(&ch).copied().unwrap_or_default()
+    }
     fn get(&self, name: &str) -> Shape {
         self.shapes.get(name).cloned().unwrap_or(Shape::S)
     }
@@ -751,10 +769,10 @@ fn member_shape(b: &Shape, field: &str, env: &Env) -> Shape {
     match b {
         Shape::Mat(_) => Shape::V4,
         Shape::Struct(name) => {
-            if let Some(sdef) = env.structs.get(name) {
-                if let Some(f) = sdef.fields.iter().find(|f| f.name == field) {
-                    return shape_of_ty(&f.ty);
-                }
+            if let Some(sdef) = env.structs.get(name)
+                && let Some(f) = sdef.fields.iter().find(|f| f.name == field)
+            {
+                return shape_of_ty(&f.ty);
             }
             Shape::S
         }
@@ -780,10 +798,26 @@ fn fmt_f32(x: f64) -> String {
     if !x.is_finite() {
         return "0.0".to_string();
     }
+    // GLSL treats out-of-range float literals as (±)inf at runtime; WGSL
+    // rejects them outright. Clamp to the f32 limit preserving sign so
+    // downstream arithmetic still saturates the same way.
+    let max = f32::MAX as f64;
+    if x.abs() > max {
+        let clamped = (x.signum() * max) as f32;
+        return format!("{clamped:e}");
+    }
     if x == x.trunc() && x.abs() < 1e15 {
         format!("{x:.1}")
     } else {
-        format!("{x}")
+        // A decimal string without '.' or an exponent would parse as a WGSL
+        // abstract *integer* (and overflow i32/u32 for large magnitudes).
+        // Always keep a fractional marker on integral-valued floats.
+        let s = format!("{x}");
+        if s.contains('.') || s.contains('e') || s.contains("inf") || s.contains("NaN") {
+            s
+        } else {
+            format!("{s}.0")
+        }
     }
 }
 
@@ -908,10 +942,10 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
                 // GLSL array `.length()`/`.length` -> WGSL array length literal.
                 // If the base is a known fixed-size array, emit its size; otherwise emit a
                 // conservative placeholder that keeps WGSL valid.
-                if let Expr::Var(n) = base.as_ref() {
-                    if let Some((len, _)) = env.arrays.get(n) {
-                        return Ok((format!("{len}.0"), Shape::S));
-                    }
+                if let Expr::Var(n) = base.as_ref()
+                    && let Some((len, _)) = env.arrays.get(n)
+                {
+                    return Ok((format!("{len}.0"), Shape::S));
                 }
                 return Ok(("9.0".to_string(), Shape::S));
             }
@@ -934,10 +968,10 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
                 ))
             } else {
                 let w = swizzle_field(field);
-                if is_swizzle_expr(base, env) {
-                    if let Some(merged) = merge_swizzle_chain(&b, &w) {
-                        return Ok((merged, sh));
-                    }
+                if is_swizzle_expr(base, env)
+                    && let Some(merged) = merge_swizzle_chain(&b, &w)
+                {
+                    return Ok((merged, sh));
                 }
                 Ok((format!("{b}.{w}"), sh))
             }
@@ -945,14 +979,14 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
         Expr::Index { base, index } => {
             // iChannelTime[0] is lowered to scalar `audio.time` via shadertoy preprocessing;
             // any residual indexing must be dropped to avoid `f32[i32(0)]` naga errors.
-            if let Expr::Var(n) = base.as_ref() {
-                if matches!(
+            if let Expr::Var(n) = base.as_ref()
+                && matches!(
                     n.as_str(),
                     "iTime" | "iChannelTime" | "iGlobalTime" | "TIME" | "iChannelTime0"
-                ) {
-                    let (b, _) = texpr(base, env)?;
-                    return Ok((b, Shape::S));
-                }
+                )
+            {
+                let (b, _) = texpr(base, env)?;
+                return Ok((b, Shape::S));
             }
             let (b, bsh) = texpr(base, env)?;
             let (idx, _) = texpr(index, env)?;
@@ -985,40 +1019,39 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
             // Decompose into per-component assignments via a temporary.
             if (is_swizzle_expr(lhs, env) || target.starts_with("frag_coord."))
                 && target.contains('.')
+                && let Some(dot) = target.rfind('.')
             {
-                if let Some(dot) = target.rfind('.') {
-                    let field = &target[dot + 1..];
-                    if is_swizzle(field) && field.chars().count() >= 2 {
-                        let wgsl_field = swizzle_field(field);
-                        let base = &target[..dot];
-                        // Determine swizzle shape from field length
-                        let sw_shape = match wgsl_field.len() {
-                            2 => Shape::V2,
-                            3 => Shape::V3,
-                            4 => Shape::V4,
-                            _ => tsh.clone(),
-                        };
-                        let value = if matches!(op, AssignOp::Eq) {
-                            coerce(rv, rsh, sw_shape.clone())
+                let field = &target[dot + 1..];
+                if is_swizzle(field) && field.chars().count() >= 2 {
+                    let wgsl_field = swizzle_field(field);
+                    let base = &target[..dot];
+                    // Determine swizzle shape from field length
+                    let sw_shape = match wgsl_field.len() {
+                        2 => Shape::V2,
+                        3 => Shape::V3,
+                        4 => Shape::V4,
+                        _ => tsh.clone(),
+                    };
+                    let value = if matches!(op, AssignOp::Eq) {
+                        coerce(rv, rsh, sw_shape.clone())
+                    } else {
+                        let rv2 = if is_matrix(&rsh) {
+                            rv
                         } else {
-                            let rv2 = if is_matrix(&rsh) {
-                                rv
-                            } else {
-                                coerce(rv, rsh, sw_shape.clone())
-                            };
-                            format!("({target} {} {rv2})", bin_sym(op))
+                            coerce(rv, rsh, sw_shape.clone())
                         };
-                        let tmp = env.next_swizzle_tmp();
+                        format!("({target} {} {rv2})", bin_sym(op))
+                    };
+                    let tmp = env.next_swizzle_tmp();
+                    env.hoist
+                        .borrow_mut()
+                        .push(format!("let {tmp}: {} = {value};", shape_wgsl(&sw_shape)));
+                    for (i, ch) in wgsl_field.chars().enumerate() {
                         env.hoist
                             .borrow_mut()
-                            .push(format!("let {tmp}: {} = {value};", shape_wgsl(&sw_shape)));
-                        for (i, ch) in wgsl_field.chars().enumerate() {
-                            env.hoist
-                                .borrow_mut()
-                                .push(format!("{base}.{ch} = {tmp}[{i}];"));
-                        }
-                        return Ok((target, tsh));
+                            .push(format!("{base}.{ch} = {tmp}[{i}];"));
                     }
+                    return Ok((target, tsh));
                 }
             }
             let rv = coerce(rv, rsh, tsh.clone());
@@ -1082,12 +1115,43 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
         Expr::Ternary { cond, t, f } => {
             let (ccv, ccsh) = texpr(cond, env)?;
             let c = scalarize(ccv, ccsh);
-            let (tv, ts) = texpr(t, env)?;
-            let (fv, fs) = texpr(f, env)?;
-            let to = max_shape(ts.clone(), fs.clone());
-            let tv = coerce(tv, ts, to.clone());
-            let fv = coerce(fv, fs, to.clone());
-            Ok((format!("select({fv}, {tv}, {c} != 0.0)"), to))
+            if !expr_has_side_effects(t) && !expr_has_side_effects(f) {
+                let (tv, ts) = texpr(t, env)?;
+                let (fv, fs) = texpr(f, env)?;
+                let to = max_shape(ts.clone(), fs.clone());
+                let tv = coerce(tv, ts, to.clone());
+                let fv = coerce(fv, fs, to.clone());
+                Ok((format!("select({fv}, {tv}, {c} != 0.0)"), to))
+            } else {
+                // Side-effecting branches (`cond ? a = x, b = y : z`) must
+                // keep GLSL's conditional execution: `select` evaluates both
+                // operands and hoisting alone would run every assignment
+                // unconditionally. Lower to an if/else statement sequence
+                // that stores the selected value into a fresh temporary.
+                let saved = std::mem::take(&mut *env.hoist.borrow_mut());
+                *env.hoist.borrow_mut() = Vec::new();
+                let (tv, ts) = texpr(t, env)?;
+                let mut t_lines = std::mem::take(&mut *env.hoist.borrow_mut());
+                let (fv, fs) = texpr(f, env)?;
+                let mut f_lines = std::mem::take(&mut *env.hoist.borrow_mut());
+                *env.hoist.borrow_mut() = saved;
+                let to = max_shape(ts.clone(), fs.clone());
+                let tv = coerce(tv, ts, to.clone());
+                let fv = coerce(fv, fs, to.clone());
+                let tmp = env.next_swizzle_tmp();
+                let mut lines = vec![
+                    format!("var {tmp}: {} = {};", shape_wgsl(&to), shape_zero(&to)),
+                    format!("if ({c} != 0.0) {{"),
+                ];
+                lines.append(&mut t_lines);
+                lines.push(format!("    {tmp} = {tv};"));
+                lines.push("} else {".to_string());
+                lines.append(&mut f_lines);
+                lines.push(format!("    {tmp} = {fv};"));
+                lines.push("}".to_string());
+                env.hoist.borrow_mut().extend(lines);
+                Ok((tmp, to))
+            }
         }
     }
 }
@@ -1187,10 +1251,10 @@ fn eval_const_expr(e: &Expr, env: &Env) -> Option<f64> {
 fn arr_len(e: &Option<Expr>, env: &Env) -> Option<u32> {
     let e = e.as_ref()?;
     // NAN sentinel from parser denotes unsized `[]` – caller handles inference.
-    if let Expr::Num(n) = e {
-        if n.is_nan() {
-            return None;
-        }
+    if let Expr::Num(n) = e
+        && n.is_nan()
+    {
+        return None;
     }
     let v = eval_const_expr(e, env)?;
     (v >= 0.0 && v <= u32::MAX as f64 && v.fract() == 0.0).then_some(v as u32)
@@ -1246,6 +1310,23 @@ fn ctor_ty(name: &str) -> Option<Ty> {
     }
 }
 
+/// Split an array-constructor callee name into its element type and optional
+/// explicit length: `float[]` -> `(float, None, None)`, `float[9]` ->
+/// `(float, Some(9), None)`, `float[N]` -> `(float, None, Some("N"))`.
+/// Returns `None` for plain constructor names.
+fn split_array_ctor(name: &str) -> Option<(&str, Option<usize>, Option<&str>)> {
+    let (elem, inner) = name.split_once('[')?;
+    let inner = inner.strip_suffix(']')?;
+    let inner = inner.trim();
+    if inner.is_empty() {
+        return Some((elem, None, None));
+    }
+    match inner.parse::<usize>() {
+        Ok(n) => Some((elem, Some(n), None)),
+        Err(_) => Some((elem, None, Some(inner))),
+    }
+}
+
 fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenError> {
     // IMG_* ISF pixel-access macros.
     if let Some(which) = match name {
@@ -1262,7 +1343,7 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             None => {
                 return Err(GenError::Internal(format!(
                     "{name} first arg must be an image name"
-                )))
+                )));
             }
         };
         let ch = channel_of_var(&img, env)
@@ -1285,7 +1366,7 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             None => {
                 return Err(GenError::Internal(format!(
                     "{name} first arg must be an image name"
-                )))
+                )));
             }
         };
         let ch = channel_of_var(&img, env)
@@ -1302,6 +1383,46 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             Shape::V2,
         ));
     }
+    if lower == "texelfetch" {
+        let img = match args.first().and_then(|a| match a {
+            Expr::Var(n) => Some(n.clone()),
+            _ => None,
+        }) {
+            Some(n) => n,
+            None => {
+                return Err(GenError::Internal(format!(
+                    "{name} first arg must be an image name"
+                )));
+            }
+        };
+        let ch = channel_of_var(&img, env)
+            .ok_or_else(|| GenError::UnknownVariable(format!("{img} (not an image input)")))?;
+        if env.channel_kind(ch) != ChannelKind::D2 {
+            return Err(GenError::Internal(format!(
+                "texelFetch is only supported on 2D channels (iChannel{ch} is {})",
+                env.channel_kind(ch).ty()
+            )));
+        }
+        let coord = args
+            .get(1)
+            .ok_or_else(|| GenError::Internal(format!("{name} needs a coordinate argument")))?;
+        let (u, ush) = texpr(coord, env)?;
+        let u_vec = coerce(u, ush, Shape::V2);
+        let lod = if args.len() >= 3 {
+            let (l, lsh) = texpr(&args[2], env)?;
+            let l = scalarize(l, lsh);
+            format!("i32(max(0.0, {l}))")
+        } else {
+            "0i".to_string()
+        };
+        let y_coord = format!(
+            "select(i32(audio.resolution.y) - 1 - i32(({u_vec}).y), i32(({u_vec}).y), i32(({u_vec}).y) < 2)"
+        );
+        return Ok((
+            format!("textureLoad(tex_iChannel{ch}, vec2<i32>(i32(({u_vec}).x), {y_coord}), {lod})"),
+            Shape::V4,
+        ));
+    }
     if matches!(
         lower.as_str(),
         "texture" | "texture2d" | "texture2dlod" | "texturelod" | "texture3d"
@@ -1314,7 +1435,7 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             None => {
                 return Err(GenError::Internal(format!(
                     "{name} first arg must be an image name"
-                )))
+                )));
             }
         };
         let ch = channel_of_var(&img, env)
@@ -1323,7 +1444,9 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             .get(1)
             .ok_or_else(|| GenError::Internal(format!("{name} needs a coordinate argument")))?;
         let (u, ush) = texpr(uv, env)?;
-        let u = coerce(u, ush, Shape::V2);
+        // Cube/volume channels sample with the vec3 direction/position as-is;
+        // 2D channels keep the historical vec2 coercion.
+        let u = coerce(u, ush, env.channel_kind(ch).coord_shape());
         if matches!(lower.as_str(), "texturelod" | "texture2dlod") && args.len() >= 3 {
             let (lod, lod_sh) = texpr(&args[2], env)?;
             let lod = scalarize(lod, lod_sh);
@@ -1335,6 +1458,35 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
         return Ok((
             format!("textureSample(tex_iChannel{ch}, samp_iChannel{ch}, {u})"),
             Shape::V4,
+        ));
+    }
+
+    // Array constructors: `vec3[](a, b, c)` / `float[9](1.0, ...)` /
+    // `vec3[2](a, b)` -> `array<elem, N>(...)`. The unsized `[]` form infers
+    // N from the argument count; the sized form carries its length through
+    // the callee name (literal or const ident).
+    if let Some((elem_name, explicit_len, len_ident)) = split_array_ctor(name)
+        && let Some(elem_ty) = ctor_ty(elem_name)
+    {
+        let elem_wgsl = ty_wgsl(&elem_ty);
+        let elem_sh = shape_of_ty(&elem_ty);
+        let n = explicit_len
+            .or_else(|| {
+                len_ident
+                    .and_then(|id| env.consts.get(id).copied())
+                    .map(|v| v.max(0.0) as usize)
+            })
+            .unwrap_or(args.len());
+        let mut parts = Vec::new();
+        for a in args {
+            let (s, sh) = texpr(a, env)?;
+            let coerced = coerce(s, sh, elem_sh.clone());
+            parts.push(coerced);
+        }
+        let body = parts.join(", ");
+        return Ok((
+            format!("array<{elem_wgsl}, {n}>({body})"),
+            shape_of_ty(&elem_ty),
         ));
     }
 
@@ -1868,6 +2020,17 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
                 a[0]
             )))
         }
+        "not" => {
+            // GLSL boolean-vector negation under the float-truthiness model:
+            // non-zero components -> 0.0, zero components -> 1.0.
+            let one_v = coerce("1.0".to_string(), Shape::S, common.clone());
+            let zero_v = coerce("0.0".to_string(), Shape::S, common.clone());
+            let zero_cmp = coerce("0.0".to_string(), Shape::S, common.clone());
+            Some(one(format!(
+                "select({one_v}, {zero_v}, ({} != {zero_cmp}))",
+                a[0]
+            )))
+        }
         "dfdx" | "ddx" | "dfdxfine" | "dfdxcoarse" => Some(one(format!("dpdx({})", a[0]))),
         "dfdy" | "ddy" | "dfdyfine" | "dfdycoarse" => Some(one(format!("dpdy({})", a[0]))),
         "fwidth" | "fw" => Some(one(format!("(abs(dpdx({})) + abs(dpdy({})))", a[0], a[0]))),
@@ -1883,6 +2046,23 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
         _ => None,
     };
     Ok(res)
+}
+
+/// Whether evaluating `e` performs assignments or increments (so its GLSL
+/// execution must stay conditional inside ternary branches).
+fn expr_has_side_effects(e: &Expr) -> bool {
+    match e {
+        Expr::Assign { .. } => true,
+        Expr::Unary {
+            op: UnOp::PreInc | UnOp::PostInc | UnOp::PreDec | UnOp::PostDec,
+            ..
+        } => true,
+        Expr::Binary { l, r, .. } => expr_has_side_effects(l) || expr_has_side_effects(r),
+        Expr::Ternary { cond, t, f } => {
+            expr_has_side_effects(cond) || expr_has_side_effects(t) || expr_has_side_effects(f)
+        }
+        _ => false,
+    }
 }
 
 fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
@@ -2023,10 +2203,10 @@ fn lvalue(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
                 Ok((format!("{b}.{w}"), sh))
             } else {
                 let w = swizzle_field(field);
-                if is_swizzle_expr(base, env) {
-                    if let Some(merged) = merge_swizzle_chain(&b, &w) {
-                        return Ok((merged, sh));
-                    }
+                if is_swizzle_expr(base, env)
+                    && let Some(merged) = merge_swizzle_chain(&b, &w)
+                {
+                    return Ok((merged, sh));
                 }
                 Ok((format!("{b}.{w}"), sh))
             }
@@ -2102,10 +2282,11 @@ fn emit_stmt(
             for d in decls {
                 // Local `const int N = <num>;` declarations feed array-size
                 // resolution (e.g. `vec3 colors[nColors];`).
-                if d.arr_len.is_none() && matches!(d.ty, Ty::Scalar) {
-                    if let Some(Expr::Num(n)) = &d.init {
-                        env.consts.insert(d.name.clone(), *n);
-                    }
+                if d.arr_len.is_none()
+                    && matches!(d.ty, Ty::Scalar)
+                    && let Some(Expr::Num(n)) = &d.init
+                {
+                    env.consts.insert(d.name.clone(), *n);
                 }
                 let tsh = shape_of_ty(&d.ty);
                 let ty = ty_wgsl(&d.ty);
@@ -2142,12 +2323,17 @@ fn emit_stmt(
                     env.arrays.insert(d.name.clone(), (len, tsh));
                     declared.insert(emit_name.clone());
                     let elem = ty_wgsl(&d.ty);
-                    // For unsized with init like `vec3[] cols = vec3[](a,b,c)`, we could emit `array<vec3f,3>(a,b,c)` but for validation
-                    // an empty array suffices; the initializer's values are ignored for naga purposes.
-                    let _ = writeln!(
-                        wgsl,
-                        "{indent}var {emit_name}: array<{elem}, {len}> = array<{elem}, {len}>();"
-                    );
+                    if let Some(init) = &d.init {
+                        let (v, _) = texpr(init, env)?;
+                        flush_hoist(env, wgsl, &indent);
+                        let _ =
+                            writeln!(wgsl, "{indent}var {emit_name}: array<{elem}, {len}> = {v};");
+                    } else {
+                        let _ = writeln!(
+                            wgsl,
+                            "{indent}var {emit_name}: array<{elem}, {len}> = array<{elem}, {len}>();"
+                        );
+                    }
                     continue;
                 }
                 match &d.init {
@@ -2191,10 +2377,19 @@ fn emit_stmt(
             if let Expr::Call { name, args } = e {
                 let (call_str, _) = tcall(name, args, env)?;
                 flush_hoist(env, wgsl, &indent);
+                // Voidness must come from the *resolved overload* (matched
+                // by emitted callee name), not blindly the first registered
+                // signature — `sphere(v2)` vs `sphere(v2, f, out v3, out v3)`
+                // overloads differ in return type.
+                let callee = call_str.split('(').next().unwrap_or("");
                 let is_void = env
                     .funcs
                     .get(name)
-                    .and_then(|s| s.first())
+                    .and_then(|sigs| {
+                        sigs.iter()
+                            .find(|sig| sig.emit == callee)
+                            .or_else(|| sigs.first())
+                    })
                     .map(|sig| sig.is_void)
                     .unwrap_or(false);
                 if is_void {
@@ -2262,33 +2457,31 @@ fn emit_stmt(
             // suffix is a valid GLSL swizzle (xyzw/rgba/stpq), not a float dot like `1.0`.
             if (is_swizzle_expr(lhs, env) || target.starts_with("frag_coord."))
                 && target.contains('.')
+                && let Some(dot) = target.rfind('.')
             {
-                if let Some(dot) = target.rfind('.') {
-                    let base = &target[..dot];
-                    let field = &target[dot + 1..];
-                    if is_swizzle(field) && field.chars().count() >= 2 {
-                        let wgsl_field = swizzle_field(field);
-                        let (rv, rsh) = texpr(rhs, env)?;
-                        let value = if matches!(op, AssignOp::Eq) {
-                            coerce(rv, rsh, tsh.clone())
+                let base = &target[..dot];
+                let field = &target[dot + 1..];
+                if is_swizzle(field) && field.chars().count() >= 2 {
+                    let wgsl_field = swizzle_field(field);
+                    let (rv, rsh) = texpr(rhs, env)?;
+                    let value = if matches!(op, AssignOp::Eq) {
+                        coerce(rv, rsh, tsh.clone())
+                    } else {
+                        let cur = target.clone();
+                        let rv2 = if is_matrix(&rsh) {
+                            rv
                         } else {
-                            let cur = target.clone();
-                            let rv2 = if is_matrix(&rsh) {
-                                rv
-                            } else {
-                                coerce(rv, rsh, tsh.clone())
-                            };
-                            format!("({cur} {} {rv2})", bin_sym(op))
+                            coerce(rv, rsh, tsh.clone())
                         };
-                        let tmp = env.next_swizzle_tmp();
-                        flush_hoist(env, wgsl, &indent);
-                        let _ =
-                            writeln!(wgsl, "{indent}let {tmp}: {} = {value};", shape_wgsl(&tsh));
-                        for (i, ch) in wgsl_field.chars().enumerate() {
-                            let _ = writeln!(wgsl, "{indent}{base}.{ch} = {tmp}[{i}];");
-                        }
-                        return Ok(());
+                        format!("({cur} {} {rv2})", bin_sym(op))
+                    };
+                    let tmp = env.next_swizzle_tmp();
+                    flush_hoist(env, wgsl, &indent);
+                    let _ = writeln!(wgsl, "{indent}let {tmp}: {} = {value};", shape_wgsl(&tsh));
+                    for (i, ch) in wgsl_field.chars().enumerate() {
+                        let _ = writeln!(wgsl, "{indent}{base}.{ch} = {tmp}[{i}];");
                     }
+                    return Ok(());
                 }
             }
             let (rv, rsh) = texpr(rhs, env)?;
@@ -2607,6 +2800,7 @@ fn emit_function(f: &Function, wgsl: &mut String, env: &Env) -> Result<(), GenEr
         entry_color: None,
         entry_coord: None,
         is_entry: false,
+        channel_kinds: env.channel_kinds.clone(),
     };
     let mut declared = BTreeSet::new();
     let mut param_copy = String::new();
@@ -2697,6 +2891,7 @@ pub fn render_wgsl(program: &GlslProgram, config: &GlslConfig) -> Result<String,
         entry_color: None,
         entry_coord: None,
         is_entry: false,
+        channel_kinds: config.channel_kinds.clone(),
     };
     for s in &program.structs {
         env.structs.insert(s.name.clone(), s.clone());
@@ -2764,10 +2959,10 @@ pub fn render_wgsl(program: &GlslProgram, config: &GlslConfig) -> Result<String,
         }
         // Handle sized, binary-size, and unsized `[]` (with init inference) arrays.
         let len = arr_len(&g.arr_len, &env).or_else(|| {
-            if let Some(Expr::Num(n)) = &g.arr_len {
-                if n.is_nan() {
-                    return inferred_arr_len(&g.init);
-                }
+            if let Some(Expr::Num(n)) = &g.arr_len
+                && n.is_nan()
+            {
+                return inferred_arr_len(&g.init);
             }
             None
         });
@@ -2856,19 +3051,19 @@ pub fn render_wgsl(program: &GlslProgram, config: &GlslConfig) -> Result<String,
     );
 
     // Custom uniform struct from config.
-    if let Some(block) = &config.custom_uniform_block {
-        if !block.fields.is_empty() {
-            let _ = writeln!(wgsl, "struct {} {{", block.struct_name);
-            for f in &block.fields {
-                let _ = writeln!(wgsl, "    {}: {},", sanitize(&f.name), f.wgsl_type);
-            }
-            let _ = writeln!(wgsl, "}}\n");
-            let _ = writeln!(
-                wgsl,
-                "@group({}) @binding({})\nvar<uniform> {}: {};\n",
-                block.group, block.binding, block.instance_name, block.struct_name
-            );
+    if let Some(block) = &config.custom_uniform_block
+        && !block.fields.is_empty()
+    {
+        let _ = writeln!(wgsl, "struct {} {{", block.struct_name);
+        for f in &block.fields {
+            let _ = writeln!(wgsl, "    {}: {},", sanitize(&f.name), f.wgsl_type);
         }
+        let _ = writeln!(wgsl, "}}\n");
+        let _ = writeln!(
+            wgsl,
+            "@group({}) @binding({})\nvar<uniform> {}: {};\n",
+            block.group, block.binding, block.instance_name, block.struct_name
+        );
     }
 
     // iChannel bindings.
@@ -2879,10 +3074,12 @@ pub fn render_wgsl(program: &GlslProgram, config: &GlslConfig) -> Result<String,
         }
     }
     for n in &chan_used {
+        let kind = env.channel_kind(*n);
         let _ = writeln!(
             wgsl,
-            "@group(0) @binding({}) var tex_iChannel{n}: texture_2d<f32>;",
-            crate::contract::ichannel_texture(*n)
+            "@group(0) @binding({}) var tex_iChannel{n}: {};",
+            crate::contract::ichannel_texture(*n),
+            kind.ty()
         );
         let _ = writeln!(
             wgsl,
@@ -3052,6 +3249,7 @@ void main() {
                 }],
             }),
             channel_bindings: BTreeMap::new(),
+            ..Default::default()
         };
         let wgsl = render_wgsl(&program, &config).unwrap();
         assert!(wgsl.contains("@fragment"));
@@ -3099,6 +3297,7 @@ void main() {
                 ],
             }),
             channel_bindings: BTreeMap::new(),
+            ..Default::default()
         };
         let wgsl = render_wgsl(&program, &config).unwrap();
         assert!(wgsl.contains("    level: i32,"), "integer -> i32:\n{wgsl}");
@@ -3110,6 +3309,177 @@ void main() {
         );
         assert!(wgsl.contains("f32(isf.warp)"), "bool read coerced:\n{wgsl}");
         assert!(wgsl.contains("isf.strength"), "float read direct:\n{wgsl}");
+        assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
+    }
+
+    #[test]
+    fn sized_scalar_array_ctor_initializes_typed_array() {
+        // Corpus regression (ItsAlmostPG "Fork reactive m ItsAlmostP 927",
+        // sgoelzer "reactive mic"): `float weights[9] = float[9](...)`
+        // previously collapsed to `f32(1.0, ..., 1.0)`.
+        let src = r#"
+void main() {
+    float weights[9] = float[9](1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0);
+    gl_FragColor = vec4(vec3(weights[2]), 1.0);
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let wgsl = render_wgsl(&program, &GlslConfig::default()).unwrap();
+        assert!(
+            wgsl.contains("var weights: array<f32, 9> = array<f32, 9>("),
+            "sized scalar array ctor:\n{wgsl}"
+        );
+        assert!(!wgsl.contains("f32(1.0,"), "no collapsed ctor:\n{wgsl}");
+        assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
+    }
+
+    #[test]
+    fn sized_vec_array_ctor_keeps_array_type() {
+        // Corpus regressions (bottelini "It is alive...with music 2",
+        // ttoome Mandara, willwombell orthotope): `vec3[2](a, b)`-style
+        // constructors collapsed to the element shape.
+        let src = r#"
+void main() {
+    vec3 lightPos[2] = vec3[2](vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));
+    vec2 offsets[4] = vec2[](vec2(0.0), vec2(1.0), vec2(2.0), vec2(3.0));
+    float s = lightPos[1].y + offsets[2].x;
+    gl_FragColor = vec4(s, s * 0.5, s * 0.25, 1.0);
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let wgsl = render_wgsl(&program, &GlslConfig::default()).unwrap();
+        assert!(
+            wgsl.contains("var lightPos: array<vec3f, 2> = array<vec3f, 2>("),
+            "sized vec3 array ctor:\n{wgsl}"
+        );
+        assert!(
+            wgsl.contains("var offsets: array<vec2f, 4> = array<vec2f, 4>("),
+            "unsized vec2 array ctor:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
+    }
+
+    #[test]
+    fn sized_array_ctor_with_const_ident_length() {
+        let src = r#"
+void main() {
+    const int N = 3;
+    vec2 pts[N] = vec2[N](vec2(0.0), vec2(1.0), vec2(2.0));
+    gl_FragColor = vec4(pts[N - 1].x + pts[0].y, 0.0, 0.0, 1.0);
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let wgsl = render_wgsl(&program, &GlslConfig::default()).unwrap();
+        assert!(
+            wgsl.contains("var pts: array<vec2f, 3> = array<vec2f, 3>("),
+            "const-ident sized array ctor:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
+    }
+
+    #[test]
+    fn ternary_with_comma_assignments_stays_conditional() {
+        // Corpus regression (P_Malin "Lava Planet"): golfed
+        // `f += o.y < T.x ? o = ..., c = ..., g = ... : g;` must keep the
+        // branch assignments conditional (WGSL select evaluates both sides).
+        let src = r#"
+void main() {
+    float f = 0.0;
+    float o = 1.0;
+    float c = 2.0;
+    float g = 3.0;
+    f += o < 4.0
+        ? o = 8.0, c = 9.0, g = g * 2.0
+        : g;
+    gl_FragColor = vec4(f, o, c, g);
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let wgsl = render_wgsl(&program, &GlslConfig::default()).unwrap();
+        let if_pos = wgsl.find("var _sw");
+        let assign_pos = wgsl.find("o = 8.0;");
+        let else_pos = wgsl.find("} else {");
+        assert!(
+            if_pos.is_some() && assign_pos.is_some() && else_pos.is_some(),
+            "side-effecting ternary lowers to hoisted if/else:\n{wgsl}"
+        );
+        assert!(
+            if_pos.unwrap() < assign_pos.unwrap() && assign_pos.unwrap() < else_pos.unwrap(),
+            "branch assignments live inside the if arm:\n{wgsl}"
+        );
+        assert!(
+            !wgsl.contains("f += select("),
+            "no select for the ternary value:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
+    }
+
+    #[test]
+    fn plain_ternary_still_emits_select() {
+        let src = r#"
+void main() {
+    float x = 1.0;
+    float y = x > 0.5 ? 2.0 : 3.0;
+    gl_FragColor = vec4(y);
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let wgsl = render_wgsl(&program, &GlslConfig::default()).unwrap();
+        assert!(
+            wgsl.contains("select(3.0, 2.0,"),
+            "plain ternary -> select:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
+    }
+
+    #[test]
+    fn bool_vector_not_intrinsic() {
+        // Corpus regression (xjorma "State of the art"): `all(not(cond))`.
+        let src = r#"
+void main() {
+    vec2 a = vec2(1.0, 0.0);
+    vec3 cond = vec3(a.x, a.y, 1.0);
+    float s = 1.0;
+    if (all(cond) || all(not(cond))) { s = -1.0; }
+    gl_FragColor = vec4(s, not(cond).x, cond.z, 1.0);
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let wgsl = render_wgsl(&program, &GlslConfig::default()).unwrap();
+        assert!(
+            wgsl.contains("select(vec3f(1.0), vec3f(0.0), (cond != vec3f(0.0)))"),
+            "not() lowers to component-wise negation:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
+    }
+
+    #[test]
+    fn void_overload_statement_call_is_bare() {
+        // Corpus regression (mrange "VDJ effects"): statement-level call of
+        // a void overload (`sphere(vec2, float)` vs
+        // `sphere(vec2, float, out vec3, out vec3)`) must not emit `_ = ...`.
+        let src = r#"
+float sphere(vec2 p, float r) {
+    return length(p) - r;
+}
+void sphere(vec2 p, float r, out vec3 sp, out vec3 sn) {
+    sp = vec3(p, 0.0);
+    sn = vec3(0.0, 1.0, 0.0);
+}
+void main() {
+    vec2 p = vec2(0.5);
+    vec3 sp = vec3(0.0);
+    vec3 sn = vec3(0.0);
+    sphere(p, 0.25, sp, sn);
+    gl_FragColor = vec4(sphere(p, 1.0), sp.xy, sn.x);
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let wgsl = render_wgsl(&program, &GlslConfig::default()).unwrap();
+        assert!(
+            !wgsl.contains("_ = sphere_o1("),
+            "void overload called as a statement emits no `_ =`:\n{wgsl}"
+        );
         assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
     }
 
@@ -3183,5 +3553,128 @@ void main() {
         let program = parse_shader(src).unwrap();
         let wgsl = render_wgsl(&program, &GlslConfig::default()).unwrap();
         assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
+    }
+
+    fn config_with_kind(name: &str, ch: u32, kind: ChannelKind) -> GlslConfig {
+        let mut channels = BTreeMap::new();
+        channels.insert(name.to_string(), ch);
+        let mut kinds = BTreeMap::new();
+        kinds.insert(ch, kind);
+        GlslConfig {
+            entry_convention: EntryConvention::MainImage,
+            channel_bindings: channels,
+            channel_kinds: kinds,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn cubemap_channel_emits_texture_cube_and_keeps_vec3_coord() {
+        let src = r#"
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec3 dir = normalize(vec3(fragCoord.xy, 1.0));
+    vec3 refl = dir * 2.0;
+    vec4 env = texture(iChannel0, dir);
+    vec4 lod = textureLod(iChannel0, refl, 2.0);
+    fragColor = env + lod;
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let config = config_with_kind("iChannel0", 0, ChannelKind::Cube);
+        let wgsl = render_wgsl(&program, &config).unwrap();
+        assert!(
+            wgsl.contains("var tex_iChannel0: texture_cube<f32>;"),
+            "cube declaration missing:\n{wgsl}"
+        );
+        assert!(
+            !wgsl.contains(".rg)"),
+            "vec3 cube coord must not be truncated to vec2:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl:\n{wgsl}");
+    }
+
+    #[test]
+    fn volume_channel_emits_texture_3d_and_samples_vec3() {
+        let src = r#"
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    vec4 v = texture(iChannel0, vec3(uv, fract(iTime)));
+    fragColor = v;
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let config = config_with_kind("iChannel0", 0, ChannelKind::D3);
+        let wgsl = render_wgsl(&program, &config).unwrap();
+        assert!(
+            wgsl.contains("var tex_iChannel0: texture_3d<f32>;"),
+            "3D declaration missing:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl:\n{wgsl}");
+    }
+
+    #[test]
+    fn default_channels_remain_texture_2d() {
+        let src = r#"
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    fragColor = texture(iChannel1, uv);
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let mut channels = BTreeMap::new();
+        channels.insert("iChannel1".to_string(), 1u32);
+        let config = GlslConfig {
+            entry_convention: EntryConvention::MainImage,
+            channel_bindings: channels,
+            ..Default::default()
+        };
+        let wgsl = render_wgsl(&program, &config).unwrap();
+        assert!(
+            wgsl.contains("var tex_iChannel1: texture_2d<f32>;"),
+            "default must stay 2D:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl:\n{wgsl}");
+    }
+
+    #[test]
+    fn texel_fetch_on_cube_or_volume_is_rejected() {
+        for kind in [ChannelKind::Cube, ChannelKind::D3] {
+            let src = r#"
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    fragColor = texelFetch(iChannel0, ivec2(1, 2), 0);
+}
+"#;
+            let program = parse_shader(src).unwrap();
+            let config = config_with_kind("iChannel0", 0, kind);
+            assert!(
+                render_wgsl(&program, &config).is_err(),
+                "texelFetch on {kind:?} channel must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn out_of_range_float_literals_are_clamped_to_f32_max() {
+        let src = r#"
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    float big = 100000000000000000000000000000000.0;
+    float small = -1.0e60;
+    fragColor = vec4(fract(big * 1e-30), fract(small * 1e-30), 0.0, 1.0);
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let wgsl = render_wgsl(&program, &GlslConfig::default()).unwrap();
+        // Large integral-valued floats must carry a fractional marker so
+        // naga parses them as floats, not abstract integers...
+        assert!(
+            wgsl.contains("100000000000000000000000000000000.0"),
+            "integral float literal must keep a '.0' suffix:\n{wgsl}"
+        );
+        // ...and magnitudes beyond f32 clamp to the limit.
+        assert!(
+            wgsl.contains("3.4028235e38"),
+            "oversized literal clamps:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl must naga-validate:\n{wgsl}");
     }
 }

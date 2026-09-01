@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use milk_parser::{join_sources, BlockKind, Preset};
+use milk_parser::{BlockKind, Preset, join_sources};
 
 use crate::model::{MainWave, PresetIR, Shaders, Shape, ShapeCode, Wave, WaveCode};
 
@@ -65,8 +65,9 @@ fn main_wave(p: &Preset) -> MainWave {
     MainWave {
         mode: fnum(p, "nWaveMode").unwrap_or(0.0),
         scale: fnum(p, "fWaveScale").unwrap_or(1.0),
-        alpha: fnum(p, "fWaveAlpha").unwrap_or(1.0),
-        smoothing: fnum(p, "fWaveSmoothing").unwrap_or(0.5),
+        // MilkDrop2 CState::Default() values.
+        alpha: fnum(p, "fWaveAlpha").unwrap_or(0.8),
+        smoothing: fnum(p, "fWaveSmoothing").unwrap_or(0.75),
         param: fnum(p, "fWaveParam").unwrap_or(0.0),
         color: color(p, "wave"),
         position: position(p, "wave"),
@@ -157,7 +158,8 @@ fn shape(p: &Preset, idx: u32) -> Shape {
     ];
     let edge = [
         shapecode_fnum(p, idx, "r2").unwrap_or(0.0),
-        shapecode_fnum(p, idx, "g2").unwrap_or(0.0),
+        // MilkDrop's baked default for the edge green channel is 1.0.
+        shapecode_fnum(p, idx, "g2").unwrap_or(1.0),
         shapecode_fnum(p, idx, "b2").unwrap_or(0.0),
         shapecode_fnum(p, idx, "a2").unwrap_or(0.0),
     ];

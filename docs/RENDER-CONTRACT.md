@@ -4,9 +4,10 @@ Status: **FROZEN** — decisions confirmed; both consumers implement to this.
 
 ## 1. Purpose
 
-Single, canonical, format-agnostic contract that **webgpu-milk** (and future
-ISF / Shadertoy frontends) produce and any **host renderer** (t-viz today)
-provides at runtime. Freezing this contract lets:
+Single, canonical, format-agnostic contract that **l-viz** (née *webgpu-milk*;
+the name appears in older entries below) and future **ISF / Shadertoy
+frontends** produce and any **host renderer** (t-viz today) provides at
+runtime. Freezing this contract lets:
 
 - a host renderer stay unchanged while the *frontends* move to wgsl-in;
 - MilkDrop / ISF / Shadertoy share one uniform struct, one binding layout, one
@@ -32,6 +33,519 @@ Per-frame / per-vertex / wave / shape NS-EEL2 math:
 - **Later (codegen-canonical goal):** migrate per-frame/vertex/wave/shape to
   WGSL compute *against the same contract*, retiring the CPU MathEngine
   equation evaluation. MathEngine stays as a fallback path until visual parity.
+
+### 2.1 P1 landed (2026-08-24): per-frame → WGSL compute
+
+The first compute migration step exists end-to-end:
+
+- The CPU equation engine cluster moved out of the t-viz app into the
+  host-agnostic [`crates/milkdrop-engine`] crate (re-exported via the `l-viz`
+  facade). It is the golden reference for parity checking and remains the
+  runtime authority for geometry/waves/shapes.
+- `nseel2-to-wgsl::render_per_frame_contract_wgsl` emits a
+  `@compute @workgroup_size(1)` module targeting `Uniforms` @0 + Q storage @25;
+  the `l-viz::render_milkdrop_per_frame_wgsl` facade composes seeding from
+  `milkdrop_engine::defaults` + preset params.
+- Semantics matched to the CPU engine: only q-vars carry state across frames —
+  the nine warp-relevant standard params (`dx..rot`) are re-seeded to baked
+  preset/default values each dispatch (slots 32–40 are outputs consumed by the
+  warp fragment pass, never next-frame inputs). `per_frame_init` stays
+  host-side; its results bake into the initial Q contents.
+- Parity gate: `t-viz/tests/milkdrop_gpu_per_frame.rs` dispatches the GPU
+  module frame-by-frame against the CPU engine and asserts the full 44-f32 Q
+  block matches (≤1e-4) at intermediate and final snapshots.
+- Known deviations (documented in the emitter): `rand()` → 0.0,
+  `loop()/while()` bodies evaluate once, megabuf inert, non-standard user
+  variables do not persist across frames on the GPU path.
+- **Evaluator consolidation landed (2026-08-24):** `nseel2` now matches the
+  production engine's semantics — real `loop()`/`while()` iteration with a
+  500k cap, megabuf/gmem storage, the full builtin set (`band/bxor/shr/shl/
+  b2n/inv/mod`, bitwise `bor`, logical `bnot`, epsilon `equal`,
+  `sigmoid = 1/(1+e^(-xy))`), `$pi/$e/$phi` constants, and `>0` truthiness
+  for `if`. The cross-evaluator parity suite
+  (`crates/milkdrop-engine/tests/eel_parity.rs`) pins both evaluators to
+  identical results; parity also surfaced engine fixes (Boolean conditions
+  in `if`, `bxor`, call-form `megabuf()/gmegabuf()` reads).
+- Megabuffers are live on the GPU per-frame path: bindings 27 (`megabuf`,
+  per-instance) and 28 (`gmegabuf`, global), 16384 slots each, indexed with
+  the engine's round/clamp rule. `rand()` uses a PCG-style hash seeded from
+  `rand_frame` — since the RNG unification this is the SAME algorithm and
+  seeding as the CPU (`nseel2::PcgRand`); see the 2026-08-26 quick-win
+  entry below.
+- Host wiring landed (`t-viz/src/vis/milkdrop_effect.rs`): the loader
+  generates the per-frame compute module alongside `transpile_contract`
+  output (cached as `ShaderSource::cached_per_frame_wgsl`), and
+  `MilkDropEffect` builds a dedicated compute BGL/pipeline/bind group over
+  the SAME uniform + Q buffers by default (post 2026-08-27;
+  `T_VIZ_GPU_PER_FRAME=0` forces legacy CPU fallback) — the flag is now
+  opt-out for tests/diagnostics. Each frame's update() then submits one
+  dispatch after the CPU writes — the Q storage ends the frame holding the
+  GPU result while the CPU engine remains authoritative for
+  geometry/waves/shapes. Gate: `t-viz/tests/milkdrop_p1_gate.rs` (flag
+  on → pipeline active + dispatch smoke; `0`/`false`/`off` → inactive
+  legacy path).
+- **MathEngine→nseel2 swap complete (2026-08-24):** the production engine's
+  evaluation internals now run on the nseel2 AST/interpreter — one expression
+  substrate feeds the CPU engine, the parity harness, and the WGSL codegen.
+  `parse_program_block` preserves per-equation fault tolerance (a bad
+  equation is dropped with a warning, never poisoning its block), and
+  `eval_program_chained` reproduces the old child-over-parent scoping for
+  custom waves/shapes (reads fall through to shared inputs; writes stay
+  instance-local). Identifiers are lowercased at lex time (EEL
+  case-insensitivity), so mixed-case presets resolve correctly end-to-end.
+- Remaining GPU deviations: none — the deep-expression `loop`/`while`
+  degradation was closed by the batch below (see 2026-08-27 entry);
+  statement-level, assignment-sink, discarded-sub-expression *and* now
+  arithmetic-nested forms all lower to real bounded loops.
+  *(rand-sequence divergence was removed by the RNG unification;
+  cross-frame user-variable divergence was removed by binding 34.)*
+- **P2/P3 geometry compute landed (2026-08-24):** `render_geometry_contract_wgsl`
+  emits a contract-shaped geometry compute module for custom shapes:
+  bindings 29 (vertex stream `array<f32>`, 6 floats/vertex), 30 (draw plan
+  authored by the host from the CPU draw list), 31 (dynamic consts:
+  aspectx/y, t-vars), 32 (persistent per-instance shape state). Per-shape
+  exec functions seed baked `shapecode_*` fields, load/store instance state,
+  run the program, and emit the triangle fan + border + thick-outline
+  stream in exact CPU order. The facade
+  (`l_viz::render_milkdrop_geometry_wgsl`) derives seeds/state-var sets from
+  preset params and program analysis, naga-validates, and returns buffer
+  sizing. Host wiring: loader caches `cached_geometry_wgsl` +
+  `cached_geometry_state_slots`; `MilkDropEffect` builds pipeline/bind group
+  by default (post 2026-08-27; `T_VIZ_GPU_PER_FRAME=0` forces CPU fallback)
+  and dispatches after per-frame Q in one submission. Gate:
+  `t-viz/tests/milkdrop_geometry_golden.rs` — GPU shape vertex stream vs
+  CPU engine over 6 frames with state accumulation, borders, thick outline,
+  multiple instances (≤1e-3 tolerance).
+- **P2/P3 status (2026-08-24):** shapes are fully on GPU (above). The
+  remaining flip — custom-wave audio sampling and the builtin wave — is
+  designed and scoped: binding 33 `wave_data: array<f32, 2048>`
+  ([bins_l][bins_r][wave_l][wave_r]) uploaded from EngineAudio each frame;
+  per-wave exec functions with baked `wavecode_N_*` seeds, sequential
+  sample+smooth+per-point loop (single-invocation, exact CPU semantics),
+  persistent wave state via a `wave_state` buffer; builtin wave as a
+  hand-written WGSL port of all 16 modes (fixed math, no EEL); motion
+  vectors as parametric line emission. `GeomDrawSource` plumbing landed in
+  the engine so hosts can build plan entries for every generator kind.
+  *(Superseded by the 2026-08-25 entries below — wave state shares
+  binding 32, and all four generators plus the fallback-only flip have
+  since landed.)*
+- Next session: implement the four pieces above against the proven pattern,
+  then flip the CPU engine to fallback-only (now default post 2026-08-27;
+  `T_VIZ_GPU_PER_FRAME=0` forces legacy CPU path).
+- **P2/P3 wave compute infrastructure landed (2026-08-24):** `WaveGpuSpec`
+  added to the geometry module codegen — custom waves emit `wave_exec_N`
+  functions with audio sampling (from `wave_data` @33), forward/backward
+  smoothing, per-point program execution, and persistent wave state. Plan
+  slots 4-7 select wave entries.
+- **P2/P3 facade composition + host audio upload landed (2026-08-25):**
+  custom waves are now end-to-end on the GPU geometry pass.
+  - Facade (`render_milkdrop_geometry_wgsl`) takes per-slot `WavePrograms`
+    (per_frame + per_point sources) and composes `WaveGpuSpec`s from
+    `wavecode_N_*` params: baked seeds
+    (r/g/b/a/x/y/samples/sep/scaling/smoothing), state vars derived as
+    (referenced idents − seeds − readonly), `bspectrum` baked, and the CPU
+    rule *mode 0 ⇒ dots* folded into `busedots`.
+  - Emitted `wave_exec_N` bodies were corrected to exact CPU semantics:
+    bins-vs-waveform regions of `wave_data` selected by `bspectrum`
+    ([bins_l][bins_r][wave_l][wave_r]), signed offset clamping
+    (`max(0, (512−sc)/2 ∓ sep/2)`), forward/backward smoothing with
+    `mix1 = sqrt(smoothing·0.98)` / `mix2 = 1−mix1`, normalization
+    `mult = scaling · fwavescale · (spectrum ? 0.15 : 0.004·128)` with
+    `fwavescale` read from `geom_consts[2]`, and plan base vertices
+    converted to f32 offsets (`×6`). Per-point readonly inputs
+    (`sample`/`value1`/`value2`) are declared through the sanitizer
+    (`sample` is a WGSL reserved word).
+  - **Binding layout note:** wave state shares binding 32 — wave blocks are
+    appended after all shape blocks in the same storage buffer — keeping the
+    module at 8 storage buffers (the default
+    `max_storage_buffers_per_shader_stage`). Binding 33 is declared only
+    when waves exist, so shape-only modules keep the previous interface.
+  - Host: loader passes wave programs and caches the module;
+    `MilkDropEffect` binds 33, uploads `[bins_l][bins_r][wave_l][wave_r]`
+    from `EngineAudio` every frame, uploads `fwavescale` post-per-frame, and
+    extends the draw plan with slots 4..8 using `GeomDrawSource` attribution
+    — which is now 1:1 with draw calls (shape border/thick-outline calls
+    previously went untagged, misaligning zip-based consumers).
+  - Gate: `t-viz/tests/milkdrop_geometry_golden.rs` now covers the wave
+    region too — ramped stereo waveform through smoothing + scaling,
+    cross-frame `sw` state accumulation, and a per-point program mixing
+    `value1/value2/sample` with persistent state (≤1e-3). Also fixed a
+    latent env-var race in `milkdrop_p1_gate.rs` (parallel test threads).
+- **Full P3 + CPU fallback-only flip landed (2026-08-25):** every custom
+  geometry generator now runs on the GPU by default (post 2026-08-27;
+  `T_VIZ_GPU_PER_FRAME=0` forces CPU fallback).
+  - Builtin wave: hand-written WGSL port (`BUILTIN_WAVE_WGSL`) of all 16
+    modes — fixed math, no EEL: `clip_waveform_edges` clipping,
+    Catmull-Rom upsampling (2n−1), scaling + spatial IIR over
+    `wave_data`, per-mode bodies including the resolution-dependent
+    sample counts and the texsize alpha ladders (modes 2/3/5). Plan slot
+    8; one entry per smoothed range (modes 7/10/11 emit two).
+  - Motion vectors: hand-written port (`MOTION_VECTORS_WGSL`), plan slot
+    9. Warp displacements read dx/dy/cx/cy/zoom/rot directly from Q
+    storage slots 32..40 — the same post-per-frame values the CPU context
+    holds — so runtime-modified warp params stay exact.
+  - Consts (@31) layout extended: `[3]=resolution_w [4]=resolution_h`
+    plus a builtin-wave block `[16..40)` and motion-vector block
+    `[40..49)` uploaded post-per-frame from live context params
+    (fallback chains like wave_brighten→bmaximizewavecolor resolved
+    host-side). Also fixes an off-by-one: t1..t8 now read at [8..16) on
+    both sides.
+  - Binding @29 is now the SAME buffer the render graph draws from
+    (VERTEX|STORAGE usage) — GPU output lands in the draw buffer with no
+    copy-back pass; in dual mode the CPU upload simply precedes it on the
+    queue timeline.
+  - CPU fallback-only flip: when (a) no program assigns a structure-
+    bearing parameter (shape sides/border_a/thickoutline, wave samples),
+    (b) every enabled custom slot has a composed program, and (c) the
+    projected stream fits the 65536-vertex capacity, `update()` skips CPU
+    geometry evaluation entirely and synthesizes draw calls + plan from
+    baked parameters and live context queries. Any other case keeps the
+    proven dual path (CPU authoritative, kernel overwrites its ranges).
+    Introspection: `geometry_gpu_authoritative()`. Gate coverage: the
+    golden-diff now compares the ENTIRE stream — shapes, custom waves,
+    builtin wave (mode 0 over the ramped waveform), motion vectors
+    (driven by per-frame-updated zoom in Q storage) — ≤1e-3; the P1 gate
+    smoke-runs five flipped frames through real update().
+- **Per-vertex folded into the per-frame dispatch (2026-08-25):** the last
+  MathEngine equation evaluation on the hot path is retired by default
+  (post 2026-08-27; `T_VIZ_GPU_PER_FRAME=0` forces CPU fallback). MilkDrop's
+  `per_vertex_*` block is evaluated
+  inside the per-frame compute module (`render_per_frame_and_vertex_
+  contract_wgsl`; the facade takes it as a third argument) — once, at the
+  representative center vertex, exactly matching the CPU engine's D-02
+  semantics: x/y = 0.5, rad/ang derived from the post-per-frame center
+  offset scaled by aspect, q vars + nine warp params seeded from the just-
+  stored Q storage, program run, then the nine warp slots stored back.
+  Untouched names hold their seeded values, so the unconditional store is
+  identical to the CPU's assigned-only propagation into context. The mesh
+  itself remains the static fullscreen quad (uploaded once at init), and
+  `update()` skips `generate_warp_mesh` entirely whenever the per-frame
+  pipeline is active — its context side effects are now GPU-side. If the
+  per-vertex block fails to compose, the whole per-frame module degrades to
+  the CPU path (log-and-skip), preserving exactness. Gate: the P1
+  golden-diff fixture now carries `per_vertex_*` equations; the CPU
+  reference runs `run_per_frame` + `generate_warp_mesh` before each
+  snapshot, and the full 44-f32 Q block matches ≤1e-4 over 8 frames.
+- **Textured custom shapes landed (2026-08-25):** `shapecode_N_textured`
+  is now live on both paths (it was previously parsed and discarded).
+  - Vertex stream widened to 8 floats/vertex: [x,y,r,g,b,a,u,v]. Untextured
+    generators emit uv = [0,0]; textured shape fills emit per-vertex UVs
+    computed from the vertex's NDC offset to the shape center, rotated by
+    `tex_ang`, scaled by `tex_zoom` and re-centered at 0.5 — identical
+    formula in the CPU engine and the GPU kernel (post-per-frame
+    `tex_ang`/`tex_zoom` values; a program assigning `textured` itself is
+    treated as structure-mutating and disables the fallback-only flip).
+  - Render side: two new pipelines (`shape_fill_textured[_additive]`)
+    sample the feedback texture (@3 + sampler @24, contract bindings) with
+    interpolated UVs and multiply by vertex color. All geometry pipelines
+    share one bind group layout so draws interleave without rebinding; the
+    group lives behind an Arc<Mutex<>> handle refreshed by
+    `recreate_milkdrop_bind_groups` whenever the feedback view changes.
+  - Plan slots / draw counts are unchanged (textured affects only pipeline
+    selection and UV emission); the flip-mode synthesizer picks the baked
+    textured variant. Gate: the golden-diff fixture now sets
+    `textured=1 tex_zoom=1.3 tex_ang=0.7` and compares the full 8-float
+    stream — positions, colors AND UVs — GPU ≡ CPU ≤1e-3.
+- **MilkDrop-fidelity pass landed (2026-08-26):** end-to-end audit against
+  MilkDrop2 (`vis_milk2`) + projectM sources fixed a batch of parse/codegen/
+  math divergences. Both CPU engine and WGSL kernels changed together, so
+  golden-diff parity holds throughout.
+  - EEL substrate: `;`-sequenced statements inside call arguments now parse
+    into `Expr::Block` (the multi-statement `if(cond, a;b, c)` idiom) instead
+    of flattening into extra arguments; `if`/`loop`/`while` accept blocks;
+    `assign(target, value)` (variable or megabuf slot) is a real builtin;
+    `shl/shr` clamp shift counts (debug panics); evaluation is TOLERANT per
+    top-level statement (`eval_program[_chained]_tolerant`) — an eval error
+    skips one statement instead of aborting the block, matching codegen.
+    Whole-corpus effect: 95 presets that silently lost their entire
+    per-frame/per-pixel block now run with ZERO statement-level errors.
+  - Statement-level `if` lowers to real WGSL `if/else` (branch assignments
+    store, untaken branch lazy) instead of `select()`; `exec2..5` emit their
+    earlier arguments as statements so stores survive; `assign(...)` stores.
+  - Q semantics matched to MilkDrop2: `per_frame_init` results are captured
+    and q1..q32 RE-SEED from them at the start of every frame, both paths
+    (`q_values_after_init_code` parity). GPU modules bake the init values as
+    literals; hosts compose via the new
+    `render_milkdrop_per_frame_wgsl_with_init(per_frame, per_frame_init,
+    params, per_vertex)` facade (the old entry point resets Q to zero).
+    Presets using q-accumulators now restart each frame, as in MilkDrop2.
+  - Builtin-wave parameter aliases fixed: preset `fWaveParam` reaches
+    `fwavenwaveparam`/`wave_mystery`, preset `bWaveDots` reaches
+    `bwaveusedots`/`wave_useddots`, and the per-frame spellings
+    (`wave_mystery/wave_usedots/wave_thick/wave_additive/wave_brighten`)
+    override the baked flags (first-present-wins).
+  - Custom-shape geometry matches MilkDrop's marked conventions: corners
+    rotated by `ang + PI/4`, radius used directly (the erroneous ×2 is gone),
+    textured UVs computed per corner as `0.5 ± 0.5·cos/sin(tex_ang + PI/4 +
+    t·2π)/tex_zoom` (U scaled by aspectY) instead of position-offset×zoom.
+    Identical formulas in CPU `evaluate_shapes` and the shape exec kernels.
+  - Builtin wave mode 0 closes its circle (1/(n−1) angle step + duplicated
+    vertex 0 → smoothed count 481), and the GPU kernel's mode 5 regained the
+    cross-product terms matching the CPU port.
+  - Custom waves tessellate like `SmoothWave`: line waves emit 2n−1 vertices
+    (Catmull-Rom over positions; midpoints carry the left point's color),
+    dots stay unsmoothed — CPU and `wave_exec_N` alike. **Consumer note:**
+    draw counts for non-dot custom waves double (samples → 2·samples−1);
+    dual-mode plans derive from CPU draw calls automatically, flip-mode
+    synthesizers must use the same formula. Builtin circle counts likewise
+    become 2n−1+1 after smoothing.
+  - Rewriter drops whole-RHS-commented equations (`lhs = //…`) instead of
+    emitting malformed `assign_megabuf` calls; per-vertex exec declares its
+    program's user variables (fixes naga failures on scratch names).
+- **P1 fidelity batch landed (2026-08-26, afternoon):** three more
+  reference-parity fixes across CPU engine + WGSL kernels.
+  - Builtin-wave alpha matches `DrawWave` exactly now: wave color is clamped
+    to [0,1] before processing; mode 1 gets its ×1.25 boost; and
+    modulate-alpha-by-volume multiplies by the UNCLAMPED
+    `(vol-start)/(end-start)` ratio then clamps — loud passages push alpha
+    toward 1 instead of holding stale values, and mode 3 participates like
+    every other mode.
+  - `rand(x)` returns a random INTEGER in `[0, x)` (EEL "random integer
+    modulo x"), both in the interpreter and in emitted WGSL
+    (`floor(_rand_next() * x)`); sequences remain deterministic via seeds,
+    and still differ between CPU xorshift and GPU PCG by design.
+  - Motion vectors rebuilt to `DrawMotionVectors` conventions: inset grid at
+    `(i+0.25)/(n+frac+0.25−1)` with fractional mv_x/mv_y folded into the
+    denominator (counts clamped 64×48, fractions clamped [0,1]), mv_dx adds
+    while mv_dy SUBTRACTS, out-of-range vectors collapse to zero-length
+    segments (pair count stays mx·my so GPU plan synthesis stays exact),
+    trails point AGAINST the flow (where the pixel came from), sub-texel
+    trails stretch to one texel of resolution_w, and positions map straight
+    to NDC without aspect correction.
+- **P2 robustness + defaults sweep landed (2026-08-26, evening):**
+  - `pow()` lowers to an `_eel_pow` helper in every module prelude — C
+    `powf` parity for negative bases (odd integer exponents flip sign,
+    fractional exponents yield canonical NaN) instead of WGSL's
+    undefined-behavior `pow`. The literal `-1` fast path is unchanged.
+  - Megabuf capacity is now a shared constant: `nseel2::MEGABUF_SLOTS`
+    (= 16384) and the GPU `_mb_idx` clamp to the SAME range, so indices
+    beyond 16k behave identically on both paths instead of the CPU silently
+    supporting a larger space. Hosts wanting more slots should raise both
+    together.
+  - Per-frame / geometry compute entries warm the PCG RNG one step after
+    XOR-seeding from `rand_frame`, so an all-zero seed still advances
+    instead of emitting zeros forever.
+  - Defaults aligned to MilkDrop2's `CState::Default()` across all three
+    layers (IR builder, CPU engine read-time fallbacks, facade seed
+    composition): `fWaveAlpha` 0.8, `fWaveSmoothing` 0.75, wavecode
+    `sep` 0 / `smoothing` 0.5, shapecode center r1/g0/b0/a1, edge
+    r0/g1/b0/a0 (independent defaults — secondaries no longer fall back to
+    the center color), `border_a` 0.1.
+- **t-viz host migration landed (2026-08-26):** the production loader now
+  composes per-frame modules via `render_milkdrop_per_frame_wgsl_with_init`
+  (init Q-reset literals baked; both golden gates re-baselined), and a new
+  shared `generate_milkdrop_compute_modules` helper regenerates the P1/P3
+  modules on CACHED-WGSL reloads too — registry/prefetch/hot-reload reuse no
+  longer silently drops the compute pipelines. Flip-mode synthesizer formulas
+  updated to the new kernel semantics (line waves tessellate to 2n−1, dots
+  unchanged; builtin circle raw 241 → smoothed 481; motion vectors clamp
+  64×48 and always emit mx·my collapsed-or-real pairs), shape bake fallback
+  `border_a` raised to MilkDrop's 0.1, and megabuf bindings @27/@28 sized
+  from `milkdrop_engine::nseel2::MEGABUF_SLOTS` instead of a local literal.
+  Full t-viz suite + all three GPU gates (per-frame golden-diff, geometry
+  golden, P1 flip gate) pass on hardware.
+- Remaining beyond P3: none for the equation hot path — per-frame,
+  per-vertex, custom waves, custom shapes, builtin wave and motion vectors
+  all execute against the contract on the GPU behind the flag, with the
+   CPU MathEngine retained as the flag-off authority and parity reference.
+   Known remaining fidelity gaps vs MilkDrop2: **none** — every
+   equation-level deviation is now closed. **Pixel warping** is
+   mesh-equivalent via the `warp_field` when a per_vertex program is
+   present (D-02(A) fragment sampling at `uv` through `geom_consts[31]`
+   flag `[49]`); the analytic `q_vars` warp when no per_vertex program
+   exists is the correct fallback, not a deviation. **Deep-expression
+   `loop`/`while`** — the last `call()`-position degradation — is now
+   closed by hoisting to real bounded loops (see 2026-08-27 entry);
+   statement-level, assignment-sink, discarded-sub-expression, and
+   arithmetic-nested forms all iterate for real. *(The motion-vector
+   PROPAGATION half of the D-02 coupling was closed by the warp-field
+   batch; the pixel-warp half by D-02(A); the texsize-ladder form and
+   `fshader` gating gaps by the quick-win batch; the
+   `progress`/`frame` approximation by the timeline amendment;
+   cross-frame user-var persistence by the persistent-state batch.)*
+- **Fidelity quick-win batch landed (2026-08-26, night):** three
+  reference-parity fixes across the evaluator stack; full suites + all three
+  GPU gates green.
+  - RNG unification: `nseel2::PcgRand` is now THE `rand` implementation —
+    interpreter, legacy evalexpr parity context, and every emitted WGSL
+    prelude draw identical sequences from identical seeds (LCG step
+    `x·747796405+2891336453`, xor-shift-high hash, `(w & 0xffffff)/2^24`
+    units). Seeds pack the GPU's per-frame random words (`hi` = bit pattern
+    of `rand_frame.x`, `lo` = `.y`; XOR-folded plus one warm-up step so an
+    all-zero seed still advances). New `MathEngine::reseed_rand` mirrors the
+    modules' per-dispatch reseeding; t-viz update() calls it before
+    per-frame evaluation and again before custom geometry, so dual mode's
+    CPU draws match the kernel overwrites bit-for-bit. The P1 golden-diff
+    fixture now EXERCISES rand (a direct draw and a megabuf-accumulated
+    one) instead of avoiding it, and `eel_parity` asserts cross-evaluator
+    sequence equality.
+  - `assigned_variables` now counts `assign(<ident>, …)` call targets as
+    writes; new facade helper `program_assigns_any(src, names)` exposes the
+    scan to hosts. The t-viz loader disables the fallback-only flip when the
+    per-frame program writes `fshader`: flip mode skips CPU evaluation, so
+    the computed value never reaches the geom_consts[39] upload — such
+    presets stay dual-path, where the builtin-wave kernel already gates on
+    that const live. (This also corrects the earlier claim that the GPU
+    baked `fshader` at composition time: composition-time emission only
+    honors the STATIC preset value.)
+  - Builtin-wave texsize alpha multipliers use MilkDrop2's exact-match
+    switches on both paths (`texsize ∈ {256,512,1024,2048}`, default
+    otherwise), replacing projectM's ≤-ladder form.
+- **Timeline contract amendment landed (2026-08-26, late):** `progress` and
+  `frame` are now REAL host-written inputs instead of approximations — the
+  last item on the fidelity-gap list that had a designed fix.
+  - Part A: `progress: f32` @84, `frame: u32` @88 (former padding; total
+    size 304 and all frozen offsets unchanged). MilkDrop2 semantics:
+    `frame` counts frames since preset start (1-based), `progress` ramps
+    0→1 over the preset duration and clamps.
+  - Host: t-viz `ShaderUniforms` gained the two fields (`_ichan_pad`
+    shrunk to 4 bytes); `MilkDropEffect` owns the timeline state — start
+    time captured on first update(), duration defaults to the 15 s
+    auto-advance interval (`set_preset_duration` to override) — and feeds
+    the same progress to the CPU engine via the new
+    `MathEngine::set_progress`, which seeds it into the context next to
+    `frame`.
+  - Consumers: per-frame module, folded per-vertex exec, the per-pixel
+    fragment module, and the geometry kernel's readonly table now read
+    `uniforms.progress` / `uniforms.frame` directly (the old
+    `fract(time)` / `time·fps` stand-ins are gone); `progress` joined the
+    readonly ident sets so wave/shape programs no longer treat it as
+    persistent state. Warp/composite HLSL shaders still have no timeline
+    source (unchanged behavior; revisit opportunistically).
+  - Gate: the P1 golden-diff fixture drives deterministic progress/frame
+    values through both paths and adds `q5 = sin(progress·2π)·0.05` +
+    `q6 = frame·0.001` equations (≤1e-4 over 8 frames).
+- **Real loops + persistent user state landed (2026-08-26, night):** the two
+  remaining evaluator deviations are closed; the last documented GPU
+  divergence is the deep-expression loop degradation noted above.
+  - Bounded real `loop()`/`while()`: statement-level calls, assignment
+    sinks (`x = loop(n, …)`), parser-form `loop (n, …; …)`, and nested
+    control flow inside loop/branch bodies all lower to REAL WGSL loops
+    with `Interpreter` iteration parity — non-finite/negative counts
+    degrade to one pass, counts truncate and clamp to
+    `MAX_LOOP_ITERATIONS` (500k), `while` re-checks its condition each pass
+    with `> 0` truthiness under the same cap. Store builtins in tail
+    position (`loop(n, megabuf[i] = megabuf[i] + rand(k);)`) evaluate their
+    value exactly ONCE per iteration via a temp — no duplicated draws.
+    Only a loop nested inside an arithmetic expression still degrades to a
+    single body evaluation.
+  - Persistent user variables (binding @34): `derive_frame_state_vars`
+    selects user names that per-frame/per-vertex programs ASSIGN (minus
+    standard params/q-vars); they load from / store to a `frame_state`
+    storage buffer instead of re-seeding every dispatch, mirroring the CPU
+    engine's context scope. Shared names use one slot across both blocks.
+    The facade's new `compose_milkdrop_per_frame_module` returns
+    `{wgsl, state_vars, state_init}` (old entry points delegate); binding
+    34 is declared ONLY when state exists so simple presets keep the
+    previous interface. Host: loader caches the init values
+    (`cached_per_frame_state`), the effect creates the buffer at pipeline
+    build and binds it conditionally.
+  - Gates: the P1 golden-diff fixture now exercises a parser-form `loop()`
+    accumulating four `rand(5)` draws into megabuf, a `while()` with
+    per-iteration body, a cross-frame accumulator var (`perst`, catching
+    any persistence breakage), and a shared/reset state var — CPU ≡ GPU
+    ≤1e-4 over 8 frames on hardware; facade tests naga-validate both the
+    loop module and the binding-34 interface; codegen unit tests pin the
+    bounded-loop lowering in both renderer families.
+- **Warp displacement field + bilinear motion-vector propagation landed
+  (2026-08-26, afternoon):** MilkDrop2's mesh propagation replaces the
+  pointwise analytic flow for motion vectors — the last coupled artifact
+  of the D-02 static-quad decision that had a GPU-exact fix.
+  - CPU engine: `warp_mesh::generate_warp_field` is the `GenerateWarpMesh`
+    analogue — when a per-vertex program exists the engine runs it at
+    every node of a 32×24 grid (`WARP_FIELD_NX/NY`, `WARP_FIELD_FLOATS =
+    1536`) with reads chaining to the live `context` and writes staying
+    node-local, then stores the first-order warp flow (`flow =
+    dx+dxc·(zoom−1)−dyc·rot`, `dy+dyc·(zoom−1)+dxc·rot`) from the EVOLVED
+    `dx/dy/cx/cy/zoom/rot` values. `motion_vectors::sample_warp_field`
+    bilinearly interpolates that field at `(fx,fy)` in UV space (border
+    clamp, `floor`-gated indices, two-lerp). `evaluate_motion_vectors`
+    now takes `warp_field: Option<&[f32]>` — `Some(field)` → bilinear
+    lookup, `None`/short → analytic fallback — and `MathEngine` retains
+    the last field in `warp_field: Vec<f32>` (`take_warp_field()` for
+    host upload; empty when no per-vertex program).
+  - GPU per-frame module: binding 35 `warp_field: array<f32>` is declared
+    ONLY when the preset has a per-vertex program. The old
+    `_per_vertex_exec()` is refactored into `_per_vertex_run(x,y)` (same
+    center-vertex semantics — `dcx=x−cx`, `dcy=y−cy` — now reusable) plus
+    a private `_pv_nine: array<f32,9>` staging the evolved nine, and a
+    new `_per_vertex_field_fill()` that loops `j in 0..24, i in 0..32`,
+    calls `_per_vertex_run(fx,fy)`, computes the same first-order flow
+    into `warp_field[(j*32+i)*2]`/`+1`. `cs_main` now stores the 44 Q
+    slots, calls `_per_vertex_run(0.5,0.5)` + restores the nine into
+    `q_vars[32..40]`, then calls `_per_vertex_field_fill()` — so the
+    single per-frame dispatch produces both the Q block and the field.
+  - GPU geometry kernel: `geom_consts` doc now reserves `[49]` as the
+    field-validity flag and `[64..1600)` as the field (1536 floats,
+    32×24×2). `motion_vectors_exec` reads the same bilinear path as the
+    CPU: when `geom_consts[49] >= 0.5` it loads the four surrounding
+    nodes, lerps `du/dv` in both axes; otherwise the analytic
+    `dx+(fx−cxp)*(zoom−1)…` stands in. Node layout and clamping match
+    `sample_warp_field` bit-for-bit.
+  - Host wiring: the geometry consts storage buffer grows `64 → 1600`
+    floats and is now CREATED once and SHARED — the per-frame module
+    aliases its tail as binding 35 at byte offset 256 (= float 64) so
+    `warp_field[0]` maps to `consts[64]`. `MilkDropEffect` detects
+    `wgsl.contains("@binding(35)")` into `per_frame_writes_warp_field`;
+    per-frame BGL/BG add binding 35 at that offset only when present
+    (geometry stage stays at the 8-storage-buffer default limit by
+    keeping the field out of its layout). Update order: per-frame
+    dispatch (fills field) → geometry dispatch (samples it) in one
+    submission. Dual mode uploads the CPU-built field + sets `consts[49]=1`
+    and `queue.write_buffer(consts, 256, field)`; flip mode keeps the
+    GPU-computed field (`consts[49]=1`, region NOT overwritten); no
+    per-vertex program → flag 0 and kernel uses the analytic fallback.
+  - Gates: both golden fixtures now exercise per-vertex-VARYING fields —
+    the P1 per-frame golden carries `warp/zoom/dx` equations that make
+    the per-vertex flow diverge from the center value, and the geometry
+    golden's motion-vector vertices assert bilinear field sampling; CPU
+    ≡ GPU ≤1e-4 / ≤1e-3 on hardware. Full l-viz + t-viz suites green.
+- **D-02(A) fragment warp field sampling landed (2026-08-27):** the
+  analytic `q_vars` warp in `hlsl-to-wgsl` is now mesh-equivalent when a
+  per_vertex program is present. The fragment warp shader declares
+  `geom_consts: array<f32>` @31 (same 1600-float buffer bound to the
+  fragment warp/composite BGL) and, when `geom_consts[49] >= 0.5`,
+  bilinearly samples the 32x24 `warp_field` at `uv` (`31.0/23.0`,
+  `floor`-gated, two-lerp) to obtain `flow` and computes
+  `uv = uv - flow` plus uniform `warp`/`sx`/`sy` post-steps — the
+  inverse of the field's forward flow — otherwise it falls back to the
+  analytic `q_vars[34..40]` path. Host: `BINDING_GEOM_CONSTS=31` added
+  to `create_base_layout_entries(has_milkdrop)` (`FRAGMENT|COMPUTE`,
+  `read_only`) and to both MilkDrop warp/composite BGs
+  (  `bind_group::recreate_bind_groups_milkdrop`); `MilkDropEffect` owns
+  `geom_consts_buffer: Option<wgpu::Buffer>` (1600 floats, `STORAGE`) and
+  shares it with the per-frame alias @35 (offset 256) and the geometry
+  compute BGL. `hlsl-to-wgsl/src/contract.rs` exports the new bindings;
+  `hlsl-to-wgsl/src/codegen.rs` emits the fragment-stage field sampling.
+- **Deep-expression loop/while hoisting landed (2026-08-27):** the last
+  `call()`-position degradation is closed — both renderer families
+  (`vars.*` and `q_vars` local) now hoist `loop`/`while` nested deep
+  inside arithmetic expressions (`x + loop(3, a=a+1)*2`, `y = sin(loop(...))`)
+  to a preceding `var _hoist_N: f32 = 0.0;` + real bounded WGSL loop
+  (`render_loop_call_*` with sink `_hoist_N`) that stores its final tail
+  value, and the original call site is replaced with `_hoist_N`. Helpers
+  `hoist_deep_loops_*`/`expr_hoisted_*` walk `Binary`/`Unary`/`Assign`/
+  `Block`/`MegabufWrite` trees (skipping `if`/`exec` branches where
+  statement-level lowering already applies) and `var_ref` now returns
+  `_hoist_N` directly for the hoisted temp (not `vars._hoist_N`). Patches
+  `render_assign_stmt*`, `render_branch_body*`, `render_discard_*`,
+  `render_stmt_list*`, and store tails so the hoisted loop is emitted
+  before the statement that uses it; iteration parity (cap 500k,
+  truncation, one-pass degradation for non-finite/negative counts, `while`
+  `>0` truthiness, `rand()` single-evaluation via temp) is preserved.
+  Deviation notes in `codegen.rs:19` updated; `codegen_unit` now asserts
+  deep-arithmetic hoisting (`y = 1 + loop(3, x=x+1)` → `var _hoist_*` +
+  `loop { ... }` + `vars.y = (1.0 + _hoist_*)`).
+- **GPU path promotion to default (2026-08-27):** the `T_VIZ_GPU_PER_FRAME`
+  gate is removed — `MilkDropEffect::gpu_per_frame_enabled()` now returns
+  `true` by default and `0`/`false`/`off` is the opt-out for
+  diagnostics/tests (`t-viz/tests/milkdrop_p1_gate.rs` updated to
+  `set_var("T_VIZ_GPU_PER_FRAME","0")` for the `inactive_when_flag_off`
+  case). `g-viz` re-lifted via `patch = { path = "../l-viz/crates/l-viz"
+  }` and `cargo check --workspace` clean for `l-viz`/`t-viz`/`g-viz`.
+  Host wiring comments in `t-viz/src/vis/milkdrop_effect.rs:135` /
+  `src/shaders/loader.rs:641` updated to “default post 2026-08-27”.
+  `t-viz/AGENTS.md:96` env-var table updated.
 
 ## 3. Part A — Input Uniforms (`Uniforms`)
 
@@ -61,6 +575,8 @@ MilkDrop, ISF and Shadertoy — unused fields are simply left zero.
 | 72     | 4    | `i_date_month: f32`| ISF/Shadertoy |
 | 76     | 4    | `i_date_day: f32`  | ISF/Shadertoy |
 | 80     | 4    | `i_date_seconds: f32` | ISF/Shadertoy |
+| 84     | 4    | `progress: f32`   | clock (preset timeline, 0..1) |
+| 88     | 4    | `frame: u32`      | clock (frames since preset start) |
 | 96     | 160  | `i_channel_resolution: array<vec4f,10>` | host-provided |
 | 256    | 16   | `i_mouse: vec4f`   | ISF/Shadertoy |
 | 272    | 4    | `i_mouse_button: u32` | ISF/Shadertoy |
@@ -68,9 +584,26 @@ MilkDrop, ISF and Shadertoy — unused fields are simply left zero.
 | 288    | 16   | `rand_frame: vec4f` | per-frame RNG seed |
 | 304    | —    | total (multiple of 16) | |
 
-> Offsets 84–96 are implicit padding (`_ichan_pad: [u8;12]` in t-viz) so
-> `i_channel_resolution` starts at a 16-byte boundary. This matches the current
-> t-viz `ShaderUniforms` layout so the existing host write path is unchanged.
+> Offsets 92–96 are alignment padding (`_ichan_pad: [u8;4]` in t-viz) so
+> `i_channel_resolution` starts at a 16-byte boundary. The 2026-08-26
+> **timeline amendment** assigned the former padding at 84–92:
+> `progress` (preset-timeline ramp, clamped to 1.0) and `frame` (frames
+> since preset start, 1-based). Total size and every other frozen offset
+> are unchanged; frontends that don't consume timeline values may keep
+> treating 84–96 as padding.
+
+> **Warp-field amendment (2026-08-26, D-02(A)):** binding 35 is an
+> OPTIONAL per-frame-stage alias of the geometry consts buffer (binding
+> 31, 1600 floats) at byte offset 256 — the per-frame module writes the
+> 32x24x2 warp displacement field there when the preset has a per_vertex
+> program; the geometry kernel *and* the fragment warp shader both read
+> the same region through `geom_consts[64..1600)` with validity flag
+> `geom_consts[49]`. The fragment warp bilinearly samples the field at
+> `uv` (`31.0/23.0` scale, `floor`-gated, two-lerp) and computes
+> `uv -= flow` (plus uniform `warp`/`sx`/`sy` post-steps); when the flag
+> is 0 it falls back to the analytic `q_vars` warp. This keeps the
+> geometry stage at 8 storage buffers and makes the fragment warp
+> mesh-equivalent for per-vertex-varying fields.
 
 Frontends that need implicit scalar/vector inputs MilkDrop exposes beyond these
 fields (e.g. per-frame `rot_s*`/`rot_d*`, `texsize_noise_*`) read them from the
@@ -92,6 +625,35 @@ Single bind group for one render target. Indexes are global constants
 | 24      | sampler      | shared global filtering sampler |
 | 25      | storage (rw) | MilkDrop Q: `q1..q32` + `dx,dy,cx,cy,sx,sy,warp,zoom,rot` (D-02/D-03 block) |
 | 26      | uniform      | composite hue tint `vec4f` |
+
+> **Amendment (Shadertoy media phase):** channel binding *indices* stay
+> frozen, but a channel's **view dimension follows the preset's JSON input
+> type**: `"texture"` → `texture_2d<f32>` (default), `"cubemap"` →
+> `texture_cube<f32>` (vec3 direction sampling), `"volume"` →
+> `texture_3d<f32>` (vec3 position sampling). Hosts derive the per-channel
+> dimension from the union of every pass's declarations for that channel;
+> conflicting declarations degrade to D2. Frontends emit matching WGSL
+> declaration types via `GlslConfig::channel_kinds`.
+
+> **Amendment (GPU compute extensions, §2.1, D-02(A)):** bindings 0–26 stay
+> frozen for the fragment stages, with **31 `geom_consts: array<f32,1600>`**
+> now also visible to the fragment warp stage for D-02(A) field sampling
+> (flag at `[49]`, field at `[64..1600)`); the flag-gated compute path
+> extends the same group with **27 `megabuf: array<f32,16384>`** (per-instance),
+> **28 `gmegabuf: array<f32,16384>`** (global), **29 vertex stream
+> `array<f32>` (8 floats/vertex `[x,y,r,g,b,a,u,v]`, `VERTEX|STORAGE`,
+> shared with the draw buffer)**, **30 draw plan `array<u32>`**,
+> **31 dynamic consts `array<f32,1600>`** (`[0..2)` aspect, `[2]` fwavescale,
+> `[3..4]` resolution, `[8..16)` t-vars, `[16..40)` builtin-wave block,
+> `[40..49)` motion-vector block, `[49]` warp-field valid flag,
+> `[64..1600)` warp displacement field `32×24×2`), **32 `shape_state /
+> wave_state`**, **33 `wave_data: array<f32,2048>`** (`[bins_l][bins_r]
+> [wave_l][wave_r]`), **34 `frame_state`** (persistent user vars, only
+> when needed), and **35 `warp_field` alias** (per-frame stage alias of
+> binding 31 at byte offset 256, i.e. `consts[64]`; see warp-field
+> amendment above). Geometry-stage modules keep ≤8 storage buffers by
+> sharing binding 31/35 and by appending wave state after shape state in
+> binding 32. Hosts size megabuf from `MEGABUF_SLOTS` on both sides.
 
 Channel mapping (MilkDrop, mirrors t-viz preamble):
 - `sampler_main` / feedback → binding 3 (+ 24 sampler)
@@ -160,3 +722,283 @@ Goal: prove the frozen contract end-to-end in t-viz with the least surface.
    regression on the 1516-preset t-viz gate, runs in t-viz), with visual parity
    vs the rewriter tracked as a fast follow-up.
 
+## 8. CPU MathEngine retirement — outstanding actions (2026-08-27)
+
+GPU path is now default and has **0** equation-level deviations (D-02(A)
+pixel-warp via `warp_field`, deep `loop`/`while` hoisting, `READONLY`
+`time`/`bass`/`frame` etc. for `wave`/`shape` — see `l-viz`
+`7caec92`). Remaining retirement blockers have moved from correctness to
+operational hardening:
+
+1. **Corpus soak (default-on):** run the full MilkDrop corpus in `t-viz`
+   and `g-viz` with `T_VIZ_GPU_PER_FRAME` unset (default GPU) — `g-viz`
+   previously hit `geometry compute WGSL emission failed: unknown
+   identifier time/bass/bass_att/...` for wave `per_frame`/`per_point`
+   (`shape_exec` had `READONLY`, `wave_exec` did not — fixed in `7caec92`
+   plus `Blur Bind Group` 26→27 layout fix for `BINDING_GEOM_CONSTS=31`);
+   re-run `preset --auto-switch` across 1516 presets and diff
+   `shader-errors.log` vs CPU fallback. Success: 0 new Metal/Vulkan
+   validation errors, `milkdrop_geometry_golden` + `milkdrop_gpu_per_frame`
+   ≤1e-4/1e-3 on hardware.
+
+2. **Fallback-only flip hardening:** the `structure_static` /
+   `custom_covered` / `projected_flip_vertex_count ≤ 65536` gate at
+   `t-viz/src/vis/milkdrop_effect.rs:2225` still falls back to CPU for
+   structure-mutating presets (`sides`/`border_a`/`thickoutline`/`samples`
+   assigned at runtime) and for >65536 vertices. Decide policy: keep
+   fallback as `warn!` + CPU, or surface as `ShaderStage::PerFrame` error
+   and skip preset.
+
+3. **Metrics & perf:** `wgpu` `dispatchWorkgroups(1)` per pass is cheap,
+   but `warp_field` `32×24` field fill (`_per_vertex_field_fill`) + two
+   geometry `8`-float vertex writes add per-frame cost — profile on
+   low-end Vulkan/Metal vs CPU `generate_warp_mesh` + `evaluate_shapes`.
+
+4. **Code removal:** once soak is green for one release, extract
+   `milkdrop-engine` to `dev-dependency` (parity harness: `eel_parity` +
+   `milkdrop_gpu_per_frame` golden), delete `MathEngine` from
+   `MilkDropEffect::update` hot path, keep `T_VIZ_GPU_PER_FRAME=0` as
+   `#[cfg(test)]` opt-out only, then remove the env-var entirely.
+
+Decision: keep CPU as `fallback + test oracle` for now; hard delete only
+after (1) is green. `RENDER-CONTRACT` 2.1 already documents the
+promotion (`T_VIZ_GPU_PER_FRAME=0` forces legacy).
+
+## 9. Whole-Corpus Validation Pass & Failure Classification (2026-08-30)
+
+In preparation for migrating presets to an isolated curated pack repository, a comprehensive 9,802-preset validation test was executed across the full corpus in `t-viz` (`tests/milkdrop_fixtures.rs`) with GPU pipeline compilation, uniform update, and multi-pass render validation compared directly against `l-viz` reporting (`l-viz/target/release/milk-report.json`).
+
+### 9.1 Corpus Metrics
+
+```
+Total presets scanned:                       9,802
+--------------------------------------------------
+Compiled & rendered in t-viz:                9,346  (95.35% with UTF-8 fix)
+Failed in l-viz report (e2e_ok false):         466  ( 4.75%)
+Failed in t-viz (pre-UTF-8 fix):               471  ( 4.81%)
+Failed in both l-viz & t-viz:                  408
+Failed in l-viz only (CPU fallback pass):       58
+Failed in t-viz only (hidden errors):           63  (15 UTF-8 fixed, 48 scope/helper pending)
+```
+
+### 9.2 Identified Failure Buckets
+
+1. **CPU MathEngine Graceful Fallback (58 presets):**
+   - **Mechanism:** In `l-viz`, `e2e_ok` enforces that 100% of blocks (per-frame compute module, shapes, waves, warp, composite) compile and validate with Naga. In `t-viz`, when per-frame equations fail to lower to compute WGSL, the system logs a fallback warning and routes math evaluation through the CPU `MathEngine`, allowing the Warp and Composite fragment passes to render successfully.
+   - **Disposition:** Held in `l-viz/shaders/milkdrop/debugging/` (the full
+     514-preset known-failing corpus now lives there) for testing during CPU
+     math engine retirement, and excluded from the standalone curated pack.
+     Promotions follow `p-viz-preset-pack/validation/README.md`.
+
+2. **Non-UTF-8 Legacy Character Encoding (15 presets) — RESOLVED:**
+   - **Mechanism:** Legacy `.milk` presets containing Latin-1 / non-UTF-8 byte sequences (e.g. copyright symbols, accents in preset names `LuxXx`, `geite'`) caused `std::fs::read_to_string` to error. Additionally, multi-byte UTF-8 replacement characters (`\xEF\xBF\xBD`) caused byte-stepping (`i += 1`) in `milkdrop-engine/src/math_expr.rs` to split character boundaries.
+   - **Resolution:** Updated file loaders in `t-viz`, `g-viz`, and `l-viz` (`read_shader_source`, `parse_milk_file`, `read_zip_entry`) to use `fs::read` with `String::from_utf8_lossy`, and updated `preprocess_legacy_arrays` in `math_expr.rs` to step by UTF-8 character lengths (`ch.len_utf8()`). All 15 presets verified passing on GPU render passes.
+
+3. **Helper Function Variable Scope in Render Contract (48 presets) — OUTSTANDING:**
+   - **Mechanism:** Community presets often author HLSL helper functions before `shader_body` that access dynamic preset variables assigned in the shader body (e.g. `res`, `res2`, `sunpos`, `hordist`, `dist`, `struc`, `ffac`, `change`, `sustain`).
+   - **Root Cause:** In `l-viz-cli` standalone compute mode, shader variables are emitted as module-level `var<private>`. However, in contract mode (`transpile_contract`), `shader_body` statements are emitted inside `@fragment fn fs_main(...)` as local `var`s. Because helper functions are emitted ahead of `fs_main`, they cannot see variables scoped locally to `fs_main`, resulting in Naga/WGPU validation errors (`Shader parsing error: no definition in scope for identifier: <var>`).
+   - **Disposition:** Moved all 48 affected `.milk` files from `l-viz/shaders/milkdrop/full-shader-suite` into `l-viz/shaders/milkdrop/debugging/` (total 514 non-working presets in debugging, 9,288 clean — the clean set now lives in the curated `p-viz-preset-pack/milkdrop`).
+   - **Resolution (2026-08-30, §9.5):** the AST variable-hoisting pass landed
+     in `crates/hlsl-to-wgsl/src/codegen.rs` (helper-referenced body
+     declarations hoisted to module `var<private>`) together with scope-aware
+     declaration emission in `emit_stmt`. Regression gate:
+     `crates/hlsl-to-wgsl/tests/helper_scope_regression.rs` (distilled repro +
+     the mandelbox fixture). 35 presets promoted to the pack in the first
+     promotion wave.
+
+### 9.4 Preset-pack migration (2026-08-30)
+
+The curated corpus now lives in the standalone **`p-viz-preset-pack`**
+repository; the sibling repos reference it as a sibling checkout.
+
+- **Pack contents:** `milkdrop/` 9,323 presets (100% `e2e_ok`), `isf/` 322
+  zip archives, `shadertoy/` 321 zip archives. `validation/manifest.sha256`
+  pins every file; committed `l-viz-cli` baselines cover all three formats
+  (`milkdrop-`, `isf-`, `shadertoy-baseline.json` + the debugging baseline;
+  schema + promote-from-debugging diff policy in `validation/README.md`).
+  The `l-viz-cli` batch commands read the pack's zip archives directly
+  (first matching `.fs`/`.json` entry, mirroring the hosts' zip loaders).
+- **l-viz:** `shaders/` is reduced to the hermetic regression fixtures —
+  `shaders/{milkdrop,isf,shadertoy}/test-shaders` (47/54/24 files) +
+  `shaders/milkdrop/debugging/` (514 known-failing presets). The
+  `full-shader-suite` corpora are deleted from this repo. The 10 named ISF
+  presets of `test_10_shaders.rs` were extracted into
+  `shaders/isf/test-shaders/`, restoring workspace test compilation.
+- **t-viz:** `presets/` (10,446 files) removed from the repository. The
+  corpus tests (`test_milkdrop_pack_full_validation`, `shadertoy_corpus`,
+  `isf_render_10`, `isf_transitions`, `test_orientation_and_heartz`) load from
+  `../p-viz-preset-pack/` and skip gracefully when the pack is not checked
+  out. The corpus test reads the pack's committed baseline instead of
+  `../l-viz/target/release/milk-report.json`, so any pack regression shows as
+  a hidden error.
+- **Promotion loop:** fix lands in l-viz fixture-first → preset passes the
+  CLI report → move `debugging/` → pack → shrink the debugging baseline.
+
+### 9.5 Helper-scope hoisting + scope-aware declarations landed (2026-08-30)
+
+Two codegen bugs in `hlsl-to-wgsl` were the root cause of the §9.2.3 bucket
+(and, via the scope bug, of standalone-mode failures too):
+
+1. **Helper-referenced body declarations (§9.2.3 mechanism):** community
+   presets declare module-level `float`/`static const` state (often seeded
+   from q-vars) that the AST folds into the shader body; helpers are emitted
+   ahead of `fs_main` and cannot see its locals. Fix: `render_contract_wgsl`
+   now intersects `analyse`'s `helper_referenced` set with the body
+   declarations (`collect_body_decls`, hoisted to module scope alongside the
+   legacy path) and emits each as module `var<private>` with a zero
+   initializer; the body's declaration statement becomes an assignment at its
+   original position, preserving HLSL execution order.
+2. **Scope-flat `declared` tracking:** `emit_stmt` turned a re-declaration of
+   an already-declared name into an assignment — wrong when the
+   re-declaration lives in a sibling scope (per-block `float3 ret7 = ret;`
+   accumulators inside `if`/`else` branches), producing
+   `no definition in scope for identifier: ret7` in both contract and
+   standalone modes. Fix: every emitted WGSL scope (if/else branches, while /
+   for / do-while bodies, braced blocks) now snapshot-restores `declared`, so
+   branch-local declarations emit fresh `var`s (WGSL shadowing) instead of
+   leaking.
+
+Verification: `helper_scope_regression.rs` (4 tests incl. the mandelbox
+fixture `tests/fixtures/mandelbox_helper_scope.milk`); contract sweep over
+`shaders/milkdrop/debugging` went 48 → **104** naga-valid presets; full
+l-viz workspace suite green; standalone report over the pack still
+9,288/9,288; t-viz golden gates (per-frame Q ≤1e-4, geometry ≤1e-3, P1 flip)
+green on hardware. First promotion wave: **35** presets (pass CLI report +
+contract) moved `debugging/` → `p-viz-preset-pack/milkdrop` (pack now
+9,323; debugging 479); baselines + manifest regenerated. The remaining 69
+contract-valid presets fail standalone stages (per-frame compute emission or
+HLSL parse) and stay in debugging; the 410-parse-error bucket is the next
+fidelity work stream.
+
+**Amendment (corpus soak, 2026-08-30):** the §8.1 default-on soak over the
+full 9,323-preset pack surfaced a regression in the hoisting pass: a body
+declaration named like a q-var (`float zoom`) that a helper references was
+hoisted to a SECOND module-scope declaration next to the existing q-var copy
+(`redefinition of \`zoom\``), failing effect init in t-viz for 15 pack
+presets (flexi/gwadeloag/Zylot/fishbrain families — all hidden errors, i.e.
+l-viz standalone green). Fix: the hoister skips names that already have a
+module-scope declaration (q-vars, uniforms, computed, fallbacks, rad/ang,
+uv/uv_orig) — helpers read the existing module copy (for q-var names that is
+the correct per-frame value from `q_vars`), the body's declaration stays a
+local that shadows it. Fixture added
+(`contract_mode_hoist_does_not_collide_with_qvar_module_decls`); regression
+gate on the host side: `t-viz/tests/milkdrop_pack_init_gate.rs` (the 15
+named presets compile/init/update/render on hardware). All 15 verified
+naga-valid via `l-viz-cli contract` and green through the t-viz init gate;
+debugging sweep 72/479 contract-valid (unchanged modulo the promotion wave).
+
+
+### 9.6 Matrix lowering fixes + second promotion wave (2026-08-30)
+
+Two further codegen bugs in `hlsl-to-wgsl` were swept from the debugging
+corpus:
+
+1. **Matrix × scalar mul (the `ofs` family, 60 presets):** HLSL `mat * s` is
+   element-wise and keeps the matrix type. `tbinary`'s Mul coerced the scalar
+   to a vector, turning `float2x2(...) * 4` into a mat-vec product (-> vec2)
+   and breaking module-level matrix declarations
+   (`the type of \`ofs\` is expected to be mat2x2<f32>, but got vec2<f32>`).
+   Fix: Mul returns the matrix shape when one operand is a matrix and the
+   other is a SCALAR (both orders); only a vector operand is a mat-vec
+   product.
+2. **Matrix-typed contract fallbacks (the `sub-access` family, 9+ presets):**
+   `shape_ty`'s catch-all emitted non-contract matrix inputs (`rot_s*` /
+   `rot_d*` / …, Shape::M4) as scalar f32, so indexed access (`rot_d1[1].x`)
+   failed with `Invalid sub-access into type [0]`. Fix: `shape_ty` gained the
+   matrix arms and fallbacks emit `shape_zero` initializers (zero-column
+   matrix constructors) instead of `f32(0.0)`.
+
+Fixtures: `matrix_scalar_mul_keeps_matrix_shape` +
+`contract_mode_matrix_inputs_emit_typed_fallbacks` in
+`helper_scope_regression.rs` (7 tests). Contract sweeps over `debugging/`:
+48 → 104 (§9.5) → **141** contract-valid. Promotion waves (standalone
+`e2e_ok` + contract naga-valid): 35 (§9.5), then **73** (the ofs fix also
+unblocked 59 standalone paths). Pack now **9,396** MilkDrop (9,396/9,396
+e2e_ok, 65,031 blocks naga-valid; total 10,039 incl. ISF/Shadertoy),
+debugging 406 — by construction every standalone-passing preset is promoted,
+so the remaining classes are: 68 contract-valid but standalone-failing
+(per-frame compute emission, nseel2-to-wgsl work per §9.2.1), ~338 HLSL
+parse errors, and 3 deeper naga validate errors (next sessions). t-viz
+golden gates (per-frame Q, geometry, P1, pack init gate) green on hardware
+throughout — the Mul shape change feeds the contract path.
+
+### 9.7 Join comment-break, args semi-runs, per-statement tolerance (2026-08-30)
+
+The per-frame-emission bucket (§9.2.1, 55 presets failing standalone
+`per_frame`/wave/shape compute emission) traced to two parser-layer bugs plus
+one deliberate parity change:
+
+1. **`join_sources` glued fragments onto `//` comment lines
+   (`milk-parser`):** the continuation heuristic fires whenever the whole
+   accumulated text has open parens — which is ALWAYS true inside an open
+   `loop (` — so a fragment following `per_frame_N=...; //lok. MAX` was glued
+   onto the comment line and lexed away (`//lok. MAXloop (num_res,` — the
+   loop opener vanished, its closer later read as a stray `)`). Fix: a
+   trailing `//` comment always ends the logical line; the next fragment
+   starts a new line. Fixture: `join_does_not_glue_onto_comment_lines`.
+2. **Semi-runs in call arguments (`nseel2`):** `arg()` tolerated one trailing
+   `;` but community presets emit runs (`if (cond, stmts;;, 0)`,
+   `loop (n, x = x + 1;; y = x * 2;;)`). Fix: `arg()` eats semi-runs exactly
+   like `program()`. Fixture: `tolerates_semicolon_runs_in_call_arguments`.
+3. **Per-statement fault tolerance in the emitters (`nseel2::parse_block_tolerant`):**
+   the CPU engine has always parsed equations independently and dropped
+   malformed ones (`parse_program_block`); the WGSL emitter paths parsed the
+   joined block STRICTLY, so one malformed community equation
+   (`0 = 0.01*rand(100)`, `blank;; * (fastpace)`, `0.99l`) poisoned the whole
+   block. All emitter parse sites (pipeline blocks, contract per-pixel,
+   per-frame/per-vertex composition, shape/wave program composition, the
+   `program_assigns_any` fshader guard) now use `parse_block_tolerant` —
+   statements that fail to parse are dropped, the rest of the block emits.
+   `program_assigns_any` checks assignments on the SURVIVING program (a
+   dropped `fshader = ` cannot write the uniform, so the fallback-only flip
+   stays enabled).
+
+Sweeps over `debugging/`: 48 → 104 (§9.5) → 141 (§9.6) → **~209
+contract-valid**; promotion waves: 35 + 73 + **71** (this batch — all 55
+per-frame-emission presets cleared the standalone gate plus 16 matrix-era
+contract-valids). Pack now **9,467** MilkDrop (9,467/9,467 e2e_ok, 65,815
+blocks naga-valid; total 10,110), debugging 335 (332 HLSL parse errors + 3
+deeper naga validate errors — the parse-error families are the last big
+bucket). l-viz workspace (48 suites incl. 3 new nseel2/parser fixtures + 1
+milk-parser fixture), fmt, clippy green; pack standalone report unchanged
+9,467/9,467; t-viz golden gates + pack init gate green on hardware.
+
+### 9.8 Parse-error sweep complete — full corpus 100% (2026-08-30)
+
+The 332 remaining HLSL parse failures decomposed into seven frontend gaps,
+all fixed in `hlsl-frontend` / `hlsl-to-wgsl`:
+
+1. **Trailing-dot float literals** (`0.`, `7.` — the single biggest family,
+   ~100 presets): the lexer refused a dot without following digits, so
+   `*0.+1.075` lexed as member-access on an integer ("expected field").
+   `N.` is now a float literal.
+2. **Brace initializer lists** (~60): `float2x2 rot = { cos(q9), sin(q9),
+   -sin(q9), cos(q9) };` desugars to the type's constructor call, reusing the
+   emitter's established column-major path.
+3. **Chained declaration-assignments** (~40): `float2 ruv = uv = expr;` —
+   desugared via a parse-level pending-statement queue (`t1 = e; t2 = t1;`
+   … — the value evaluates exactly once, `rand()`-safe).
+4. **Fixed-size array declarators** (~25): `const float4 samples[4] = { … };`
+   and `float3 inp[5];` — the codegen gained an array-element shape registry
+   (`env.array_elem`), `array<T, N>` declaration emission with flat-scalar
+   grouping into element vectors, and indexed lvalue/rvalue access
+   (`samples[i32(i)]`).
+5. **Matrix ± scalar and matrix ÷ scalar** (~7): WGSL has no `mat ± s` —
+   expanded per column (`mat2x2<f32>((rot)[0] - s, (rot)[1] - s)`); unary
+   minus on any matrix lowers to `mat * -1.0`; matrix→scalar coercion
+   truncates to `[0][0]` (fxc behaviour, `ret.x -= rot_f3;`).
+6. **Over-wide vector constructors** (`vec2f(v2, v2)`): constructor args are
+   budget-flattened/truncated to the target width.
+7. **Assignment expressions in call arguments / if-conditions**
+   (`lerp(a, tmp = b, c)`, `if (l1 = length(uv))`) and **comma-chained
+   assignment statements** (`x = uv.x, y = uv.y;`) — hoisted/split at parse
+   level; a duplicated `shader_body` marker is skipped.
+
+Result: `l-viz-cli contract` is naga-valid for **335/335** remaining presets
+and the standalone report passes for all of them. The entire known corpus is
+now compatible: **pack 9,802/9,802 MilkDrop e2e_ok (68,257 blocks
+naga-valid; 10,445 presets total with ISF/Shadertoy)**. The
+`l-viz/shaders/milkdrop/debugging/` corpus is empty and removed; the
+promotion waves totalled 35 + 73 + 71 + 335. The remaining known issues are
+GPU-render soak verification of the newly promoted presets (§8.1) and the
+CPU MathEngine retirement path (§8.2–8.4).

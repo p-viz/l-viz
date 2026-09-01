@@ -19,7 +19,7 @@
 
 mod blocks;
 
-pub use blocks::{join_sources, BlockKind, CodeBlock};
+pub use blocks::{BlockKind, CodeBlock, join_sources};
 
 /// A single nonblank, non-comment line of a preset.
 #[derive(Debug, Clone, PartialEq, Eq)]

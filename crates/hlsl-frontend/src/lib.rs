@@ -7,10 +7,10 @@
 pub mod ast;
 pub mod parser;
 pub mod preprocess;
-mod token;
+pub mod token;
 
 pub use ast::{AssignOp, BinOp, Expr, Function, Param, ShaderProgram, Stmt, Ty, UnOp};
-pub use parser::{parse, ParseError};
+pub use parser::{ParseError, parse};
 pub use preprocess::preprocess;
 
 /// Parse a shader body string into its statement list.
