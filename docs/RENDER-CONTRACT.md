@@ -727,42 +727,47 @@ Goal: prove the frozen contract end-to-end in t-viz with the least surface.
 GPU path is now default and has **0** equation-level deviations (D-02(A)
 pixel-warp via `warp_field`, deep `loop`/`while` hoisting, `READONLY`
 `time`/`bass`/`frame` etc. for `wave`/`shape` — see `l-viz`
-`7caec92`). Remaining retirement blockers have moved from correctness to
-operational hardening:
+`7caec92`). Status as of 2026-08-30:
 
-1. **Corpus soak (default-on):** run the full MilkDrop corpus in `t-viz`
-   and `g-viz` with `T_VIZ_GPU_PER_FRAME` unset (default GPU) — `g-viz`
-   previously hit `geometry compute WGSL emission failed: unknown
-   identifier time/bass/bass_att/...` for wave `per_frame`/`per_point`
-   (`shape_exec` had `READONLY`, `wave_exec` did not — fixed in `7caec92`
-   plus `Blur Bind Group` 26→27 layout fix for `BINDING_GEOM_CONSTS=31`);
-   re-run `preset --auto-switch` across 1516 presets and diff
-   `shader-errors.log` vs CPU fallback. Success: 0 new Metal/Vulkan
-   validation errors, `milkdrop_geometry_golden` + `milkdrop_gpu_per_frame`
-   ≤1e-4/1e-3 on hardware.
+1. **Corpus soak (default-on): DONE.** Full-pack GPU soak in `t-viz`
+   (`test_milkdrop_pack_full_validation`): **9,802/9,802 compiled +
+   rendered, 0 failures** (post-parse-sweep corpus, 2026-08-30). Golden
+   gates (`milkdrop_geometry_golden` + `milkdrop_gpu_per_frame`,
+   `milkdrop_p1_gate`, `milkdrop_pack_init_gate`) green on hardware.
 
-2. **Fallback-only flip hardening:** the `structure_static` /
-   `custom_covered` / `projected_flip_vertex_count ≤ 65536` gate at
-   `t-viz/src/vis/milkdrop_effect.rs:2225` still falls back to CPU for
-   structure-mutating presets (`sides`/`border_a`/`thickoutline`/`samples`
-   assigned at runtime) and for >65536 vertices. Decide policy: keep
-   fallback as `warn!` + CPU, or surface as `ShaderStage::PerFrame` error
-   and skip preset.
+2. **Fallback-only flip hardening: DATA COLLECTED, policy decided.**
+   Census (`l-viz` example `flip_census`, 2026-08-30) over the 9,802-pack:
+   dual-path population **2,181 (22%)** — 1,068 structure-mutating
+   (`sides`/`border_a`/`thickoutline`/`textured`/`samples` assigned at
+   runtime) + 12 fshader-gated + 1,101 uncovered custom-generator slots;
+   94 no-geometry-WGSL; 7,527 flip-capable. Policy: **keep the CPU
+   geometry fallback as a runtime path** (warn + CPU, no skip) — the
+   population is far too large to surface as errors, and the flip's
+   structure-synthesizer would need runtime-structure kernel support
+   (dynamic draw-plan emission) to close the gap. The CPU engine stays a
+   RUNTIME dependency until that kernel work lands.
 
 3. **Metrics & perf:** `wgpu` `dispatchWorkgroups(1)` per pass is cheap,
    but `warp_field` `32×24` field fill (`_per_vertex_field_fill`) + two
    geometry `8`-float vertex writes add per-frame cost — profile on
    low-end Vulkan/Metal vs CPU `generate_warp_mesh` + `evaluate_shapes`.
+   Opportunistic; no soak frame-time signal yet.
 
-4. **Code removal:** once soak is green for one release, extract
-   `milkdrop-engine` to `dev-dependency` (parity harness: `eel_parity` +
-   `milkdrop_gpu_per_frame` golden), delete `MathEngine` from
-   `MilkDropEffect::update` hot path, keep `T_VIZ_GPU_PER_FRAME=0` as
-   `#[cfg(test)]` opt-out only, then remove the env-var entirely.
+4. **Code removal: PARTIAL (2026-08-30).** The `T_VIZ_GPU_PER_FRAME`
+   env-var gate is retired entirely — `MilkDropEffect::gpu_per_frame_enabled()`
+   deleted, both pipeline-creation sites unconditional, the flag-off P1
+   test removed (the env-var mutation class was the flake source fixed in
+   t-viz `825ea5dd`), `t-viz/tests/milkdrop_geometry_golden.rs` flag line
+   removed, g-viz re-lifted. What remains and WHY: `MathEngine` in
+   `MilkDropEffect::update` provides (a) host-side params read on BOTH
+   paths (`fdecay`, border `ob_*`/`ib_*`, wave-mode/alpha params,
+   fftattack/decay), (b) dual-path geometry for the 2,181-preset census
+   bucket, (c) the parity oracle role. `milkdrop-engine` therefore stays a
+   runtime dependency until the host-params are GPU-resolvable and the
+   structure-mutation kernel work (item 2) shrinks the dual-path bucket.
 
-Decision: keep CPU as `fallback + test oracle` for now; hard delete only
-after (1) is green. `RENDER-CONTRACT` 2.1 already documents the
-promotion (`T_VIZ_GPU_PER_FRAME=0` forces legacy).
+Decision: keep CPU as `fallback + test oracle` — the §8.4 dev-dependency
+extraction is gated on item 2's kernel work, not on soak (done).
 
 ## 9. Whole-Corpus Validation Pass & Failure Classification (2026-08-30)
 

@@ -35,7 +35,6 @@ fn main() {
             .filter_map(|p| p.value.parse::<f32>().ok().map(|v| (p.key.clone(), v)))
             .collect();
 
-        let mut shape_programs: [Option<String>; 4] = [None, None, None, None];
         let ir = milk_ir::from_preset(&preset);
         let mut shape_programs: [Option<String>; 4] = [None, None, None, None];
         for s in &ir.shapes {
