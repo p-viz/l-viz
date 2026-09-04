@@ -1007,3 +1007,67 @@ naga-valid; 10,445 presets total with ISF/Shadertoy)**. The
 promotion waves totalled 35 + 73 + 71 + 335. The remaining known issues are
 GPU-render soak verification of the newly promoted presets (§8.1) and the
 CPU MathEngine retirement path (§8.2–8.4).
+
+## 10. Session handoff — visual-parity class & next steps (2026-08-30)
+
+Wrap-up status after the pack migration, parse sweep, and env-var retirement
+(§9.4–9.8, §8):
+
+- **CPU-side gates:** pack 9,802/9,802 standalone `e2e_ok`; contract
+  naga-valid 335/335 at final wave. `debugging/` corpus empty and removed.
+- **GPU soak (8.1):** `t-viz` `test_milkdrop_pack_full_validation` —
+  **9,802/9,802 compiled + rendered, 0 failures**. Golden gates (per-frame Q
+  ≤1e-4, geometry ≤1e-3, P1 flip, pack init) green on hardware.
+- **Env-var gate retired** (t-viz `8c96e3cd`, g-viz `5260f2c`); §8 status
+  updated (8.2 policy: CPU geometry fallback stays a runtime path; census
+  via the `flip_census` example).
+
+### 10.1 Known open class — visual parity (NOT yet gated)
+
+All current gates verify *structural* correctness: parse → transpile →
+naga-validate → pipeline compile → render submits without validation errors.
+They do NOT verify that output is visually correct. Historical observations
+flagged for review (pre-compute-shader era, believed carried forward from the
+CPU MathEngine path):
+
+1. **Presets rendering all-black or all-white** while expecting content.
+2. **Static elements that should be animated** (parts of a shader frozen).
+
+These compile and render fine, so they pass every current gate. Hypotheses
+to triage (verify, don't assume):
+
+- **Per-pixel megabuf stubs:** the per-pixel fragment module's `_mb_read` /
+  `_gm_read` are zero-stubs (no buffer bindings declared in that stage) —
+  presets reading megabuf state in per-pixel equations render with zeros.
+  (`nseel2-to-wgsl` per-pixel prelude; see the per_pixel dump comments.)
+- **Uncovered generator slots** (1,101 presets): enabled shape/wave slots
+  with no composed program are CPU-only in dual mode — but any future
+  flip-path regression here silently drops geometry.
+- **rand() divergence:** CPU xorshift vs GPU PCG differ BY DESIGN (same
+  algorithm post-RNG-unification, different sequences per seed source);
+  presets depending on specific rand sequences may diverge visually.
+- **Static-structure flip bucket:** if the flip's synthesized plan
+  mismatches the CPU draw list for a borderline preset, elements can
+  freeze or vanish.
+- **q-var re-seed semantics** (MilkDrop2 per-frame restart) and
+  `progress`/`frame` wiring: presets assuming old `fract(time)` stand-ins
+  may animate differently.
+
+### 10.2 Next-session plan (priority order)
+
+1. **MilkDrop visual classification gate:** port `t-viz
+   tests/shadertoy_corpus.rs`'s `analyze_frame_pixels` / `FrameStats`
+   machinery (avg/max brightness, pixel-delta over time, classification:
+   black / static / flat-color) into the MilkDrop corpus test — catches the
+   black/white/static class across all 9,802 presets on hardware, produces
+   a quantified taxonomy in the same shape as §9.1's metrics.
+2. **Triage the flagged bucket:** cross-reference classification output
+   against the dual-path census (2,181) and the per-pixel megabuf-stub
+   population; fixture-first fixes into l-viz.
+3. **l-viz publish dry-run** (leaf-first `cargo publish --dry-run`);
+   repository URL already fixed (`c1892fb`).
+4. **g-viz fixture/test lift + CI** — against the final t-viz suite;
+   scheduled GPU job runs the corpus test + the shadertoy
+   render-and-classify test (now `#[ignore]`d, belongs in the soak job).
+5. **§8.3 perf profile** — opportunistic; only on low-end-backend frame-time
+   signal.
