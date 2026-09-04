@@ -67,7 +67,10 @@ The first compute migration step exists end-to-end:
   identical results; parity also surfaced engine fixes (Boolean conditions
   in `if`, `bxor`, call-form `megabuf()/gmegabuf()` reads).
 - Megabuffers are live on the GPU per-frame path: bindings 27 (`megabuf`,
-  per-instance) and 28 (`gmegabuf`, global), 16384 slots each, indexed with
+  per-instance) and 28 (`gmegabuf`, global), `nseel2::MEGABUF_SLOTS` slots each
+  (1,048,576 post 2026-09-04; was 16384 — the 2077-series beat detectors base
+  state at `gmegabuf(100000+)`, which silently aliased into the tail slots and
+  broke their q-var outputs), indexed with
   the engine's round/clamp rule. `rand()` uses a PCG-style hash seeded from
   `rand_frame` — since the RNG unification this is the SAME algorithm and
   seeding as the CPU (`nseel2::PcgRand`); see the 2026-08-26 quick-win
@@ -318,7 +321,7 @@ The first compute migration step exists end-to-end:
     fractional exponents yield canonical NaN) instead of WGSL's
     undefined-behavior `pow`. The literal `-1` fast path is unchanged.
   - Megabuf capacity is now a shared constant: `nseel2::MEGABUF_SLOTS`
-    (= 16384) and the GPU `_mb_idx` clamp to the SAME range, so indices
+    (= 16384; 1,048,576 post 2026-09-04) and the GPU `_mb_idx` clamp to the SAME range, so indices
     beyond 16k behave identically on both paths instead of the CPU silently
     supporting a larger space. Hosts wanting more slots should raise both
     together.
@@ -639,8 +642,9 @@ Single bind group for one render target. Indexes are global constants
 > frozen for the fragment stages, with **31 `geom_consts: array<f32,1600>`**
 > now also visible to the fragment warp stage for D-02(A) field sampling
 > (flag at `[49]`, field at `[64..1600)`); the flag-gated compute path
-> extends the same group with **27 `megabuf: array<f32,16384>`** (per-instance),
-> **28 `gmegabuf: array<f32,16384>`** (global), **29 vertex stream
+> extends the same group with **27 `megabuf: array<f32, MEGABUF_SLOTS>`** (per-instance),
+> **28 `gmegabuf: array<f32, MEGABUF_SLOTS>`** (global; both 1,048,576 slots
+> post 2026-09-04, sized from `nseel2::MEGABUF_SLOTS`), **29 vertex stream
 > `array<f32>` (8 floats/vertex `[x,y,r,g,b,a,u,v]`, `VERTEX|STORAGE`,
 > shared with the draw buffer)**, **30 draw plan `array<u32>`**,
 > **31 dynamic consts `array<f32,1600>`** (`[0..2)` aspect, `[2]` fwavescale,

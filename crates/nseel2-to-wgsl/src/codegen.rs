@@ -2286,8 +2286,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 /// 4. writes `q1..q32` + `dx,dy,cx,cy,sx,sy,warp,zoom,rot` back.
 ///
 /// Megabuffers are live here: bindings 27 (`megabuf`, per-instance) and 28
-/// (`gmegabuf`, global) expose 16384-slot storage each, with the same
-/// round/clamp indexing as the engine. `rand()` draws from a PCG-style hash
+/// (`gmegabuf`, global) expose `nseel2::MEGABUF_SLOTS` slots of storage each,
+/// with the same round/clamp indexing as the engine. `rand()` draws from a PCG-style hash
 /// seeded from `rand_frame` — the SAME algorithm and seeding convention as
 /// `nseel2::PcgRand` on the CPU, so hosts that seed the engine with the
 /// packed `rand_frame` words (`MathEngine::reseed_rand`) get bit-identical
@@ -2434,8 +2434,14 @@ pub fn render_per_frame_and_vertex_contract_wgsl(
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(25) var<storage, read_write> q_vars: array<f32, 44>;
 // Megabuffer storage (contract extension): per-instance @27, global @28.
-@group(0) @binding(27) var<storage, read_write> _mb: array<f32, 16384>;
-@group(0) @binding(28) var<storage, read_write> _gm: array<f32, 16384>;
+"#,
+    );
+    out.push_str(&format!(
+        "@group(0) @binding(27) var<storage, read_write> _mb: array<f32, {slots}>;\n@group(0) @binding(28) var<storage, read_write> _gm: array<f32, {slots}>;\n",
+        slots = nseel2::MEGABUF_SLOTS,
+    ));
+    out.push_str(
+        r#"
 
 var<private> _rng_state: u32 = 0u;
 fn _rand_next() -> f32 {
@@ -2449,13 +2455,18 @@ fn _mb_read(i: f32) -> f32 {
 fn _gm_read(i: f32) -> f32 {
     return _gm[_mb_idx(i)];
 }
-fn _mb_idx(i: f32) -> u32 {
-    // 16384 slots — must match nseel2::MEGABUF_SLOTS so CPU and GPU megabuf
-    // accesses clamp identically.
-    return u32(clamp(i32(floor(i + 0.5)), 0, 16383));
-}
 "#,
     );
+    out.push_str(&format!(
+        r#"fn _mb_idx(i: f32) -> u32 {{
+    // {slots} slots — must match nseel2::MEGABUF_SLOTS so CPU and GPU megabuf
+    // accesses clamp identically.
+    return u32(clamp(i32(floor(i + 0.5)), 0, {max_idx}));
+}}
+"#,
+        slots = nseel2::MEGABUF_SLOTS,
+        max_idx = nseel2::MEGABUF_SLOTS - 1,
+    ));
     if !frame_state.is_empty() {
         out.push_str(
             "// Persistent per-frame user state (contract extension): loaded\n// before the program and stored back after it, mirroring the CPU\n// engine's context scope across frames.\n@group(0) @binding(34) var<storage, read_write> frame_state: array<f32>;\n",
@@ -2936,9 +2947,14 @@ pub fn render_geometry_contract_wgsl(
     out.push_str(
         r#"@group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(25) var<storage, read_write> q_vars: array<f32, 44>;
-@group(0) @binding(27) var<storage, read_write> _mb: array<f32, 16384>;
-@group(0) @binding(28) var<storage, read_write> _gm: array<f32, 16384>;
-@group(0) @binding(29) var<storage, read_write> geom_vertices: array<f32>;
+"#,
+    );
+    out.push_str(&format!(
+        "@group(0) @binding(27) var<storage, read_write> _mb: array<f32, {slots}>;\n@group(0) @binding(28) var<storage, read_write> _gm: array<f32, {slots}>;\n",
+        slots = nseel2::MEGABUF_SLOTS,
+    ));
+    out.push_str(
+        r#"@group(0) @binding(29) var<storage, read_write> geom_vertices: array<f32>;
 @group(0) @binding(30) var<storage, read_write> geom_plan: array<u32>;
 @group(0) @binding(31) var<storage, read_write> geom_consts: array<f32>;
 @group(0) @binding(32) var<storage, read_write> shape_state: array<f32>;
@@ -2970,13 +2986,18 @@ fn _mb_read(i: f32) -> f32 {
 fn _gm_read(i: f32) -> f32 {
     return _gm[_mb_idx(i)];
 }
-fn _mb_idx(i: f32) -> u32 {
-    // 16384 slots — must match nseel2::MEGABUF_SLOTS so CPU and GPU megabuf
-    // accesses clamp identically.
-    return u32(clamp(i32(floor(i + 0.5)), 0, 16383));
-}
 "#,
     );
+    out.push_str(&format!(
+        r#"fn _mb_idx(i: f32) -> u32 {{
+    // {slots} slots — must match nseel2::MEGABUF_SLOTS so CPU and GPU megabuf
+    // accesses clamp identically.
+    return u32(clamp(i32(floor(i + 0.5)), 0, {max_idx}));
+}}
+"#,
+        slots = nseel2::MEGABUF_SLOTS,
+        max_idx = nseel2::MEGABUF_SLOTS - 1,
+    ));
     out.push_str(EEL_POW_FN);
 
     // Shared read-only inputs every exec function can see (the readonly set).

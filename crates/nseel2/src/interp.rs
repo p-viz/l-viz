@@ -22,10 +22,19 @@ use crate::ast::{BinOp, Expr, Program, Stmt, UnOp};
 pub const MAX_LOOP_ITERATIONS: usize = 500_000;
 
 /// Number of megabuf/gmegabuf slots exposed to equations. This matches the
-/// GPU contract buffers (`array<f32, 16384>` at bindings 27/28) so both
-/// evaluation paths index identically; indices clamp into range on both
+/// GPU contract buffers (`array<f32, MEGABUF_SLOTS>` at bindings 27/28) so
+/// both evaluation paths index identically; indices clamp into range on both
 /// sides instead of the CPU silently supporting a larger space.
-pub const MEGABUF_SLOTS: usize = 16384;
+///
+/// Capacity rationale: MilkDrop2 exposes 16M slots, and corpus presets index
+/// well past 16k — the 2077-series beat detectors alone base their state at
+/// `gmegabuf(100000+)` (bd_dat0), which silently aliased into the tail slots
+/// at 16384 and broke their q-var outputs. 1M slots (4 MiB/buffer) covers
+/// every indexing pattern observed in the 9,802-preset corpus with wide
+/// headroom while keeping VRAM bounded (~8 MiB per active effect, both
+/// buffers). Raise together with the GPU buffer sizing (hosts size from this
+/// constant) if a preset ever demands more.
+pub const MEGABUF_SLOTS: usize = 1_048_576;
 
 /// A shared megabuffer: sparse index -> value storage behind a mutex so
 /// clones of a [`SharedBuf`] observe each other's writes (the global buffer
