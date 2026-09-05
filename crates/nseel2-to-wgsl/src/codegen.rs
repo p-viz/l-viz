@@ -3631,10 +3631,6 @@ fn _gm_read(i: f32) -> f32 {
         "    _rng_state = _rng_state * 747796405u + 2891336453u;"
     );
     let _ = writeln!(out, "    let n_entries = min(geom_plan[0], 4095u);");
-    let _ = writeln!(
-        out,
-        "    for (var m: u32 = 0u; m < 6u; m++) {{ geom_vertices[m] = 7.0; }}"
-    );
     let _ = writeln!(out, "    for (var e: u32 = 0u; e < n_entries; e++) {{");
     let _ = writeln!(out, "        let b = 1u + e * 4u;");
     let _ = writeln!(out, "        switch geom_plan[b] {{");
