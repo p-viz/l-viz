@@ -1075,3 +1075,135 @@ to triage (verify, don't assume):
    render-and-classify test (now `#[ignore]`d, belongs in the soak job).
 5. **§8.3 perf profile** — opportunistic; only on low-end-backend frame-time
    signal.
+
+## 11. Session handoff — black-screen class diagnosed & fixed (2026-09-04/05)
+
+User-testing flagged a sustained-black-screen class (notably
+`MilkDrop2077.0009`) versus reference players (projectM `frontend-sdl-rust`
+as the closest a/b match; `g-viz` as the GUI reference), plus white-shape and
+missing-animation classes. The terminal-conversion layer was first exonerated
+(`t-viz c1367bb7` — convert.rs simplification + length guard). Four real
+defects were then found and fixed, in causal order:
+
+1. **Megabuf capacity aliasing** (`l-viz d55a356`): `MEGABUF_SLOTS`
+   16384 → **1,048,576**. The 2077-series beat detectors base state at
+   `gmegabuf(100000+)` (`bd_dat0 = 100000`, tables to ~102880); under the 16k
+   clamp every such index aliased into the tail slots, feeding garbage/NaN
+   into q-vars — presets gating visuals on them (0009's donut alpha
+   `above(q4, 1000-9000/fps) && above(q3, 1.26)`) never fired. WGSL preludes
+   (per-frame AND geometry) now inject the constant for `array<f32, N>` and
+   the `_mb_idx` clamp; host buffers already sized from it. Corpus census:
+   pack megabuf indices reach ≥100k (larger literals in other presets are
+   `decay` values, not bases). CPU/GPU parity holds — both sides share the
+   one constant.
+2. **Flip-mode draw plan missing its entry-count header**
+   (`t-viz 957838a2`, `g-viz 74b48b5`): the fallback-only flip synthesizer
+   never pushed the `plan[0] = 0` header, so `plan[0] += 1` mutated the FIRST
+   ENTRY'S SLOT. The kernel then read `n_entries = plan[0]` (phantom entries)
+   and every entry shifted by one u32 — the real slot's exec never ran and a
+   disabled shape's baked junk was written over other generators' ranges.
+   **This hit every flip-capable preset (7,527 at census time) except
+   single-shape slot-0 fixtures, which align by positional luck — hence
+   goldens staying green** (they build their own plans). Binding-30 readback
+   post-fix: `[2, slot=3 base=0 count=300, slot=4 base=300 count=1023]`.
+3. **Kernel debug leftover** (`l-viz 6ede4c5`): geometry `cs_main` wrote
+   `geom_vertices[0..6] = 7.0` on every dispatch — poisoned the stream's
+   first vertex whenever the first plan entry's base ≠ 0 (harmless for
+   base-0 fixtures, which is why gates missed it).
+4. **Fixed-generator consts staleness in flip mode**
+   (`t-viz c0368b8d`, `g-viz 74b48b5`): per-frame writes to `wave_r/g/b/a/
+   x/y`, the `wave_*` flag spellings, `modwavealpha*`, or any `mv_*` feed
+   geom_consts `[16..49)` via the post-per-frame CPU-context upload — which
+   flip mode skips (CPU evaluation skipped). Such presets rendered builtin
+   waves / motion vectors with baked-default **white** colors and positions.
+   The loader's flip-disable heuristic (previously `fshader` only) now covers
+   the full set; **4,780/9,802 presets (49%)** have per-frame
+   `wave_*`/`mv_*` writes. User-visible: `$$$ Royal Mashup 114-117` shapes/
+   lines white → colored (the colored "central dot" was a custom shape,
+   whose per-shape program colors always came from the kernel).
+
+**Diagnostic infrastructure** (`t-viz 0dab3b3f`):
+`tests/milkdrop_scale_blackframe.rs` drives the REAL `GpuRenderer` path for a
+pack preset at t-viz `--scale` sizing (120×80 / 240×160 / 480×320) plus
+1280×720, with beat-pulsing synthetic audio and per-frame readback
+histograms. Includes: control presets (solid red / one blob / TWO blobs),
+forced-donut and forced-q bisect variants, comp-binding probes
+(GetPixel/GetBlur1-3 + mid-chain stages, with channel-dominance stats —
+brightness-only probes are swap-blind and band-blind), and a stage dump
+(final target, graph feedback A/B, blur1-3, binding-30 plan, binding-29
+stream, draw-call list) with center-box and channel-dominance stats. Env
+gates: `T_VIZ_PROBE`, `T_VIZ_DUMP_VARIANT` (green|greenr|control|two),
+`T_VIZ_DUMP_WGSL`, `T_VIZ_FRAMES`. Blur textures gained `COPY_SRC`
+(`init_blur`) so diagnostics can read them back.
+
+**Verification:** both goldens (per-frame Q ≤1e-4, geometry ≤1e-3), eel
+parity, P1 gate, fixtures, clippy, fmt green; V1b (colors provably inside
+the composite's solarize window) renders **899/900 frames** through the full
+chain; the unfixed full preset flashes **19/900 frames at 1280×720**.
+User-testing confirmed the previously-black `$$$ Royal - Mashup X` family
+now renders.
+
+**Also clarified:** `per_frame_init` runs ONCE at engine construction (only
+its Q snapshot re-seeds per frame — MilkDrop2-correct), so 0009's
+`loop (200000, megabuf/gmegabuf zeroing)` is fine: under the 500k loop cap,
+runs once, and genuinely zeroes real slots post-capacity-fix.
+
+### 11.1 Resolution of §10.1 hypotheses
+
+- **Static-structure flip bucket (plan mismatch): CONFIRMED — the dominant
+  geometry-loss bug.** Fixed via the plan header (above). The
+  1,101-uncovered-slots note stands (CPU-only generators in dual mode).
+- **Per-pixel megabuf stubs: STILL OPEN** — the per-pixel fragment module's
+  `_mb_read`/`_gm_read` remain zero-stubs (no buffer bindings in that
+  stage); presets reading megabuf in per-pixel equations render zeros.
+- **rand() divergence: superseded** — RNG unified 2026-08-26 (identical
+  sequences CPU/GPU for identical seeds); not a parity class.
+- **q-var re-seed / `progress`+`frame` wiring: verified correct** (MilkDrop2
+  semantics; timeline amendment).
+- **NEW this session: per-frame-assigned fixed-generator params** — resolved
+  by the extended flip-disable guard (above).
+
+### 11.2 Preset-behavior notes (0009 case study — not bugs)
+
+- The donut's alpha is flash-gated (`q4` phase window ≈ `9000/fps` wide) and
+  its colors are q1-sine driven; the composite solarize
+  (`ret*(ret+0.5) − (2.6,2.3,2.8)` then `x(1−x)*4`) only passes a narrow
+  band (needs green-dominant `ret.y − 0.57·ret.x` plus specific blues).
+  Sustained black between brief flashes is the preset's own design; with
+  q-parity restored, flash cadence now depends on q1's fps-coupled drift
+  (`30/fps` factors) — real MilkDrop hits the window more often over
+  minutes of drift.
+- `radi = sqrt(q3)*0.5` with unbounded q3 (volume-ratio spikes) yields discs
+  larger than the screen at random positions — "top of a circle poking up
+  from the bottom" sightings are consistent with real behavior.
+
+### 11.3 Next-session plan (priority order)
+
+1. **Visual classification gate (§10.2.1, unchanged):** port
+   `analyze_frame_pixels` into the MilkDrop corpus test — quantify the
+   black/static/flat taxonomy across the 9,802-pack post-fixes; the black
+   bucket should collapse dramatically; whatever remains is the true parity
+   backlog.
+2. **Low-scale black frames:** 0009 flashes 19/900 at 1280×720 but 0 at
+   scale-1 sizing (120×80). The solarize band shifts with the
+   texel-size-dependent terms (`texsize.zw*4`, blur-mip sizes) at tiny
+   targets. Compare against projectM small-window behavior; candidate work:
+   MilkDrop2-faithful blur-chain construction/brightness or `texsize`
+   semantics review (we emulate a virtual-1080 canvas vs MilkDrop's actual
+   texture size).
+3. **Blob color fidelity:** t-viz blobs skew blue vs projectM's red/blue+green
+   mix — the solarize band's channel windows make blue easiest to hit, and
+   our blur cascade (25-tap Gaussian at ½/¼/⅛ res) differs from MilkDrop2's
+   blur construction. Needs side-by-side captures from the SDL player;
+   fixture-first blur-fidelity work in `l-viz`/host.
+4. **0002 moving-blob parity:** blobs static in our hosts vs mobile +
+   reproducing in projectM — likely user-var/megabuf accumulator interplay
+   with binding-34 state derivation or shape_state; per-preset
+   investigation with the §11 diagnostics.
+5. **NaN vertex guard:** 0009's custom wave emits NaN vertices (q-divisions;
+   observed in the binding-29 readback); mixed NaN/finite triangles can
+   rasterize as streaks ("thick line center→left edge" sighting). Evaluate a
+   kernel-side is-finite guard on emitted positions after checking
+   MilkDrop2/D3D NaN rasterization behavior.
+6. **Carried items (§10.2):** l-viz publish dry-run; g-viz fixture/CI lift;
+   §8.3 perf profile; per-pixel megabuf stubs (§10.1).
