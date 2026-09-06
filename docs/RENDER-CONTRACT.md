@@ -1311,22 +1311,52 @@ NaN guard → blur/texsize → 0002 → carried). Status:
 - Committed as: l-viz uniform fix + geometry fixes (guard, shared scope),
   t-viz classification gate + 0002 diag + harness `_rel` fix, docs.
 
-### 12.2 Remaining open items (in priority order)
+### 12.3 Shape/wave init gap closed (2026-09-06)
+
+GPU kernels never evaluated shape/wave `*_init` equations (state buffers
+zeroed; the geometry golden passed `&empty` init, masking it) — flip-mode
+presets with init diverged from frame 0, dual-mode kernels overwrote the
+CPU's init-based verts with zero-based ones. 2,442/9,802 pack presets
+carry init equations, so this was broad, not corner-case.
+
+Fix (loader-driven init upload, no kernel change): the engine keeps an
+immutable post-init snapshot per slot (`custom_wave_init_states` added
+alongside `custom_shape_init_states`; `custom_wave_states` is runtime-
+mutated so it can't serve), exposed via `shape_init_value` /
+`wave_init_value`; the geometry emitter exposes its buffer-indexed state
+layout (`GeometryModuleInfo::state_layout: Vec<GeomStateEntry>` —
+slot-shared shape blocks then wave blocks); hosts resolve values per
+entry (init snapshot → main-context → zero, mirroring chained reads)
+from the fresh engine and upload once at buffer creation
+(`create_buffer_init`; zeroed path unchanged otherwise). Both hosts
+wired (t-viz loader/effect, mirrored into g-viz's re-lifted copy).
+
+Gates: geometry golden now passes REAL init eqs (fixture `pulse = 0.1`
+shape init unmasked + new `wave_0_init1: sw = 0.3` wave init) with the
+state buffer seeded the production way — a zeroed GPU would miss by
+~0.0024 vs 0.0011 tolerance at the final frame. New production-path
+regression `t-viz/tests/milkdrop_init_upload.rs` (pack preset "61 hog
+rot nothing works", wave `mx=.5`): init vector sizes the buffer exactly
+and carries the distinctive value through load → effect → 5 frames.
+
+Known residuals (documented, not fixed): `*_init` megabuf writes have no
+kernel equivalent (buffers start zeroed on both paths — matches unless
+init writes nonzero slots); shape code reading per-frame-only user vars
+sees live values on CPU but the frame-0 snapshot on GPU (needs a live
+context feed to the geometry kernel — future work).
+
+### 12.4 Remaining open items (in priority order, updated — init gap closed)
 
 1. **Blur/texsize fidelity** — needs the Windows-session captures (0009 +
    V1b, matched sizes, aspect recorded). Note projectM aspect/y-flip
    conventions found during the 0002 work (wave `x*invAspectX`, shape
    center `y*-2+1`, corner `x*aspectY`) differ from ours — same work
    stream as the blur construction review.
-2. **Shape/wave `*_init` gap** — kernels never evaluate shape/wave init
-   equations (state buffers zeroed); geometry golden passes `&empty` init,
-   masking it. Needs init-eval or init-upload design (flip mode never runs
-   CPU init → permanent reference divergence for affected presets).
-3. **Full div-parity** — `_finite_or` guards positions only; the CPU's
+2. **Full div-parity** — `_finite_or` guards positions only; the CPU's
    scrub-to-zero on every non-finite assignment/div still has no kernel
    equivalent (Q/state can diverge where divisions go non-finite).
-4. **Per-pixel megabuf stubs** — `_mb_read`/`_gm_read` still zero-stubs in
+3. **Per-pixel megabuf stubs** — `_mb_read`/`_gm_read` still zero-stubs in
    the per-pixel fragment module (no buffer bindings in that stage).
-5. **Publish** — add `version` alongside intra-workspace `path` deps,
+4. **Publish** — add `version` alongside intra-workspace `path` deps,
    then leaf-first `cargo publish --dry-run` → real publish.
-6. **g-viz fixture/CI lift + §8.3 perf profile** — unchanged, opportunistic.
+5. **g-viz fixture/CI lift + §8.3 perf profile** — unchanged, opportunistic.
