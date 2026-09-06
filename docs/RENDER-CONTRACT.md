@@ -1360,3 +1360,41 @@ context feed to the geometry kernel — future work).
 4. **Publish** — add `version` alongside intra-workspace `path` deps,
    then leaf-first `cargo publish --dry-run` → real publish.
 5. **g-viz fixture/CI lift + §8.3 perf profile** — unchanged, opportunistic.
+
+### 12.5 Div-parity resolved + per-pixel megabuf live (2026-09-06)
+
+1. **Div-parity: NON-ISSUE (verified, no code change).** Tracing every
+   production evaluation path showed all preset math runs through the
+   nseel2 `Interpreter` (`eval_program_chained_tolerant`), which does raw
+   IEEE-754 div/mod with raw stores — the kernels' plain `l / r` already
+   match exactly. The scrub in `math_context`'s legacy walker
+   (non-finite assign/div/mod → 0.0) is NOT on any production path (only
+   its own unit tests exercise it); adding guarded div would have CREATED
+   divergence. Deliverables instead: `nseel2::div_mod_are_raw_ieee` pin
+   test (inf/NaN propagation locked), exact-match audit of the guarded
+   builtins (`inv` 1e-12 and integer `mod` zero-guard identical on both
+   sides, both renderer families), and a LEGACY/NON-PRODUCTION header on
+   the walker so no future "unification" reintroduces the scrub.
+   Consequence: `_finite_or` is rasterization safety (collapses
+   undefined-behavior NaN triangles), a GPU-only deviation, not a parity
+   fix — recorded here so §12 item 3 isn't misread.
+2. **Per-pixel megabuf: LANDED (reads live).** Only 10/9,802 presets read
+   megabuf in per-pixel code, but they rendered with zeros. Fix: the
+   per-pixel contract module now declares bindings 27/28 (fragment
+   read-only view of the compute passes' buffers, `_mb_idx` clamp sized
+   from `MEGABUF_SLOTS`) instead of zero-stubs; hosts bind the existing
+   per-effect megabuf buffers into every MilkDrop fragment bind group
+   (warp/comp/per-pixel-node/blur — one shared layout, per the single-BG
+   contract philosophy). Per-pixel WRITES stay discards (zero writers in
+   the pack; fragment invocations race by nature). g-viz re-lifted.
+   - Gates: codegen unit test (bindings + live `_mb_read` + clamp +
+     naga-validate); differential proof `per_pixel_megabuf_reads_drive_warp`
+     — identical presets except `megabuf(100) = 0.75` vs `0.0` diverge on
+     38,308/38,400 pixels through per-pixel zoom → warp (bit-identical
+     under the old stubs); census preset "martin - polar lights" renders
+     (peak 169). New `t-viz/tests/milkdrop_per_pixel_megabuf.rs`.
+   - Blast-radius note: extending the shared fragment BGL broke the blur
+     bind group first (27 layout entries vs 29) — every BG builder against
+     a shared layout must be updated together (warp/comp/node/blur done).
+3. **Remaining open items:** blur/texsize (Windows captures), publish
+   path-dep versions, g-viz fixture/CI lift, §8.3 perf profile.
