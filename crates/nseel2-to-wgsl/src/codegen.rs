@@ -2797,7 +2797,9 @@ pub struct ShapeGpuSpec<'a> {
     /// is NOT persisted state. Must not intersect `state_vars`.
     pub seeds: &'a [(String, f64)],
     /// Variables persisted across frames, in a stable order. Layout in the
-    /// state buffer is `(shape block base) + instance * len + k`.
+    /// state buffer is `(shape block base) + k` — one block per slot,
+    /// shared across that slot's instances (they execute in plan order and
+    /// chain state, MilkDrop2/projectM parity).
     pub state_vars: &'a [String],
     /// Baked `textured` flag: selects UV emission and (host-side) the
     /// textured fill pipeline.
@@ -2832,9 +2834,9 @@ pub struct WaveGpuSpec<'a> {
 #[derive(Debug, Clone)]
 pub struct GeometryModuleInfo {
     pub wgsl: String,
-    /// Total f32 slots the state binding (@32) must provide — the persistent
-    /// per-(shape, instance) region followed by the per-wave region when
-    /// waves are emitted.
+    /// Total f32 slots the state binding (@32) must provide — one persistent
+    /// block per shape slot (shared across that slot's instances) followed
+    /// by the per-wave region when waves are emitted.
     pub state_slots: u32,
     /// Instances-per-shape stride reservation used for the state layout.
     pub max_instances_per_shape: u32,
@@ -2879,7 +2881,7 @@ const GEOM_MAX_INSTANCES: u32 = 1024;
 ///   aliases this buffer as binding 35 at byte offset 256) and bilinearly
 ///   sampled by the motion-vector kernel — MilkDrop2 mesh propagation.
 /// - 32 `shape_state`: `array<f32>` — persistent variable storage laid out
-///   by this emitter (`state_slots`): per-(shape, instance) blocks first,
+///   by this emitter (`state_slots`): one shared block per shape slot,
 ///   then one block per wave.
 /// - 33 (waves or builtin wave): `wave_data: array<f32, 2048>` —
 ///   host-uploaded audio ([bins_l][bins_r][wave_l][wave_r]). Declared only
@@ -2999,6 +3001,18 @@ fn _gm_read(i: f32) -> f32 {
         max_idx = nseel2::MEGABUF_SLOTS - 1,
     ));
     out.push_str(EEL_POW_FN);
+    // NaN-vertex guard: the CPU engine scrubs non-finite assignment/div
+    // results to 0.0 while kernels emit raw arithmetic, so EEL q-divisions
+    // can land NaN positions in the vertex stream (mixed NaN/finite
+    // triangles rasterize as streaks). EEL-driven position sources are
+    // wrapped below; finite values pass through bit-identical (select keeps
+    // the golden-diff ≤1e-3 intact).
+    out.push_str(
+        r#"fn _finite_or(v: f32, fb: f32) -> f32 {
+    return select(fb, v, v == v && abs(v) <= 3.4028235e38);
+}
+"#,
+    );
 
     // Shared read-only inputs every exec function can see (the readonly set).
     const READONLY: &[(&str, &str)] = &[
@@ -3026,10 +3040,18 @@ fn _gm_read(i: f32) -> f32 {
 
     for spec in shapes {
         let s = spec.slot;
-        // State layout for this shape
+        // State layout for this shape: ONE block shared across all instances
+        // of the slot (MilkDrop2/projectM parity — instances execute in plan
+        // order inside the single cs_main invocation, so each sees the
+        // previous instance's writes, exactly like the CPU engine's shared
+        // slot scope). Waves already use this layout; shapes were
+        // over-partitioned per instance, which pinned accumulators like
+        // 0002's mx/my instead of roaming/smearing them.
         let stride = spec.state_vars.len() as u32;
         let st_base = state_slots;
-        state_slots += stride * GEOM_MAX_INSTANCES;
+        // No `.max(1)`: a stateless shape reserves nothing (its base is
+        // never referenced — no load/store lines are emitted).
+        state_slots += stride;
 
         let mut f = String::new();
         let _ = writeln!(
@@ -3043,15 +3065,15 @@ fn _gm_read(i: f32) -> f32 {
         for (name, val) in spec.seeds {
             let _ = writeln!(f, "    var {} = {};", sanitize(name), fmt_f32(*val));
         }
-        // State vars declared + loaded
+        // State vars declared + loaded from the slot-shared block (see
+        // layout note above; `inst` only feeds the `instance` EEL var).
         for (k, sv) in spec.state_vars.iter().enumerate() {
             let _ = writeln!(f, "    var {} : f32;", sanitize(sv));
             let _ = writeln!(
                 f,
-                "    {n} = shape_state[{st_base}u + inst * {stride}u + {k}u];",
+                "    {n} = shape_state[{st_base}u + {k}u];",
                 n = sanitize(sv),
                 st_base = st_base,
-                stride = stride,
                 k = k,
             );
         }
@@ -3080,14 +3102,41 @@ fn _gm_read(i: f32) -> f32 {
         for st in &stmts {
             let _ = writeln!(f, "    {st}");
         }
+        // NaN-vertex guard (see prelude `_finite_or`): every shape position
+        // derives from x/y/rad/ang, so sanitizing the four sources covers
+        // the fan, border and thick-outline tails. Fallbacks mirror the CPU
+        // scrub-to-zero (x/y/rad collapse; ang is only a trig phase).
+        let _ = writeln!(
+            f,
+            "    {} = _finite_or({}, 0.0);",
+            sanitize("x"),
+            sanitize("x")
+        );
+        let _ = writeln!(
+            f,
+            "    {} = _finite_or({}, 0.0);",
+            sanitize("y"),
+            sanitize("y")
+        );
+        let _ = writeln!(
+            f,
+            "    {} = _finite_or({}, 0.0);",
+            sanitize("rad"),
+            sanitize("rad")
+        );
+        let _ = writeln!(
+            f,
+            "    {} = _finite_or({}, 0.0);",
+            sanitize("ang"),
+            sanitize("ang")
+        );
 
-        // Persist state vars
+        // Persist state vars to the slot-shared block.
         for (k, sv) in spec.state_vars.iter().enumerate() {
             let _ = writeln!(
                 f,
-                "    shape_state[{st_base}u + inst * {stride}u + {k}u] = {n};",
+                "    shape_state[{st_base}u + {k}u] = {n};",
                 st_base = st_base,
-                stride = stride,
                 k = k,
                 n = sanitize(sv),
             );
@@ -3435,8 +3484,13 @@ fn _gm_read(i: f32) -> f32 {
         }
 
         // Store results (positions stay in [0..1] space; the Catmull-Rom mix
-        // is affine-invariant under the *2-1 transform).
-        let _ = writeln!(wf, "        pts_w[i] = vec2<f32>({s_x}, {s_y});");
+        // is affine-invariant under the *2-1 transform). NaN-vertex guard:
+        // per-point x/y are EEL-driven (q-divisions observed NaN here), so
+        // sanitize at the store — fallback 0.0 mirrors the CPU scrub.
+        let _ = writeln!(
+            wf,
+            "        pts_w[i] = vec2<f32>(_finite_or({s_x}, 0.0), _finite_or({s_y}, 0.0));"
+        );
         let _ = writeln!(wf, "        cols_w[i] = vec4<f32>(r, g, b, a);");
         let _ = writeln!(wf, "    }}");
 
@@ -4179,6 +4233,11 @@ fn motion_vectors_exec(base_vtx: u32) {
             }
             var d_x = -flow_x * mv_l;
             var d_y = -flow_y * mv_l;
+            // NaN-vertex guard: flow derives from Q storage (raw EEL divs can
+            // be NaN where the CPU scrubs to 0.0). Zero-length trail keeps
+            // the pair degenerate, matching the collapsed-segment convention.
+            d_x = _finite_or(d_x, 0.0);
+            d_y = _finite_or(d_y, 0.0);
             let len = sqrt(d_x * d_x + d_y * d_y);
             if (len <= min_len) {
                 if (len > 1e-8) {

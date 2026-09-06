@@ -60,18 +60,24 @@ pub fn evaluate_shapes(
         let thick_outline =
             scope_get_or(context, &format!("shapecode_{}_thickoutline", s_idx), 0.0) != 0.0;
 
-        let states_len = shape_states[s_idx].len();
-        if states_len < num_inst {
-            shape_states[s_idx].resize(num_inst, shape_init_states[s_idx].clone());
+        // MilkDrop2/projectM parity: ONE variable store per shape SLOT,
+        // shared across all instances within a frame. Instances execute in
+        // order and each sees the previous instance's writes — preset
+        // authors rely on this for roam/smear effects (and use
+        // megabuf(instance) when they need per-instance memory). Only the
+        // seeded builtins (x/y/rad/ang/colors/..., `instance`) are refreshed
+        // per instance, mirroring projectM's per-instance LoadStateVariables
+        // over a single per-shape context.
+        if shape_states[s_idx].is_empty() {
+            shape_states[s_idx].push(shape_init_states[s_idx].clone());
         }
+        let mut local_vars = shape_states[s_idx][0].clone();
+
+        // Clear standard read-only inputs so they don't shadow updates from parent context
+        scrub_readonly_inputs(&mut local_vars);
 
         #[allow(clippy::needless_range_loop)]
         for inst in 0..num_inst {
-            let mut local_vars = shape_states[s_idx][inst].clone();
-
-            // Clear standard read-only inputs so they don't shadow updates from parent context
-            scrub_readonly_inputs(&mut local_vars);
-
             local_vars.set("instance", inst as f64);
             local_vars.set("num_inst", num_inst as f64);
             local_vars.set("x", s_x);
@@ -108,8 +114,6 @@ pub fn evaluate_shapes(
             for e in &errs {
                 tracing::warn!("custom shape {s_idx} per-frame statement error: {e}");
             }
-
-            shape_states[s_idx][inst] = local_vars.clone();
 
             let fx = scope_get_or(&local_vars, "x", s_x);
             let fy = scope_get_or(&local_vars, "y", s_y);
@@ -286,6 +290,8 @@ pub fn evaluate_shapes(
                     sources.push(crate::math_engine::GeomDrawSource::Shape(s_idx));
                 }
             }
+            // Persist the shared slot scope once all instances ran.
+            shape_states[s_idx][0] = local_vars.clone();
         }
     }
 }
