@@ -48,6 +48,8 @@ pub const UNIFORM_FIELDS: &[(&str, &str)] = &[
     ("f32", "i_date_month"),
     ("f32", "i_date_day"),
     ("f32", "i_date_seconds"),
+    ("f32", "progress"),
+    ("u32", "frame"),
     ("array<vec4<f32>, 10>", "i_channel_resolution"),
     ("vec4<f32>", "i_mouse"),
     ("u32", "i_mouse_button"),

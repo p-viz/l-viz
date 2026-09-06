@@ -2724,7 +2724,16 @@ pub fn render_contract_wgsl(
         "@fragment\nfn fs_main(@location(0) vs_uv: vec2f, @location(1) vs_uv_orig: vec2f{rad_ang_param}{hue_param}) -> @location(0) vec4f {{\n"
     ));
     for (name, field) in &uniform_inputs {
-        let _ = writeln!(wgsl, "    {} = params.{};", sanitize(name), sanitize(field));
+        if *field == "frame" || *field == "beat" || *field == "i_mouse_button" {
+            let _ = writeln!(
+                wgsl,
+                "    {} = f32(params.{});",
+                sanitize(name),
+                sanitize(field)
+            );
+        } else {
+            let _ = writeln!(wgsl, "    {} = params.{};", sanitize(name), sanitize(field));
+        }
     }
     for (name, expr) in &computed_sources {
         let _ = writeln!(wgsl, "    {} = {expr};", sanitize(name));
