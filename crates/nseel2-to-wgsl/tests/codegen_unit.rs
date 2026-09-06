@@ -284,3 +284,45 @@ fn geometry_shape_instance_is_defined() {
         info.wgsl
     );
 }
+
+#[test]
+fn per_pixel_declares_live_megabuf_bindings() {
+    // The per-pixel fragment module must read the shared megabuf buffers
+    // (contract 27/28) instead of the historical zero-stubs, so per-pixel
+    // equations observe post-per-frame values like every other stage.
+    let program = nseel2::parse("zoom = 0.99 + abs(megabuf(10));").unwrap();
+    let wgsl = nseel2_to_wgsl::render_per_pixel_contract_wgsl(&program).unwrap();
+    assert!(
+        wgsl.contains("@group(0) @binding(27)"),
+        "per-pixel must declare megabuf binding"
+    );
+    assert!(
+        wgsl.contains("@group(0) @binding(28)"),
+        "per-pixel must declare gmegabuf binding"
+    );
+    assert!(
+        wgsl.contains("return _mb[_mb_idx(i)];"),
+        "per-pixel _mb_read must index the buffer"
+    );
+    assert!(
+        wgsl.contains("return _gm[_mb_idx(i)];"),
+        "per-pixel _gm_read must index the buffer"
+    );
+    assert!(
+        !wgsl.contains("fn _mb_read(_i: f32)"),
+        "zero-stub signature must be gone"
+    );
+    let slots = nseel2::MEGABUF_SLOTS - 1;
+    assert!(
+        wgsl.contains(&format!("0, {slots}")),
+        "per-pixel _mb_idx clamp must track MEGABUF_SLOTS"
+    );
+    // Full module must still naga-validate with the new declarations.
+    let module = naga::front::wgsl::parse_str(&wgsl).expect("per-pixel parses");
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .expect("per-pixel validates");
+}

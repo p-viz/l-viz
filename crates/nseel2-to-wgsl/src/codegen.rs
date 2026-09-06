@@ -2122,22 +2122,40 @@ pub fn render_per_pixel_contract_wgsl(program: &Program) -> Result<String, GenEr
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(25) var<storage, read_write> q_vars: array<f32, 44>;
 
-// RNG + megabuffer helpers. The per-pixel pass declares no buffer bindings,
-// so its reads are zero-stubs; writes degrade to value discards.
+// Megabuffer bindings (contract 27/28, fragment-stage read-only view of
+// the same buffers the compute passes share). Hosts bind the per-frame
+// compute pass's `_mb`/`_gm` buffers here so per-pixel reads observe
+// post-per-frame values instead of the historical zero-stubs.
+@group(0) @binding(27) var<storage, read> _mb: array<f32>;
+@group(0) @binding(28) var<storage, read> _gm: array<f32>;
+
+// RNG state. Per-pixel megabuf WRITES degrade to value discards
+// (thousands of fragment invocations race with no defined order —
+// matching MilkDrop reference behavior); READS below are live.
 var<private> _rng_state: u32 = 0u;
 fn _rand_next() -> f32 {
     _rng_state = _rng_state * 747796405u + 2891336453u;
     let w = ((_rng_state >> ((_rng_state >> 28u) + 4u)) ^ _rng_state);
     return f32(w & 0xffffffu) / 16777216.0;
 }
-fn _mb_read(_i: f32) -> f32 {
-    return 0.0;
-}
-fn _gm_read(_i: f32) -> f32 {
-    return 0.0;
-}
 "#,
     );
+    out.push_str(&format!(
+        r#"fn _mb_idx(i: f32) -> u32 {{
+    // {slots} slots — must match nseel2::MEGABUF_SLOTS so CPU and GPU megabuf
+    // accesses clamp identically.
+    return u32(clamp(i32(floor(i + 0.5)), 0, {max_idx}));
+}}
+fn _mb_read(i: f32) -> f32 {{
+    return _mb[_mb_idx(i)];
+}}
+fn _gm_read(i: f32) -> f32 {{
+    return _gm[_mb_idx(i)];
+}}
+"#,
+        slots = nseel2::MEGABUF_SLOTS,
+        max_idx = nseel2::MEGABUF_SLOTS - 1,
+    ));
     out.push_str(EEL_POW_FN);
     out.push('\n');
 
@@ -2240,7 +2258,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
     let mut stmts = Vec::new();
     let mut counter = 0usize;
-    // Per-pixel module: no megabuffer bindings, so writes degrade.
+    // Per-pixel megabuf WRITES degrade to value discards (fragment invocations
+    // race); reads are live through bindings 27/28 (see the prelude).
     render_stmt_list_local(&program.0, &mut stmts, &mut counter, false)?;
     out.push('\n');
     for s in stmts {

@@ -961,6 +961,20 @@ mod tests {
     }
 
     #[test]
+    fn div_mod_are_raw_ieee() {
+        // Production div/mod semantics are raw IEEE-754 with NO scrubbing:
+        // the WGSL kernels emit plain `l / r` / `l % r`, so any guard here
+        // would CREATE CPU/GPU divergence. (The scrub in milkdrop-engine's
+        // legacy `math_context` walker is not on any production path.)
+        let scope = run("a=1/0; b=0/0; c=5%0; d=-1/0; e=1/2;");
+        assert_eq!(scope.get("a"), f64::INFINITY);
+        assert!(scope.get("b").is_nan());
+        assert!(scope.get("c").is_nan());
+        assert_eq!(scope.get("d"), f64::NEG_INFINITY);
+        assert_eq!(scope.get("e"), 0.5);
+    }
+
+    #[test]
     fn unknown_function_errors() {
         let mut scope = Scope::new();
         let p = parse("x=foobar(1);").unwrap();
