@@ -106,9 +106,13 @@ The first compute migration step exists end-to-end:
   emits a contract-shaped geometry compute module for custom shapes:
   bindings 29 (vertex stream `array<f32>`, 6 floats/vertex), 30 (draw plan
   authored by the host from the CPU draw list), 31 (dynamic consts:
-  aspectx/y, t-vars), 32 (persistent per-instance shape state). Per-shape
-  exec functions seed baked `shapecode_*` fields, load/store instance state,
-  run the program, and emit the triangle fan + border + thick-outline
+aspectx/y, t-vars), 32 (persistent per-slot shape state — one block per
+slot shared across its instances, MilkDrop2/projectM parity; corrected
+2026-09-06, was per-instance). Per-shape
+exec functions seed baked `shapecode_*` fields, load/store the slot-shared
+state (instances run in plan order and chain state, exactly like the CPU
+engine), run the program, and emit the triangle fan + border +
+thick-outline
   stream in exact CPU order. The facade
   (`l_viz::render_milkdrop_geometry_wgsl`) derives seeds/state-var sets from
   preset params and program analysis, naga-validates, and returns buffer
@@ -1047,9 +1051,10 @@ to triage (verify, don't assume):
 - **Uncovered generator slots** (1,101 presets): enabled shape/wave slots
   with no composed program are CPU-only in dual mode — but any future
   flip-path regression here silently drops geometry.
-- **rand() divergence:** CPU xorshift vs GPU PCG differ BY DESIGN (same
-  algorithm post-RNG-unification, different sequences per seed source);
-  presets depending on specific rand sequences may diverge visually.
+- **rand() divergence: SUPERSEDED (see §11.1)** — RNG unified 2026-08-26
+  (identical sequences CPU/GPU for identical seeds); not a parity class.
+  (Original note preserved: CPU xorshift vs GPU PCG differed by design
+  pre-unification.)
 - **Static-structure flip bucket:** if the flip's synthesized plan
   mismatches the CPU draw list for a borderline preset, elements can
   freeze or vanish.
@@ -1207,3 +1212,121 @@ runs once, and genuinely zeroes real slots post-capacity-fix.
    MilkDrop2/D3D NaN rasterization behavior.
 6. **Carried items (§10.2):** l-viz publish dry-run; g-viz fixture/CI lift;
    §8.3 perf profile; per-pixel megabuf stubs (§10.1).
+
+## 12. Session handoff — 11.3 follow-up batch 1 (2026-09-06)
+
+Worked the §11.3 plan in recommended order (classify → uniform drift →
+NaN guard → blur/texsize → 0002 → carried). Status:
+
+1. **Visual classification gate: LANDED (sampled).** New ignored soak
+   `t-viz/tests/milkdrop_visual_classify.rs` ports the shadertoy
+   `analyze_frame_pixels` taxonomy (black / static / flat / animated +
+   JSON report to `target/milkdrop-visual-classification.json`): 90 frames
+   at 480×320 with beat-pulse audio, samples at 2/3 + final, pixel-diff
+   threshold 0.001. Full 300-frame × 9,802 sweep stays in the scheduled GPU
+   job. Smoke-verified on hardware (2-preset run classifies).
+2. **UNIFORM_FIELDS drift: FIXED.** `hlsl-to-wgsl/src/contract.rs`
+   omitted `progress`/`frame`, so emitted warp/composite `Uniforms` structs
+   were short (later fields shifted) and `frame`/`progress` in warp/comp
+   fell into zero-fallbacks. Added both fields in frozen order + `f32()`
+   conversion for u32 fields (`frame`, `beat`, `i_mouse_button`).
+   Verified via `l-viz-cli contract` on a progress/frame warp fixture;
+   l-viz workspace green. (Doc §timeline amendment already noted
+   warp/comp had no timeline source — now they read live values.)
+3. **NaN vertex guard: LANDED (vertex-guard scope).** Evaluation found the
+   root cause is CPU/GPU divergence, not just rasterization: the CPU
+   engine scrubs non-finite assignments/divs to 0.0
+   (`math_context.rs:226,244`) while kernels emit raw `l / r`
+   (`codegen.rs:515`, literal-zero guard only). Fix: `_finite_or` helper in
+   the geometry prelude + sanitize EEL-driven position sources (shape
+   x/y/rad/ang post-program, wave `pts_w` store, motion-vector `d_x/d_y`;
+   fallback 0.0 mirrors the CPU scrub). `select()` keeps finite values
+   bit-identical — both GPU goldens green on hardware (per-frame ≤1e-4,
+   geometry ≤1e-3). Full div-parity (guarded div everywhere) deferred.
+4. **Harness audio-feed bug: FIXED (found via 0002).** All synthetic-audio
+   harnesses set only `bass/mid/treble`, but the MilkDrop path reads
+   `bass_rel/mid_rel/treble_rel` (`uniform.rs:101`,
+   `shaders/mod.rs:26`) — every audio gate saw zeros. Fixed the mirrors
+   in `milkdrop_visual_classify.rs`, `milkdrop_scale_blackframe.rs`
+   (pre-existing §11 diag), and the 0002 diag. Prior §11 flash counts
+   (19/900 etc.) were measured with zeroed bands and need re-baselining
+   under the fixed harness.
+5. **Blur/texsize fidelity: PARKED pending Windows captures.** Narrow-window
+   projectM test (user): 0009 also degrades at small sizes — the low-scale
+   black is at least partly reference-consistent, not purely our bug.
+   Capture checklist for the Windows session: 0009 + green-donut V1b at
+   matched sizes in both players + aspect recorded (ultrawide 3440×1440
+   matters: our virtual-1080 `texsize` vs real texture size).
+6. **0002 moving-blob parity: ROOT-CAUSED + FIXED (shape state scope).**
+   - Symptom refined: not frozen state — CPU moved (+0.0004/frame) but
+     blobs pinned at uv(0.9,0.9) from frame 0 (zero-init + `(.9-mx)` /
+     `(.9+mx)` wrap pair forms a permanent attractor; 5,000-frame sim
+     pinned 100%), and the preset's own comp (0.79 uv zoom) crops that
+     corner → black/static screen. Stream/plan/draws/feedback all verified
+     healthy; center-forced variant hits peak=255 immediately.
+   - Reference (vendored projectM sources):
+     `ShapePerFrameContext` registers only builtins; user vars live in ONE
+     per-shape context executed per instance in order (`CustomShape::Draw`
+     → per-instance `LoadStateVariables` + `ExecutePerFrameCode`) — i.e.
+     shape vars are SLOT-SHARED, and 512 instances stepping a shared `mx`
+     roam + smear (the captures: `l-viz/docs/0002-1..5`). Our per-instance
+     state kept all instances piled + pinned. (MilkDrop authors use
+     `megabuf(instance)` exactly because plain vars are shared.)
+   - Fix: CPU `evaluate_shapes` keeps one scope per slot (builtins
+     re-seeded per instance); GPU shape state layout collapsed to one
+     block per slot (safe: geometry `cs_main` is single-invocation and
+     iterates plan entries in order). Waves already shared — unchanged.
+     Result: 0002 roams on-screen (peak 255, 39k-px beat diff).
+   - Gates: l-viz workspace, t-viz lib (217), fixtures, geometry/per-frame
+     goldens, pack init gate green; g-viz `cargo check` clean. Diag kept
+     as `t-viz/tests/milkdrop_0002_diag.rs` (ignored).
+   - Known follow-ups from this work (NOT fixed here): (a) GPU kernels
+     never evaluate shape/wave `*_init` equations (state buffers zeroed;
+     the geometry golden passes `&empty` init, masking it) — needs
+     init-eval or init-upload design; (b) projectM aspect/y-flip
+     conventions differ from ours (wave `x*invAspectX`, shape center
+     `y*-2+1`, corner `x*aspectY`) — shape-fidelity backlog with the blur
+     item; (c) per-pixel megabuf stubs still open.
+7. **Carried: publish dry-run PARTIAL.** Leaf crates verify clean
+   (`nseel2`, `hlsl-frontend`, `glsl-frontend`, `milk-parser`); every crate
+   with intra-workspace path deps fails manifest verification — path deps
+   need `version = "…"` alongside `path` before leaf-first publish.
+   Remaining carried: g-viz fixture/CI lift, §8.3 perf, per-pixel megabuf
+   stubs, blur/texsize + Windows captures, shape/wave init gap (6a).
+
+### 12.1 User-testing confirmation (2026-09-06)
+
+- **0002 fixed in-app** — roaming blobs confirmed working as expected
+  against the projectM captures (`docs/0002-1..5`, frontend-sdl-rust
+  reference).
+- **0010 blank-is-correct** — 0010 renders blank in our hosts AND in a/b
+  reference testing. Consequence for the classification gate (§12.1): the
+  black bucket is NOT automatically a bug bucket — every black/static
+  classification needs reference cross-checking before it becomes a
+  fidelity item. Genuinely-absent content (closed gates, empty generators)
+  must stay absent.
+- **Corner-trap family moving** — other shaders with the same
+  zero-init + wrap attractor symptoms now animate correctly under the
+  slot-shared shape state fix.
+- Committed as: l-viz uniform fix + geometry fixes (guard, shared scope),
+  t-viz classification gate + 0002 diag + harness `_rel` fix, docs.
+
+### 12.2 Remaining open items (in priority order)
+
+1. **Blur/texsize fidelity** — needs the Windows-session captures (0009 +
+   V1b, matched sizes, aspect recorded). Note projectM aspect/y-flip
+   conventions found during the 0002 work (wave `x*invAspectX`, shape
+   center `y*-2+1`, corner `x*aspectY`) differ from ours — same work
+   stream as the blur construction review.
+2. **Shape/wave `*_init` gap** — kernels never evaluate shape/wave init
+   equations (state buffers zeroed); geometry golden passes `&empty` init,
+   masking it. Needs init-eval or init-upload design (flip mode never runs
+   CPU init → permanent reference divergence for affected presets).
+3. **Full div-parity** — `_finite_or` guards positions only; the CPU's
+   scrub-to-zero on every non-finite assignment/div still has no kernel
+   equivalent (Q/state can diverge where divisions go non-finite).
+4. **Per-pixel megabuf stubs** — `_mb_read`/`_gm_read` still zero-stubs in
+   the per-pixel fragment module (no buffer bindings in that stage).
+5. **Publish** — add `version` alongside intra-workspace `path` deps,
+   then leaf-first `cargo publish --dry-run` → real publish.
+6. **g-viz fixture/CI lift + §8.3 perf profile** — unchanged, opportunistic.
