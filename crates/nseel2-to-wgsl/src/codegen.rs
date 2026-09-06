@@ -2838,6 +2838,13 @@ pub struct GeometryModuleInfo {
     /// block per shape slot (shared across that slot's instances) followed
     /// by the per-wave region when waves are emitted.
     pub state_slots: u32,
+    /// Buffer-indexed state variable layout, in emission order: shape blocks
+    /// first, then wave blocks. Hosts seed GPU state buffers from engine
+    /// init snapshots through this (`shape_init_value` / `wave_init_value`
+    /// with main-context-then-zero fallback, mirroring the engine's
+    /// chained-read rule). Indices with no entry (e.g. a wave's `.max(1)`
+    /// padding when it has no state vars) stay zero.
+    pub state_layout: Vec<GeomStateEntry>,
     /// Instances-per-shape stride reservation used for the state layout.
     pub max_instances_per_shape: u32,
     /// Whether any composed program assigns to a structure-bearing parameter
@@ -2852,6 +2859,24 @@ pub struct GeometryModuleInfo {
     pub custom_generators_covered: bool,
 }
 const GEOM_MAX_INSTANCES: u32 = 1024;
+
+/// One state-buffer slot's provenance: which engine init snapshot seeds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GeomStateOrigin {
+    /// Custom-shape user variable (`shape_init_value`).
+    Shape(u32),
+    /// Custom-wave user variable (`wave_init_value`).
+    Wave(u32),
+}
+
+/// A single state-buffer entry: absolute f32 index plus the variable it
+/// holds and where its init value comes from.
+#[derive(Debug, Clone)]
+pub struct GeomStateEntry {
+    pub index: u32,
+    pub origin: GeomStateOrigin,
+    pub var: String,
+}
 
 /// Render the P3 geometry compute module: per-shape execution functions
 /// driven by a CPU-authored draw plan.
@@ -3034,6 +3059,7 @@ fn _gm_read(i: f32) -> f32 {
     ];
 
     let mut state_slots = 0u32;
+    let mut state_layout: Vec<GeomStateEntry> = Vec::new();
     let mut exec_fns = String::new();
     // Dispatch table body pieces
     let mut cases = String::new();
@@ -3052,6 +3078,13 @@ fn _gm_read(i: f32) -> f32 {
         // No `.max(1)`: a stateless shape reserves nothing (its base is
         // never referenced — no load/store lines are emitted).
         state_slots += stride;
+        for (k, sv) in spec.state_vars.iter().enumerate() {
+            state_layout.push(GeomStateEntry {
+                index: st_base + k as u32,
+                origin: GeomStateOrigin::Shape(s),
+                var: sv.clone(),
+            });
+        }
 
         let mut f = String::new();
         let _ = writeln!(
@@ -3305,6 +3338,13 @@ fn _gm_read(i: f32) -> f32 {
         let stride = spec.state_vars.len() as u32;
         let wst_base = wst_cursor;
         wst_cursor += stride.max(1);
+        for (k, sv) in spec.state_vars.iter().enumerate() {
+            state_layout.push(GeomStateEntry {
+                index: wst_base + k as u32,
+                origin: GeomStateOrigin::Wave(ws),
+                var: sv.clone(),
+            });
+        }
 
         let mut wf = String::new();
         let _ = writeln!(wf, "fn wave_exec_{ws}(base: u32) {{");
@@ -3697,6 +3737,7 @@ fn _gm_read(i: f32) -> f32 {
     Ok(GeometryModuleInfo {
         wgsl: out,
         state_slots: wst_cursor,
+        state_layout,
         max_instances_per_shape: GEOM_MAX_INSTANCES,
         structure_static: true,
         custom_generators_covered: true,

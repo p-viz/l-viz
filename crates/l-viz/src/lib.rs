@@ -22,5 +22,6 @@ pub use milkdrop_per_frame::{
     render_milkdrop_geometry_wgsl, render_milkdrop_per_frame_wgsl,
     render_milkdrop_per_frame_wgsl_with_init,
 };
+pub use nseel2_to_wgsl::{GeomStateEntry, GeomStateOrigin, GeometryModuleInfo};
 pub use pipeline::{BlockOutcome, Report, parse_preset, transpile};
 pub use shadertoy::{ShadertoyOutcome, shadertoy_inputs, shadertoy_program, transpile_shadertoy};

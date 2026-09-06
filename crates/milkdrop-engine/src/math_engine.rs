@@ -49,6 +49,11 @@ pub struct MathEngine {
     /// (`LoadPerFrameEvallibVars`: `var_pf_q[i] = q_values_after_init_code[i]`).
     q_values_after_init: [f64; 32],
     custom_wave_states: [Scope; 4],
+    /// Immutable post-`custom_wave_init` snapshot per wave slot, taken at
+    /// construction (before any frame runs). `custom_wave_states` doubles as
+    /// runtime state and is mutated every frame, so hosts seeding GPU state
+    /// buffers must read init values here, not there.
+    custom_wave_init_states: [Scope; 4],
     custom_shape_init_states: Vec<Scope>,
     custom_shape_states: Vec<Vec<Scope>>,
 }
@@ -302,6 +307,7 @@ impl MathEngine {
             None => Interpreter::new(),
         };
         let custom_shape_states = vec![Vec::new(); 4];
+        let custom_wave_init_states = custom_wave_states.clone();
 
         Self {
             per_frame_prog,
@@ -321,6 +327,7 @@ impl MathEngine {
             warp_field: Vec::new(),
             q_values_after_init,
             custom_wave_states,
+            custom_wave_init_states,
             custom_shape_init_states,
             custom_shape_states,
         }
@@ -376,6 +383,7 @@ impl MathEngine {
         self.context = context;
         self.custom_wave_t_vars = custom_wave_t_vars;
         self.custom_wave_states = custom_wave_states;
+        self.custom_wave_init_states = self.custom_wave_states.clone();
         self.custom_shape_init_states = custom_shape_init_states;
         self.q_values_after_init = q_values_after_init;
         self.custom_shape_states = vec![Vec::new(); 4];
@@ -639,6 +647,22 @@ impl MathEngine {
     #[doc(hidden)]
     pub fn context_scope(&self) -> &Scope {
         &self.context
+    }
+
+    /// Init-time value of a custom-shape user variable: the post
+    /// `shape_N_init` snapshot for `slot`, or `None` when init never
+    /// assigned it (callers fall back to the main context, then zero —
+    /// mirroring the engine's chained-read rule). Hosts seed GPU geometry
+    /// state buffers from this so kernels start where the CPU starts.
+    pub fn shape_init_value(&self, slot: usize, name: &str) -> Option<f64> {
+        self.custom_shape_init_states.get(slot)?.get_opt(name)
+    }
+
+    /// Init-time value of a custom-wave user variable: the post
+    /// `wave_N_init` snapshot for `slot` (immutable — unlike
+    /// `custom_wave_states`, which is runtime-mutated every frame).
+    pub fn wave_init_value(&self, slot: usize, name: &str) -> Option<f64> {
+        self.custom_wave_init_states.get(slot)?.get_opt(name)
     }
 
     pub fn generate_warp_mesh(&mut self, grid_w: u32, grid_h: u32) -> Vec<WarpVertex> {
