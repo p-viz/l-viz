@@ -1347,11 +1347,11 @@ context feed to the geometry kernel — future work).
 
 ### 12.4 Remaining open items (in priority order, updated — init gap closed)
 
-1. **Blur/texsize fidelity** — needs the Windows-session captures (0009 +
-   V1b, matched sizes, aspect recorded). Note projectM aspect/y-flip
-   conventions found during the 0002 work (wave `x*invAspectX`, shape
-   center `y*-2+1`, corner `x*aspectY`) differ from ours — same work
-   stream as the blur construction review.
+1. **Blur/texsize fidelity — LANDED for blur construction + texsize
+   (2026-09-08, §12.6); aspect/y-flip conventions remain open** (shape
+   fidelity backlog): projectM conventions found during the 0002 work (wave
+   `x*invAspectX`, shape center `y*-2+1`, corner `x*aspectY`) still differ
+   from ours.
 2. **Full div-parity** — `_finite_or` guards positions only; the CPU's
    scrub-to-zero on every non-finite assignment/div still has no kernel
    equivalent (Q/state can diverge where divisions go non-finite).
@@ -1398,3 +1398,85 @@ context feed to the geometry kernel — future work).
      a shared layout must be updated together (warp/comp/node/blur done).
 3. **Remaining open items:** blur/texsize (Windows captures), publish
    path-dep versions, g-viz fixture/CI lift, §8.3 perf profile.
+   *(Superseded by §12.6 — blur/texsize landed 2026-09-08.)*
+
+### 12.6 Blur/texsize fidelity + 0009 beat-detector parity batch landed (2026-09-08)
+
+§12.4 item 1's blur-construction + texsize work landed. Validating it
+against `MilkDrop2077.0009` surfaced a four-defect CPU/GPU parity batch that
+explains why its beat detectors had been dead. User testing confirms 0009 and
+other shaders improved; side-by-side captures committed 2026-09-07
+(`docs/pm-0009-1..3.jpg` projectM reference vs `docs/g-viz-0009-1..3.jpg`
+ours).
+
+1. **`texsize` = real render-target size (projectM `_c7` parity)**
+   (`hlsl-to-wgsl/src/contract.rs`): the computed `texsize` fallback was the
+   virtual-1080 canvas (`resolution.x·(1080/resolution.y), 1080, …`); it is
+   now `(max(res.x,1), max(res.y,1), 1/x, 1/y)`, closing §11.3.2's
+   texsize-semantics hypothesis — per-pixel math keyed on texel size no
+   longer shifts with window size.
+2. **Blur chain rebuilt to projectM's `BlurTexture::AllocateTextures`
+   ladder** (`t-viz/src/renderer/texture.rs::projectm_blur_sizes`, mirrored
+   into g-viz): a 6-pass ladder — halve (min 16) on even passes and passes
+   < 2, then round up to 16×4 texel blocks (kept byte-identical to
+   projectM's `((w+3)/16)*16` form, NOT div_ceil); user levels blur1/2/3 are
+   the odd passes ≈ 1/4, 1/8, 1/16 of main. The old cascade (1/2, 1/4, 1/8,
+   unrounded) was 2–4× larger per level, over-sharpening `GetBlur*` samples
+   and collapsing small-target output. Blur-dump diagnostics updated
+   (`milkdrop_0002_diag.rs`, `milkdrop_scale_blackframe.rs`); new 0009
+   bisect variants V1c (a2 forced open) and V1d (q1 hue sweep) added to the
+   scale-blackframe harness.
+3. **0009 beat-detector parity batch (four defects, all fixture-first):**
+   - **GPU `mod()` guard was INVERTED** (`nseel2-to-wgsl/src/codegen.rs`):
+     `select(1, i32(round(b)), cond)` — WGSL `select` is
+     (false_value, true_value, cond), so the guarded divisor was ALWAYS 1,
+     deadening every `mod()`-driven beat detector on the GPU path. Now
+     `select(i32(_eel_round(b)), 1, cond)`; pinned by
+     `mod_lowering_guards_divisor_in_select_order` in `codegen_unit.rs`.
+   - **`_eel_round` half-away-from-zero prelude** (`EEL_POW_FN` →
+     `EEL_MATH_PRELUDE` in every module): the interpreter coerces
+     `mod()`/bitwise operands with Rust f64 `round` (half-away) while WGSL
+     `round()` is half-to-even — exact-.5 inputs desynced accumulators
+     between paths within seconds.
+   - **CPU `parse_program_block` join-parses** (`milkdrop-engine/src/
+     nseel2_bridge.rs`): equations are joined and split at top-level
+     statement depth (exactly like the GPU emitter's `parse_block_tolerant`)
+     instead of line-by-line — multi-line `loop(`/`if(` headers silently
+     dropped their closers while bodies ran once, deadening the same
+     beat-detector families on CPU that the GPU ran for real. Per-fragment
+     fault tolerance preserved (`join_parse_keeps_multiline_loop_nests`,
+     `join_parse_still_drops_bad_equations`).
+   - **Compound megabuf assignment** (`math_expr.rs` rewriter + `nseel2`
+     interp): `gmegabuf(i) += v` rewrote to `read_gmegabuf(i) += v`, which
+     resolved as a write to the per-instance buffer — silently decoupling
+     global accumulators (0009's Euler integrator). Compound ops now expand
+     to read-modify-write through the correct buffer and the interpreter
+     accepts the `read_*` buffer spellings. `find_rhs_end` also stops at
+     newlines so a rewritten write's RHS cannot glue onto following lines of
+     joined multi-line sources (malformed `assign_megabuf` calls).
+4. **Per-frame init seeds user vars** (`l-viz/src/milkdrop_per_frame.rs`):
+   every init-assigned user variable now seeds the per-frame module —
+   init-only constants bake as literals (0009's `bd_maxbpm` class read zero
+   before), per-frame-accumulated names carry the init value into
+   `state_init`. `PER_FRAME_PREDEF`/`PER_VERTEX_PREDEF` (now `pub`) are the
+   exclusion contract: environment-seeded names are never baked from init
+   results. Gate: `t-viz/tests/milkdrop_gpu_per_frame.rs` fixture extended
+   (`perst = 1.0; myconst = 3.25;` — literal bake + state_init carry).
+5. `MathEngine::read_[g]megabuf_slot` un-`#[cfg(test)]`-ed to
+   `#[doc(hidden)]` for cross-crate diagnostics.
+
+**Verification (2026-09-08):** l-viz workspace 48 suites + fmt + clippy
+green; t-viz lib 217 + hardware gates green (per-frame Q ≤1e-4, geometry
+≤1e-3, P1, pack init, init upload, per-pixel megabuf); g-viz check + tests
+green. Full pack soak + visual-classification sweep remain scheduled-GPU-job
+items.
+
+**Remaining open items (supersedes §12.5.3):**
+1. projectM aspect/y-flip conventions (wave `x*invAspectX`, shape center
+   `y*-2+1`, corner `x*aspectY`) — shape-fidelity backlog, unchanged.
+2. Publish — `version` alongside intra-workspace `path` deps, then
+   leaf-first `cargo publish --dry-run`.
+3. g-viz fixture/CI lift + §8.3 perf profile — opportunistic.
+4. Windows captures no longer blocking: committed captures cover the a/b
+   reference; re-check residual small-target behaviour after the ladder fix
+   opportunistically.
