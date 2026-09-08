@@ -631,14 +631,14 @@ impl MathEngine {
 
     /// Introspection (tests/diagnostics): read a slot from the engine's
     /// per-instance megabuffer.
-    #[cfg(test)]
+    #[doc(hidden)]
     pub fn read_megabuf_slot(&self, idx: usize) -> f64 {
         self.interpreter.megabuf().read(idx)
     }
 
     /// Introspection (tests/diagnostics): read a slot from the global
     /// megabuffer.
-    #[cfg(test)]
+    #[doc(hidden)]
     pub fn read_gmegabuf_slot(&self, idx: usize) -> f64 {
         self.interpreter.gmegabuf().read(idx)
     }

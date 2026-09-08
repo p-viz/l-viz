@@ -461,7 +461,13 @@ impl Interpreter {
             } => {
                 let idx = mb_index(self.eval(index, scope, fb)?);
                 let v = self.eval(value, scope, fb)?;
-                if buffer.eq_ignore_ascii_case("gmegabuf") || buffer.eq_ignore_ascii_case("gmem") {
+                // Accept the `read_*` spellings too: the rewriter used to
+                // emit `read_gmegabuf(i) += v`, which must land in the global
+                // buffer, not the per-instance one.
+                if buffer.eq_ignore_ascii_case("gmegabuf")
+                    || buffer.eq_ignore_ascii_case("gmem")
+                    || buffer.eq_ignore_ascii_case("read_gmegabuf")
+                {
                     self.gmegabuf.write(idx, v);
                 } else {
                     self.megabuf.write(idx, v);
@@ -1170,6 +1176,23 @@ mod tests {
     #[test]
     fn megabuf_compound_assign() {
         assert_var("megabuf(5)=10; megabuf(5)+=5; x=megabuf(5);", "x", 15.0);
+    }
+
+    #[test]
+    fn global_megabuf_compound_assign_hits_global_buffer() {
+        // `gmegabuf(i) += v` must read-modify-write the GLOBAL buffer (not
+        // the per-instance one). Uses high slots to avoid sharing state
+        // with other tests through the process-global map.
+        assert_var(
+            "gmegabuf(777001) = 10; gmegabuf(777001) += 5; x = gmegabuf(777001);",
+            "x",
+            15.0,
+        );
+        assert_var(
+            "gmegabuf(777002) = 10; gmegabuf(777002) -= 4; x = gmegabuf(777002);",
+            "x",
+            6.0,
+        );
     }
 
     #[test]

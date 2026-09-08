@@ -189,6 +189,13 @@ pub fn compose_milkdrop_per_frame_module(
 
     // Run the init program against a defaults+params scope and capture the
     // Q pool it leaves behind; those values re-seed q1..q32 every dispatch.
+    // MilkDrop2 runs init ONCE and its whole namespace persists, so every
+    // OTHER init-assigned user variable must also seed the module: the
+    // emitter bakes non-state names as literals and state names into
+    // state_init, both from seed_params. Names the CPU re-seeds every
+    // dispatch are excluded (q1..q32 via the Q path below; the nine warp
+    // params, MILKDROP_DEFAULTS keys and live predefined inputs, which the
+    // emitter/host refresh from params/uniforms each frame).
     if let Some(init_src) = per_frame_init_src
         && !init_src.trim().is_empty()
     {
@@ -208,6 +215,24 @@ pub fn compose_milkdrop_per_frame_module(
         for i in 1..=32 {
             let name = format!("q{i}");
             seed_params.insert(name.clone(), scope.get(&name));
+        }
+        for name in nseel2_to_wgsl::codegen::assigned_variables(&program) {
+            let lower = name.to_ascii_lowercase();
+            if (1..=32).any(|i| lower == format!("q{i}")) {
+                continue;
+            }
+            if MILKDROP_DEFAULTS
+                .iter()
+                .any(|(def, _)| *def == lower.as_str())
+            {
+                continue;
+            }
+            if nseel2_to_wgsl::codegen::PER_FRAME_PREDEF.contains(&lower.as_str())
+                || nseel2_to_wgsl::codegen::PER_VERTEX_PREDEF.contains(&lower.as_str())
+            {
+                continue;
+            }
+            seed_params.insert(lower.clone(), scope.get(&lower));
         }
     }
 

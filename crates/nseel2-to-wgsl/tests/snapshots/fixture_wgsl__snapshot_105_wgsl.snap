@@ -1,5 +1,6 @@
 ---
 source: crates/nseel2-to-wgsl/tests/fixture_wgsl.rs
+assertion_line: 90
 expression: "emit(\"105-per_frame_init.milk\")"
 ---
 struct Vars {
@@ -25,6 +26,13 @@ fn _eel_pow(a: f32, b: f32) -> f32 {
     let r = round(b);
     if (abs(r - b) > 1e-9) { return bitcast<f32>(0x7fc00000u); }
     return select(pow(-a, b), -pow(-a, b), (r % 2.0) != 0.0);
+}
+// Half-away-from-zero rounding matching Rust f64::round (which the nseel2
+// interpreter uses for `mod()`/bitwise operand coercion). WGSL round() is
+// half-to-even and splits at exact .5 (e.g. round(0.5): 1.0 vs 0.0),
+// desyncing beat-detector accumulators within seconds.
+fn _eel_round(v: f32) -> f32 {
+    return select(floor(v + 0.5), ceil(v - 0.5), v < 0.0);
 }
 
 fn pass_0_init() {

@@ -3008,8 +3008,8 @@ mod tests {
         assert!(wgsl.contains("@group(0) @binding(3)"));
         assert!(wgsl.contains("vec4f(ret, 1.0)"));
         assert!(
-            wgsl.contains("= vec4f(params.resolution.x"),
-            "texsize computed from resolution"
+            wgsl.contains("= vec4f(max(params.resolution.x, 1.0), max(params.resolution.y, 1.0)"),
+            "texsize is the real render-target size (projectM _c7 parity)"
         );
         assert!(naga_ok(&wgsl), "contract WGSL must be naga-valid:\n{wgsl}");
     }

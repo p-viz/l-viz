@@ -454,11 +454,18 @@ fn paren(inner: String) -> String {
 /// EEL `pow` semantics for WGSL (C `powf` parity): negative bases with
 /// integral exponents flip sign; negative base with a fractional exponent is
 /// NaN. Included in every module prelude that can contain `pow`.
-pub const EEL_POW_FN: &str = r#"fn _eel_pow(a: f32, b: f32) -> f32 {
+pub const EEL_MATH_PRELUDE: &str = r#"fn _eel_pow(a: f32, b: f32) -> f32 {
     if (a >= 0.0) { return pow(a, b); }
     let r = round(b);
     if (abs(r - b) > 1e-9) { return bitcast<f32>(0x7fc00000u); }
     return select(pow(-a, b), -pow(-a, b), (r % 2.0) != 0.0);
+}
+// Half-away-from-zero rounding matching Rust f64::round (which the nseel2
+// interpreter uses for `mod()`/bitwise operand coercion). WGSL round() is
+// half-to-even and splits at exact .5 (e.g. round(0.5): 1.0 vs 0.0),
+// desyncing beat-detector accumulators within seconds.
+fn _eel_round(v: f32) -> f32 {
+    return select(floor(v + 0.5), ceil(v - 0.5), v < 0.0);
 }
 "#;
 
@@ -648,7 +655,11 @@ fn call(name: &str, args: &[Expr]) -> Result<String, GenError> {
             }
         }
         "mod" => binary_builtin!(|a, b| format!(
-            "f32(i32(round({a})) % select(1, i32(round({b})), i32(round({b})) == 0))"
+            // Guarded divisor: round(b), or 1 when that is 0. NOTE the select
+            // order — select(false_value, true_value, cond) — which was once
+            // inverted here (always dividing by 1), deadening beat-detector
+            // families like MilkDrop2077.0009 on the GPU path.
+            "f32(i32(_eel_round({a})) % select(i32(_eel_round({b})), 1, i32(_eel_round({b})) == 0))"
         )),
         "bnot" => {
             if let Some(a0) = args.first() {
@@ -1421,7 +1432,11 @@ fn call_local(name: &str, args: &[Expr]) -> Result<String, GenError> {
             }
         }
         "mod" => binary_builtin!(|a, b| format!(
-            "f32(i32(round({a})) % select(1, i32(round({b})), i32(round({b})) == 0))"
+            // Guarded divisor: round(b), or 1 when that is 0. NOTE the select
+            // order — select(false_value, true_value, cond) — which was once
+            // inverted here (always dividing by 1), deadening beat-detector
+            // families like MilkDrop2077.0009 on the GPU path.
+            "f32(i32(_eel_round({a})) % select(i32(_eel_round({b})), 1, i32(_eel_round({b})) == 0))"
         )),
         "bnot" => {
             if let Some(a0) = args.first() {
@@ -2156,7 +2171,7 @@ fn _gm_read(i: f32) -> f32 {{
         slots = nseel2::MEGABUF_SLOTS,
         max_idx = nseel2::MEGABUF_SLOTS - 1,
     ));
-    out.push_str(EEL_POW_FN);
+    out.push_str(EEL_MATH_PRELUDE);
     out.push('\n');
 
     out.push_str(
@@ -2319,7 +2334,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 /// only deep-expression loop forms still evaluate their body once.
 /// Names re-seeded by the environment every dispatch in the per-frame
 /// module (timing/audio/aspect/warp params). Never persistent state.
-const PER_FRAME_PREDEF: &[&str] = &[
+/// Environment-seeded names inside the per-frame module: live host inputs
+/// plus the nine warp params. The emitter reads these from uniforms/Q, never
+/// from baked seeds — the l-viz facade must therefore NOT overwrite their
+/// seed values with per-frame-init results (the CPU engine re-seeds them
+/// every dispatch too).
+pub const PER_FRAME_PREDEF: &[&str] = &[
     "time",
     "fps",
     "frame",
@@ -2355,7 +2375,8 @@ const PER_FRAME_PREDEF: &[&str] = &[
 ];
 
 /// Additional environment names inside the folded per-vertex exec.
-const PER_VERTEX_PREDEF: &[&str] = &["x", "y", "rad", "ang"];
+/// Same contract as [`PER_FRAME_PREDEF`]: never baked from init results.
+pub const PER_VERTEX_PREDEF: &[&str] = &["x", "y", "rad", "ang"];
 
 /// Derive the persistent per-frame state variables: user names that the
 /// per-frame or per-vertex program ASSIGNS and that are not standard
@@ -2498,7 +2519,7 @@ fn _gm_read(i: f32) -> f32 {
         // at byte offset 256 (= float 64) so indices start at zero.
         out.push_str("@group(0) @binding(35) var<storage, read_write> warp_field: array<f32>;\n");
     }
-    out.push_str(EEL_POW_FN);
+    out.push_str(EEL_MATH_PRELUDE);
 
     // Per-vertex exec (center-vertex semantics), defined before cs_main and
     // invoked after the per-frame results are stored below.
@@ -3044,7 +3065,7 @@ fn _gm_read(i: f32) -> f32 {
         slots = nseel2::MEGABUF_SLOTS,
         max_idx = nseel2::MEGABUF_SLOTS - 1,
     ));
-    out.push_str(EEL_POW_FN);
+    out.push_str(EEL_MATH_PRELUDE);
     // NaN-vertex guard: the CPU engine scrubs non-finite assignment/div
     // results to 0.0 while kernels emit raw arithmetic, so EEL q-divisions
     // can land NaN positions in the vertex stream (mixed NaN/finite

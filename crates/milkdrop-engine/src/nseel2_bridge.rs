@@ -8,30 +8,36 @@ use crate::math_expr::rewrite_buffer_expressions;
 
 /// Parse a block of equations into a single program.
 ///
-/// Mirrors the production engine's tolerance: each equation is rewritten
-/// (bracket megabuf syntax), line-comment-stripped, and parsed
-/// independently — an equation that fails to parse is dropped with a warning
-/// instead of poisoning the whole block. Identifiers are lowercased by the
+/// The equations are joined FIRST and split at top-level statement depth —
+/// exactly like the GPU emitter's `parse_block_tolerant` — so multi-line
+/// `loop(`/`if(` bodies belong to their headers (MilkDrop2/projectM join
+/// preset code the same way). Parsing line-by-line instead silently dropped
+/// every unclosed header/closer while running bodies once, which deadened
+/// whole beat-detector families (e.g. MilkDrop2077.0009) on the CPU path
+/// while the GPU ran them for real.
+///
+/// Fault tolerance is preserved: each top-level fragment parses
+/// independently, so one malformed equation is dropped with a warning
+/// instead of poisoning the block. Identifiers are lowercased by the
 /// nseel2 lexer, matching the engine's case-insensitive variable model.
 pub fn parse_program_block(eqs: &[String]) -> Program {
-    let mut stmts = Vec::new();
+    let mut cleaned = Vec::with_capacity(eqs.len());
     for eq in eqs {
         let clean = match eq.find("//") {
             Some(pos) => &eq[..pos],
             None => eq,
         };
-        let rewritten = rewrite_buffer_expressions(clean);
-        if rewritten.trim().is_empty() {
-            continue;
-        }
-        match nseel2::parse(&rewritten) {
-            Ok(p) => stmts.extend(p.0),
-            Err(e) => {
-                tracing::warn!("Failed to parse equation '{clean}': {e}");
-            }
-        }
+        cleaned.push(clean);
     }
-    Program(stmts)
+    let rewritten = rewrite_buffer_expressions(&cleaned.join("\n"));
+    if rewritten.trim().is_empty() {
+        return Program(Vec::new());
+    }
+    let (program, warnings) = nseel2::parse_block_tolerant(&rewritten);
+    for w in warnings {
+        tracing::warn!("parse_program_block dropped equation: {w}");
+    }
+    program
 }
 
 /// Read a variable with a default when absent (mirrors the old
@@ -81,4 +87,51 @@ fn is_readonly_input(k: &str) -> bool {
             | "meshx"
             | "meshy"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn join_parse_keeps_multiline_loop_nests() {
+        // Multi-line loop/if bodies belong to their headers (MilkDrop2
+        // joins preset code the same way). Line-by-line parsing silently
+        // dropped every unclosed header/closer while running bodies once,
+        // deadening beat-detector families like MilkDrop2077.0009 on CPU.
+        let eqs = vec![
+            "n = 0;".to_string(),
+            "loop (3,".to_string(),
+            "  gmegabuf(n) = n;".to_string(),
+            "  n = n + 1;".to_string(),
+            ");".to_string(),
+            "total = n;".to_string(),
+        ];
+        let prog = parse_program_block(&eqs);
+        let mut scope = nseel2::Scope::new();
+        let mut interp = nseel2::Interpreter::new();
+        let errs = interp.eval_program_tolerant(&prog, &mut scope);
+        assert!(errs.is_empty(), "unexpected eval errors: {errs:?}");
+        assert_eq!(scope.get("n"), 3.0);
+        assert_eq!(scope.get("total"), 3.0);
+        assert_eq!(interp.gmegabuf().read(2), 2.0);
+    }
+
+    #[test]
+    fn join_parse_still_drops_bad_equations() {
+        // Per-equation fault tolerance survives joining: single-line
+        // equations isolate failures as before.
+        let eqs = vec![
+            "x = 1.0;".to_string(),
+            "y = ???;".to_string(),
+            "z = 2.0;".to_string(),
+        ];
+        let prog = parse_program_block(&eqs);
+        let mut scope = nseel2::Scope::new();
+        let mut interp = nseel2::Interpreter::new();
+        let errs = interp.eval_program_tolerant(&prog, &mut scope);
+        assert!(errs.is_empty(), "unexpected eval errors: {errs:?}");
+        assert_eq!(scope.get("x"), 1.0);
+        assert_eq!(scope.get("z"), 2.0);
+    }
 }

@@ -326,3 +326,39 @@ fn per_pixel_declares_live_megabuf_bindings() {
     .validate(&module)
     .expect("per-pixel validates");
 }
+
+#[test]
+fn mod_lowering_guards_divisor_in_select_order() {
+    // select(false_value, true_value, cond): the divisor must be round(b),
+    // falling back to 1 only when round(b) == 0. The inverted order divided
+    // everything by 1 and broke mod()-driven beat detectors on GPU.
+    let program = nseel2::parse("q10 = mod(7, 3);").unwrap();
+    let wgsl =
+        nseel2_to_wgsl::render_per_frame_contract_wgsl(&program, &Default::default()).unwrap();
+    assert!(
+        wgsl.contains("select(i32(_eel_round(3.0)), 1, i32(_eel_round(3.0)) == 0)"),
+        "mod divisor guard order wrong:\n{wgsl}"
+    );
+    assert!(
+        !wgsl.contains("select(1, i32(_eel_round(3.0))"),
+        "inverted mod guard regressed:\n{wgsl}"
+    );
+}
+
+#[test]
+fn mod_lowering_uses_half_away_rounding() {
+    // WGSL round() is half-to-even but the interpreter (Rust round) is
+    // half-away; mod() operands must go through _eel_round or exact-.5
+    // inputs desync accumulators between paths.
+    let program = nseel2::parse("q10 = mod(7, 3);").unwrap();
+    let wgsl =
+        nseel2_to_wgsl::render_per_frame_contract_wgsl(&program, &Default::default()).unwrap();
+    assert!(
+        wgsl.contains("_eel_round(7.0)"),
+        "mod operands must use _eel_round:\n{wgsl}"
+    );
+    assert!(
+        wgsl.contains("fn _eel_round(v: f32) -> f32"),
+        "prelude must define _eel_round:\n{wgsl}"
+    );
+}

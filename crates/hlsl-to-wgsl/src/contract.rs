@@ -98,7 +98,7 @@ pub fn computed_source(name: &str) -> Option<&'static str> {
             "vec4f(params.resolution.x / max(params.resolution.y, 1.0), 1.0, 1.0, params.resolution.y / max(params.resolution.x, 1.0))",
         ),
         "texsize" => Some(
-            "vec4f(params.resolution.x * (1080.0 / max(params.resolution.y, 1.0)), 1080.0, 1.0 / (params.resolution.x * (1080.0 / max(params.resolution.y, 1.0))), 0.0009259259)",
+            "vec4f(max(params.resolution.x, 1.0), max(params.resolution.y, 1.0), 1.0 / max(params.resolution.x, 1.0), 1.0 / max(params.resolution.y, 1.0))",
         ),
         "texsize_noise_lq" | "texsize_noise_mq" | "texsize_noise_hq" => {
             Some("vec4f(256.0, 256.0, 0.00390625, 0.00390625)")
