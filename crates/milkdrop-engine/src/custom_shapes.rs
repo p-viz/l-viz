@@ -139,7 +139,7 @@ pub fn evaluate_shapes(
             let ftex_zoom = scope_get_or(&local_vars, "tex_zoom", s_tex_zoom);
 
             let cx = fx * 2.0 - 1.0;
-            let cy = fy * 2.0 - 1.0;
+            let cy = fy * -2.0 + 1.0;
 
             // MilkDrop's exact corner/UV conventions (the source marks them
             // "DON'T TOUCH"): corners are rotated by ang + PI/4, the radius
@@ -159,7 +159,7 @@ pub fn evaluate_shapes(
                 }
                 let t = uv_theta(j);
                 [
-                    (0.5 + 0.5 * t.cos() / ftex_zoom * aspecty) as f32,
+                    (0.5 + 0.5 * t.cos() / ftex_zoom * aspectx) as f32,
                     (0.5 + 0.5 * t.sin() / ftex_zoom) as f32,
                 ]
             };
@@ -293,5 +293,93 @@ pub fn evaluate_shapes(
             // Persist the shared slot scope once all instances ran.
             shape_states[s_idx][0] = local_vars.clone();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_shape_center_y_flip() {
+        let mut context = nseel2::Scope::new();
+        context.set("shapecode_0_enabled", 1.0);
+        context.set("shapecode_0_x", 0.5);
+        context.set("shapecode_0_y", 0.2); // near top
+        context.set("shapecode_0_sides", 3.0);
+        context.set("shapecode_0_rad", 0.1);
+        let mut interp = nseel2::Interpreter::new();
+        let empty_prog = || nseel2::Program(vec![]);
+        let per_frame_prog = [empty_prog(), empty_prog(), empty_prog(), empty_prog()];
+        let init_states = vec![nseel2::Scope::new()];
+        let mut states = [vec![nseel2::Scope::new()], vec![], vec![], vec![]];
+        let mut vertices = Vec::new();
+        let mut draw_calls = Vec::new();
+        let mut sources = Vec::new();
+
+        evaluate_shapes(
+            &context,
+            &mut interp,
+            &per_frame_prog,
+            &init_states,
+            &mut states,
+            &mut vertices,
+            &mut draw_calls,
+            &mut sources,
+        );
+
+        // Center vertex (vertex 0):
+        // x = 0.5 * 2.0 - 1.0 = 0.0
+        // y = 0.2 * -2.0 + 1.0 = 0.6 (top in NDC is positive)
+        assert!(!vertices.is_empty());
+        assert!((vertices[0].position[0] - 0.0).abs() < 1e-6);
+        assert!(
+            (vertices[0].position[1] - 0.6).abs() < 1e-6,
+            "center y should be y * -2.0 + 1.0 = 0.6, got {}",
+            vertices[0].position[1]
+        );
+    }
+
+    #[test]
+    fn test_shape_textured_uv_aspect_scaling() {
+        let mut context = nseel2::Scope::new();
+        context.set("shapecode_0_enabled", 1.0);
+        context.set("shapecode_0_textured", 1.0);
+        context.set("shapecode_0_tex_zoom", 1.0);
+        context.set("shapecode_0_tex_ang", 0.0);
+        context.set("shapecode_0_sides", 4.0);
+        context.set("aspectx", 0.75); // landscape aspect ratio
+        context.set("aspecty", 1.0);
+        let mut interp = nseel2::Interpreter::new();
+        let empty_prog = || nseel2::Program(vec![]);
+        let per_frame_prog = [empty_prog(), empty_prog(), empty_prog(), empty_prog()];
+        let init_states = vec![nseel2::Scope::new()];
+        let mut states = [vec![nseel2::Scope::new()], vec![], vec![], vec![]];
+        let mut vertices = Vec::new();
+        let mut draw_calls = Vec::new();
+        let mut sources = Vec::new();
+
+        evaluate_shapes(
+            &context,
+            &mut interp,
+            &per_frame_prog,
+            &init_states,
+            &mut states,
+            &mut vertices,
+            &mut draw_calls,
+            &mut sources,
+        );
+
+        // In a 4-sided shape, the first perimeter vertex (vertex 1) has angle PI/4:
+        // cos(PI/4) = sqrt(2)/2 ~= 0.70710678.
+        // U should scale by aspectx (0.75): 0.5 + 0.5 * cos(PI/4) / 1.0 * 0.75
+        let expected_u = (0.5 + 0.5 * (std::f64::consts::FRAC_PI_4).cos() * 0.75) as f32;
+        assert!(!vertices.is_empty());
+        assert!(
+            (vertices[1].uv[0] - expected_u).abs() < 1e-5,
+            "textured U should be scaled by aspectx (0.75), expected {}, got {}",
+            expected_u,
+            vertices[1].uv[0]
+        );
     }
 }

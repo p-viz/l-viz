@@ -256,6 +256,19 @@ pub fn evaluate_waves(
 
         let mut wave_vertices = Vec::with_capacity(sample_count);
 
+        let w = scope_get_or(context, "resolution_w", 0.0);
+        let h = scope_get_or(context, "resolution_h", 0.0);
+        let inv_aspect_x = if w > 0.0 && h > 0.0 {
+            (h / w).max(1.0)
+        } else {
+            1.0
+        };
+        let inv_aspect_y = if w > 0.0 && h > 0.0 {
+            (w / h).max(1.0)
+        } else {
+            1.0
+        };
+
         for i in 0..sample_count {
             let sample_val = i as f64 / (sample_count.max(2) - 1) as f64;
 
@@ -282,8 +295,10 @@ pub fn evaluate_waves(
             let pb = scope_get_or(&point_vars, "b", f_b);
             let pa = scope_get_or(&point_vars, "a", f_a);
 
-            let position_x = (px * 2.0 - 1.0) as f32;
-            let position_y = (py * 2.0 - 1.0) as f32;
+            // MilkDrop / projectM convention: x is scaled by invAspectX, and
+            // y is y-flipped (* -2 + 1) and scaled by invAspectY.
+            let position_x = ((px * 2.0 - 1.0) * inv_aspect_x) as f32;
+            let position_y = ((py * -2.0 + 1.0) * inv_aspect_y) as f32;
 
             wave_vertices.push(GeometryVertex {
                 position: [position_x, position_y],
@@ -446,6 +461,71 @@ mod tests {
             (vertices[0].position[0] - -0.488).abs() < 1e-6,
             "smoothing=1.0 should warmup with first sample, got position={}",
             vertices[0].position[0]
+        );
+    }
+
+    #[test]
+    fn test_custom_wave_aspect_and_y_flip() {
+        let mut initial = std::collections::HashMap::new();
+        initial.insert("wavecode_0_enabled".to_string(), 1.0);
+        initial.insert("wavecode_0_smoothing".to_string(), 0.0);
+        initial.insert("wavecode_0_samples".to_string(), 2.0);
+        let empty = [vec![], vec![], vec![], vec![]];
+        let mut engine = MathEngine::new(
+            &[],
+            &[],
+            &[],
+            &empty,
+            &empty,
+            &[
+                vec!["x = 0.5; y = 0.2;".to_string()],
+                vec![],
+                vec![],
+                vec![],
+            ],
+            &empty,
+            &empty,
+            initial,
+        );
+        // Set resolution to 800x600 (landscape: inv_aspect_x = 1.0, inv_aspect_y = 800/600 = 1.3333334)
+        engine.run_per_frame(&AudioFeatures::default(), 0.0, 60.0, (800, 600));
+
+        let features = AudioFeatures::default();
+        let mut vertices = Vec::new();
+        let mut draw_calls = Vec::new();
+        let mut states: [nseel2::Scope; 4] = std::array::from_fn(|_| nseel2::Scope::new());
+        let mut t_vars = [[0.0; 8]; 4];
+        let empty_prog = || nseel2::parse("").unwrap();
+        let per_frame_prog = [empty_prog(), empty_prog(), empty_prog(), empty_prog()];
+        let per_point_prog = [
+            nseel2::parse("x = 0.5; y = 0.2;").unwrap(),
+            nseel2::Program(vec![]),
+            nseel2::Program(vec![]),
+            nseel2::Program(vec![]),
+        ];
+        let mut interp = Interpreter::new();
+
+        evaluate_waves(
+            engine.context_scope(),
+            &features,
+            &mut interp,
+            &per_frame_prog,
+            &per_point_prog,
+            &mut states,
+            &mut t_vars,
+            &mut vertices,
+            &mut draw_calls,
+            &mut Vec::new(),
+        );
+
+        // x = 0.5 -> (0.5 * 2.0 - 1.0) * inv_aspect_x = 0.0 * 1.0 = 0.0
+        // y = 0.2 -> (0.2 * -2.0 + 1.0) * inv_aspect_y = 0.6 * (800.0 / 600.0) = 0.8
+        assert!(!vertices.is_empty());
+        assert!((vertices[0].position[0] - 0.0).abs() < 1e-5);
+        assert!(
+            (vertices[0].position[1] - 0.8).abs() < 1e-5,
+            "wave y should be (y * -2.0 + 1.0) * inv_aspect_y = 0.8, got {}",
+            vertices[0].position[1]
         );
     }
 }

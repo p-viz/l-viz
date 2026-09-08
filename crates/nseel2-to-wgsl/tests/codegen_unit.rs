@@ -362,3 +362,66 @@ fn mod_lowering_uses_half_away_rounding() {
         "prelude must define _eel_round:\n{wgsl}"
     );
 }
+
+#[test]
+fn shape_exec_uses_center_y_flip() {
+    let prog = nseel2::Program(vec![]);
+    let shape_spec = nseel2_to_wgsl::ShapeGpuSpec {
+        slot: 0,
+        textured: false,
+        seeds: &[],
+        state_vars: &[],
+        program: &prog,
+    };
+    let info =
+        nseel2_to_wgsl::render_geometry_contract_wgsl(&[shape_spec], &[], false, false).unwrap();
+    assert!(
+        info.wgsl.contains("let cyg = y * -2.0 + 1.0;"),
+        "shape_exec must use y-flip: let cyg = y * -2.0 + 1.0;\n{}",
+        info.wgsl
+    );
+}
+
+#[test]
+fn wave_exec_uses_inv_aspect_and_y_flip() {
+    let empty_prog = nseel2::Program(vec![]);
+    let seeds = vec![
+        ("r".to_string(), 1.0),
+        ("g".to_string(), 1.0),
+        ("b".to_string(), 1.0),
+        ("a".to_string(), 1.0),
+        ("x".to_string(), 0.5),
+        ("y".to_string(), 0.5),
+        ("samples".to_string(), 16.0),
+        ("sep".to_string(), 0.0),
+        ("scaling".to_string(), 1.0),
+        ("smoothing".to_string(), 0.5),
+    ];
+    let wave_spec = nseel2_to_wgsl::WaveGpuSpec {
+        slot: 0,
+        bspectrum: false,
+        busedots: false,
+        seeds: &seeds,
+        state_vars: &[],
+        per_frame: &empty_prog,
+        per_point: &empty_prog,
+    };
+    let info =
+        nseel2_to_wgsl::render_geometry_contract_wgsl(&[], &[wave_spec], false, false).unwrap();
+    assert!(
+        info.wgsl.contains("let inv_aspect_x = geom_consts[5];"),
+        "wave_exec must load inv_aspect_x from geom_consts[5]:\n{}",
+        info.wgsl
+    );
+    assert!(
+        info.wgsl.contains("let inv_aspect_y = geom_consts[6];"),
+        "wave_exec must load inv_aspect_y from geom_consts[6]:\n{}",
+        info.wgsl
+    );
+    assert!(
+        info.wgsl
+            .contains("(pts_w[i].y * -2.0 + 1.0) * inv_aspect_y"),
+        "wave_exec must apply y-flip and inv_aspect_y:\n{}",
+        info.wgsl
+    );
+}

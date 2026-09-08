@@ -2934,7 +2934,7 @@ pub struct GeomStateEntry {
 /// - 31 `geom_consts`: `array<f32>` — dynamic parameters the host uploads
 ///   post-per-frame. Layout:
 ///   `[0]=aspectx [1]=aspecty [2]=fwavescale [3]=resolution_w
-///   [4]=resolution_h [8..16)=t1..t8`; builtin wave block at
+///   [4]=resolution_h [5]=inv_aspectx [6]=inv_aspecty [8..16)=t1..t8`; builtin wave block at
 ///   `[16..40)`: nwavemode, wave_r/g/b/x/y, wave_a(fwavealpha),
 ///   mystery(fwavenwaveparam), bmaximizewavecolor, brighten(resolved),
 ///   badditive, bdots, bthick, bmodalpha, smoothing(clamped),
@@ -3223,7 +3223,7 @@ fn _gm_read(i: f32) -> f32 {
             r#"    let aspectx_g = geom_consts[0];
     let aspecty_g = geom_consts[1];
     let cxg = x * 2.0 - 1.0;
-    let cyg = y * 2.0 - 1.0;
+    let cyg = y * -2.0 + 1.0;
     let fsides_i = clamp(i32(round(sides)), 3, 100);
     let fsides_u = u32(fsides_i);
     let phase = ang + 0.7853981633974483;
@@ -3257,7 +3257,7 @@ fn _gm_read(i: f32) -> f32 {
         geom_vertices[tbase + 11u] = g2;
         geom_vertices[tbase + 12u] = b2;
         geom_vertices[tbase + 13u] = a2;
-        geom_vertices[tbase + 14u] = 0.5 + 0.5 * cos(uvj) / tex_zoom * aspecty_g;
+        geom_vertices[tbase + 14u] = 0.5 + 0.5 * cos(uvj) / tex_zoom * aspectx_g;
         geom_vertices[tbase + 15u] = 0.5 + 0.5 * sin(uvj) / tex_zoom;
         geom_vertices[tbase + 16u] = cxg + dxn;
         geom_vertices[tbase + 17u] = cyg + dyn;
@@ -3265,7 +3265,7 @@ fn _gm_read(i: f32) -> f32 {
         geom_vertices[tbase + 19u] = g2;
         geom_vertices[tbase + 20u] = b2;
         geom_vertices[tbase + 21u] = a2;
-        geom_vertices[tbase + 22u] = 0.5 + 0.5 * cos(uvn) / tex_zoom * aspecty_g;
+        geom_vertices[tbase + 22u] = 0.5 + 0.5 * cos(uvn) / tex_zoom * aspectx_g;
         geom_vertices[tbase + 23u] = 0.5 + 0.5 * sin(uvn) / tex_zoom;
     }
 "#,
@@ -3575,6 +3575,8 @@ fn _gm_read(i: f32) -> f32 {
         let _ = writeln!(wf, "    }}");
 
         // Emission: tessellated for lines, straight for dots.
+        let _ = writeln!(wf, "    let inv_aspect_x = geom_consts[5];");
+        let _ = writeln!(wf, "    let inv_aspect_y = geom_consts[6];");
         let _ = writeln!(wf, "    var vi_w = base * 8u;");
         let _ = writeln!(wf, "    if (!busedots && sc >= 2u) {{");
         let _ = writeln!(wf, "        let c1w = -0.15;");
@@ -3589,11 +3591,11 @@ fn _gm_read(i: f32) -> f32 {
         let _ = writeln!(wf, "            abovew2 = min(sc - 1u, i + 2u);");
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = pts_w[i].x * 2.0 - 1.0; vi_w += 1u;"
+            "            geom_vertices[vi_w] = (pts_w[i].x * 2.0 - 1.0) * inv_aspect_x; vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = pts_w[i].y * 2.0 - 1.0; vi_w += 1u;"
+            "            geom_vertices[vi_w] = (pts_w[i].y * -2.0 + 1.0) * inv_aspect_y; vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
@@ -3623,11 +3625,11 @@ fn _gm_read(i: f32) -> f32 {
         );
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = mxw * 2.0 - 1.0; vi_w += 1u;"
+            "            geom_vertices[vi_w] = (mxw * 2.0 - 1.0) * inv_aspect_x; vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = myw * 2.0 - 1.0; vi_w += 1u;"
+            "            geom_vertices[vi_w] = (myw * -2.0 + 1.0) * inv_aspect_y; vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
@@ -3651,11 +3653,11 @@ fn _gm_read(i: f32) -> f32 {
         let _ = writeln!(wf, "        }}");
         let _ = writeln!(
             wf,
-            "        geom_vertices[vi_w] = pts_w[sc - 1u].x * 2.0 - 1.0; vi_w += 1u;"
+            "        geom_vertices[vi_w] = (pts_w[sc - 1u].x * 2.0 - 1.0) * inv_aspect_x; vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "        geom_vertices[vi_w] = pts_w[sc - 1u].y * 2.0 - 1.0; vi_w += 1u;"
+            "        geom_vertices[vi_w] = (pts_w[sc - 1u].y * -2.0 + 1.0) * inv_aspect_y; vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
@@ -3679,11 +3681,11 @@ fn _gm_read(i: f32) -> f32 {
         let _ = writeln!(wf, "        for (var i: u32 = 0u; i < sc; i++) {{");
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = pts_w[i].x * 2.0 - 1.0; vi_w += 1u;"
+            "            geom_vertices[vi_w] = (pts_w[i].x * 2.0 - 1.0) * inv_aspect_x; vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = pts_w[i].y * 2.0 - 1.0; vi_w += 1u;"
+            "            geom_vertices[vi_w] = (pts_w[i].y * -2.0 + 1.0) * inv_aspect_y; vi_w += 1u;"
         );
         let _ = writeln!(
             wf,

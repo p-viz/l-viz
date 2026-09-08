@@ -652,7 +652,7 @@ Single bind group for one render target. Indexes are global constants
 > `array<f32>` (8 floats/vertex `[x,y,r,g,b,a,u,v]`, `VERTEX|STORAGE`,
 > shared with the draw buffer)**, **30 draw plan `array<u32>`**,
 > **31 dynamic consts `array<f32,1600>`** (`[0..2)` aspect, `[2]` fwavescale,
-> `[3..4]` resolution, `[8..16)` t-vars, `[16..40)` builtin-wave block,
+> `[3..5)` resolution, `[5..7)` inv_aspect, `[8..16)` t-vars, `[16..40)` builtin-wave block,
 > `[40..49)` motion-vector block, `[49]` warp-field valid flag,
 > `[64..1600)` warp displacement field `32×24×2`), **32 `shape_state /
 > wave_state`**, **33 `wave_data: array<f32,2048>`** (`[bins_l][bins_r]
@@ -1471,12 +1471,26 @@ green; t-viz lib 217 + hardware gates green (per-frame Q ≤1e-4, geometry
 green. Full pack soak + visual-classification sweep remain scheduled-GPU-job
 items.
 
-**Remaining open items (supersedes §12.5.3):**
-1. projectM aspect/y-flip conventions (wave `x*invAspectX`, shape center
-   `y*-2+1`, corner `x*aspectY`) — shape-fidelity backlog, unchanged.
-2. Publish — `version` alongside intra-workspace `path` deps, then
+### 12.7 projectM aspect/y-flip conventions landed (2026-09-08)
+
+Parity with projectM 4.x (`libprojectM`) aspect ratio scaling and vertical orientation:
+
+1. **Shape center $y$-flip:** In MilkDrop, $y=0$ is top and $y=1$ is bottom. In NDC, $+1$ is top and $-1$ is bottom. The shape center calculation now uses $cy = y \times -2.0 + 1.0$ (previously $y \times 2.0 - 1.0$) in both `crates/milkdrop-engine/src/custom_shapes.rs` and WGSL `shape_exec` in `crates/nseel2-to-wgsl/src/codegen.rs`.
+2. **Shape textured UV aspect scaling:** Textured $U$ coordinates scale by $h/w$ (`aspectx` in Rust / `geom_consts[0]` in WGSL, matching projectM's `aspectY`), rather than $1.0$ (`aspecty`).
+3. **Custom wave aspect scaling & $y$-flip:** Transformed wave points follow projectM `CustomWaveform.cpp:157-158`:
+   - $x = (px \times 2.0 - 1.0) \times \text{invAspectX}$
+   - $y = (py \times -2.0 + 1.0) \times \text{invAspectY}$
+   Both CPU custom wave vertex generation (`crates/milkdrop-engine/src/custom_waves.rs`) and GPU compute kernel (`crates/nseel2-to-wgsl/src/codegen.rs` `wave_exec`) apply these transforms across direct samples, Catmull-Rom midpoints, and smoothed line endpoints.
+4. **Buffer layout for `geom_consts` (Binding 31):** Slots `[5]` and `[6]` are populated with $\text{invAspectX} = (h/w).\text{max}(1.0)$ and $\text{invAspectY} = (w/h).\text{max}(1.0)$ in `t-viz/src/vis/milkdrop_effect.rs`, `g-viz/crates/gviz-viz/src/vis/milkdrop_effect.rs`, and test fixtures.
+5. **Verification:**
+   - Unit tests added: `test_shape_center_y_flip` and `test_shape_textured_uv_aspect_scaling` in `crates/milkdrop-engine/src/custom_shapes.rs`, `test_custom_wave_aspect_and_y_flip` in `crates/milkdrop-engine/src/custom_waves.rs`, and `shape_exec_uses_center_y_flip` and `wave_exec_uses_inv_aspect_and_y_flip` in `crates/nseel2-to-wgsl/tests/codegen_unit.rs`.
+   - Hardware gate `t-viz/tests/milkdrop_geometry_golden.rs` updated with non-neutral center `shapecode_0_y=0.3`, confirming exact GPU ≡ CPU geometry parity passes.
+   - Clippy and fmt clean across `l-viz`, `t-viz`, and `g-viz`.
+
+**Remaining open items (supersedes §12.6.4):**
+1. Publish — `version` alongside intra-workspace `path` deps, then
    leaf-first `cargo publish --dry-run`.
-3. g-viz fixture/CI lift + §8.3 perf profile — opportunistic.
-4. Windows captures no longer blocking: committed captures cover the a/b
+2. g-viz fixture/CI lift + §8.3 perf profile — opportunistic.
+3. Windows captures no longer blocking: committed captures cover the a/b
    reference; re-check residual small-target behaviour after the ladder fix
    opportunistically.
