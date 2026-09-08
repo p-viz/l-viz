@@ -134,4 +134,36 @@ mod tests {
         assert_eq!(scope.get("x"), 1.0);
         assert_eq!(scope.get("z"), 2.0);
     }
+
+    #[test]
+    fn join_parse_joins_trailing_continuation_equations() {
+        // Multi-line continuation equations split across per_frame_N lines
+        // (such as bass_tick, treb_tick, mid_tick in $$$ Royal - Mashup (275) and benneton sweater).
+        let eqs = vec![
+            "bass_att = 2.5;".to_string(),
+            "bass_tick = 1.0;".to_string(),
+            "bass_tick = above(bass_att,bass_tick)*2 + (1-above(bass_att,bass_tick))*".to_string(),
+            "((bass_tick-1.3)*0.96+1.3);".to_string(),
+            "treb_att = 1.5;".to_string(),
+            "treb_tick = 1.0;".to_string(),
+            "treb_tick = above(treb_att,treb_tick)*2 + (1-above(treb_att,treb_tick))*".to_string(),
+            "((treb_tick-1.3)*0.96+1.3);".to_string(),
+            "mid_att = 0.5;".to_string(),
+            "mid_tick = 1.0;".to_string(),
+            "mid_tick = above(mid_att,mid_tick)*2 + (1-above(mid_att,mid_tick))*".to_string(),
+            "((mid_tick-1.3)*0.96+1.3);".to_string(),
+        ];
+        let prog = parse_program_block(&eqs);
+        assert_eq!(prog.0.len(), 9, "should parse into 9 statements: {prog:?}");
+        let mut scope = nseel2::Scope::new();
+        let mut interp = nseel2::Interpreter::new();
+        let errs = interp.eval_program_tolerant(&prog, &mut scope);
+        assert!(errs.is_empty(), "unexpected eval errors: {errs:?}");
+        // bass_att (2.5) > bass_tick (1.0), so above = 1, bass_tick = 1*2 + 0 = 2.0
+        assert_eq!(scope.get("bass_tick"), 2.0);
+        // treb_att (1.5) > treb_tick (1.0), so above = 1, treb_tick = 1*2 + 0 = 2.0
+        assert_eq!(scope.get("treb_tick"), 2.0);
+        // mid_att (0.5) < mid_tick (1.0), so above = 0, mid_tick = 0 + 1 * ((1.0-1.3)*0.96+1.3) = 1.012
+        assert!((scope.get("mid_tick") - 1.012).abs() < 1e-6);
+    }
 }

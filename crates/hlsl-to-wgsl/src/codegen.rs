@@ -1094,6 +1094,10 @@ fn analyse(
                         .entry(format!("sampler_blur{}", idx + 1))
                         .or_insert(false);
                 }
+                // get_fft and get_fft_hz implicitly sample sampler_audio.
+                if lower == "get_fft" || lower == "get_fft_hz" {
+                    samplers.entry("sampler_audio".to_string()).or_insert(false);
+                }
                 let is_sample = matches!(
                     lower.as_str(),
                     "tex2d" | "tex3d" | "tex2dbias" | "tex3dbias" | "getpixel"
@@ -2396,6 +2400,29 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
                 Shape::V3,
             ))
         }
+        _ if lower == "get_fft" => {
+            let pos = coerce(a, ash, Shape::S);
+            Ok((
+                format!(
+                    "textureSampleLevel(tex_sampler_audio, samp_sampler_audio, vec2f(clamp({pos}, 0.0, 1.0), 0.25), 0.0).x"
+                ),
+                Shape::S,
+            ))
+        }
+        _ if lower == "get_fft_hz" => {
+            let freq = coerce(a, ash, Shape::S);
+            let nyquist = if env.contract {
+                "max(params.i_sample_rate * 0.5, 11025.0)"
+            } else {
+                "22050.0"
+            };
+            Ok((
+                format!(
+                    "textureSampleLevel(tex_sampler_audio, samp_sampler_audio, vec2f(clamp(({freq}) / {nyquist}, 0.0, 1.0), 0.25), 0.0).x"
+                ),
+                Shape::S,
+            ))
+        }
         _ => Ok(("vec4f(0.0)".to_string(), Shape::V4)),
     }
 }
@@ -3035,5 +3062,26 @@ mod tests {
         assert!(wgsl.contains("rad = vs_rad_ang.x;"));
         assert!(wgsl.contains("ang = vs_rad_ang.y;"));
         assert!(naga_ok(&wgsl), "contract WGSL must be naga-valid:\n{wgsl}");
+    }
+
+    #[test]
+    fn contract_lowers_get_fft_and_get_fft_hz_with_audio_sampler() {
+        let program = parse(
+            "shader_body {
+                float v1 = get_fft(uv.x);
+                float v2 = get_fft_hz(1000.0);
+                ret = vec3(v1, v2, 0.0);
+            }",
+        )
+        .unwrap();
+        let wgsl = render_contract_wgsl(&program, FragmentKind::Warp).unwrap();
+        assert!(wgsl.contains("@group(0) @binding(4)\nvar tex_sampler_audio: texture_2d<f32>;"));
+        assert!(wgsl.contains("@group(0) @binding(5)\nvar samp_sampler_audio: sampler;"));
+        assert!(wgsl.contains("textureSampleLevel(tex_sampler_audio, samp_sampler_audio, vec2f(clamp(uv.x, 0.0, 1.0), 0.25), 0.0).x"));
+        assert!(wgsl.contains("max(params.i_sample_rate * 0.5, 11025.0)"));
+        assert!(
+            naga_ok(&wgsl),
+            "contract WGSL with get_fft must be naga-valid:\n{wgsl}"
+        );
     }
 }
