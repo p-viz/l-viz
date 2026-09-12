@@ -1494,3 +1494,155 @@ Parity with projectM 4.x (`libprojectM`) aspect ratio scaling and vertical orien
 3. Windows captures no longer blocking: committed captures cover the a/b
    reference; re-check residual small-target behaviour after the ladder fix
    opportunistically.
+
+### 12.8 Classification report vs user review + harness v2 (2026-09-09)
+
+The §12.1/§12.4 classification soak (`t-viz/tests/milkdrop_visual_classify.rs`,
+90 frames × 9,802 at 480×320) produced
+`t-viz/target/milkdrop-visual-classification.json`
+(animated 7,644 / black 1,354 / static 322 / flat 482 / errors 0). The user
+completed a partial manual review of the black bucket
+(`t-viz/target/black-user-reviewed.txt`, 644 entries: 256 Y = genuine
+black-screen bug, 385 N = renders content in-app, 3 note-only). Cross-reference
+findings:
+
+1. **Recall among reviewed entries: 100%.** All 256 Y-verdicts sit in the
+   report's black bucket — the harness missed no genuine black the user
+   reviewed.
+2. **Precision on reviewed entries: ~13%.** 367 of the 385 N-verdicts are ALSO
+   in the black bucket — the classifier cannot distinguish "renders black"
+   from "renders only briefly/thinly within the 90-frame window". 5 N-verdicts
+   sat in `static`, 1 in `flat`, 12 moved to `animated` between the earlier
+   review report and this JSON (the §12.4 `_rel` + §12.6 beat-detector fixes).
+3. **False-negative confirmed:** `MilkDrop2077.0001.milk` renders black but
+   was in NO bucket (i.e. classified `animated`): its content is q-var/blur
+   driven (`fWaveAlpha=0.0036`, `comp = 3*GetBlur3(uv)`), producing dim
+   flicker above the single-frame `max_channel <= 1` threshold with enough
+   inter-sample delta to read as animated.
+
+**Root causes in the harness/classifier (all fixed in harness v2):**
+
+- **Binding-33 `wave_data` was silence** (same defect family as the §12.4.4
+  `_rel` fix): `pulse_features` set only `bins`/`waveform` (mono), but the
+  MilkDrop path uploads `EngineAudio::milkdrop_bins_l/r` + `waveform_l/r`
+  into `wave_data[0..2048]` — all zeroed. Every spectrum/waveform-driven
+  custom wave AND the builtin wave sampled silence under the harness. This
+  explains the false-positive families in the user's notes (Mig_ oscilloscopes,
+  Geiss Artifact/Cauldron "thin animated waveform line", Fireball, the
+  numbered strobes, suksma/flexi/shifter batches).
+- **`beat` never set** (uniforms.beat stayed 0) — minor for MilkDrop presets
+  (they hand-roll beat detection from att bands) but now mirrors `on_beat`.
+- **Audio regime too thin for level-gated presets:** a 3-frame bass pulse per
+  45-frame cycle leaves `*_att` EMA peaks ≈ 0.55-0.65 for mid/treble, so
+  presets gating on `above(x_att, ~1)` never open. v2 adds a sustained-loud
+  phase (frames 20..32 of each cycle at bass 2.2 / mid 1.1 / treble 0.9) so
+  attack gates open; plus shaped stereo spectrum + phase-offset stereo
+  waveform feeds.
+- **Sampling bias:** samples at frames 60/89 are both OFF-beat (60%45=15,
+  89%45=44) — beat-driven content was invisible in both snapshots. Superseded:
+  v2 tracks EVERY frame.
+- **Single-frame black test both over- and under-counts:** v2 classification
+  uses all-frames stats — `black` = peak channel ≤ 8 on EVERY frame
+  (perceptual black, catches dim flicker like 0001); new `dim` bucket
+  (avg brightness < 0.02, or frozen with ≥ 90% dark frames) captures the
+  tiny-feature/intermittent/slow-starter population for human review;
+  `static` now requires NO consecutive readback pair to differ (not just the
+  2 sampled frames).
+
+**Verification:** targeted `T_VIZ_CLASSIFY_FILTER` runs match every user
+verdict — genuine blacks stay `black` (peak=0), `MilkDrop2077.0001` now
+reported in `dim` (peak=44, avg≈1e-4, active=0, 97% dark frames), wave-driven
+N-verdicts leave `black` (`Fireball` dim peak=255 active≈30; Mig oscilloscopes
+animated/dim; `MilkDrop2077.0004` animated). A 250-preset sample collapsed the
+black bucket ~135 → 15 (dim 44, flat 5, static 1, animated 185) — i.e. the old
+1,354-entry black bucket was mostly harness artifacts, and the residual black
+list is the true parity backlog. NOTE: the v1 report JSON was overwritten by
+verification runs (gitignored path); its headline numbers and the review
+cross-tab are recorded here, and the user's review file is the durable record.
+
+Rerun guidance for the next full 9802 sweep: `cargo test --test
+milkdrop_visual_classify --release -- --ignored --nocapture` (90 frames ≈ the
+previous 4h30m; all-frames tracking adds ~1%). `T_VIZ_CLASSIFY_FRAMES=300`
+matches the scheduled GPU-job scope and covers the user-reported slow starters
+(300-2000ms) and the 0009-style 6s/14s cycles; `T_VIZ_CLASSIFY_FILTER`
+substring-runs individual presets for triage in minutes. The JSON now carries
+`animated_names`, per-entry `peak_max`/`avg_brightness`/`active_frames`/
+`first_active_frame`/`dark_ratio` for the non-animated buckets, and a
+`harness: v2-all-frames` marker. Audio-regime caveat: presets gated on bands
+the synthetic feed can't supply (user's note: review in-app freq-band setup /
+beat detection; test track `DYN_Hyper-Hyper`) can still classify dark — the
+`dim` bucket exists precisely so those are reviewed, not auto-graded.
+
+### 12.9 Full 300-frame sweep, user review, harness v3 (2026-09-12)
+
+The user completed the full 9802 × 300-frame sweep on harness v2
+(`target/milkdrop-visual-classification.json`): **animated 7,955 / black 569 /
+dim 920 / static 29 / flat 329 / errors 0** — the v1 black bucket collapsed
+1,354 → 569 and the new `dim` bucket captured the intermittent/thin
+population for human review. (The run had intermittent SIGTERM / "size/shape"
+abortions at varying progress on both Linux and Windows across release/debug
+attempts; the last debug run completed — see the v3 hardening below.)
+User review started (`target/milkdrop-visual-classification-user.json`):
+static complete (29), flat partial (134 of 329).
+
+**Review cross-check → two classifier defects, both fixed in harness v3:**
+
+1. **static: 18 of 29 are "fully animated" in-app.** Mechanism: slow smooth
+   animation (hue cycling < 1 LSB/frame/channel, sub-texel optical flow) never
+   exceeds the `dr+dg+db > 3` per-pixel diff, so zero consecutive pairs
+   register. v3 adds an any-change signal (`>= 1%` of pixels changed at all)
+   alongside the motion signal; `static` now requires BOTH silent.
+2. **flat: ~70 of the 134 reviewed are animated.** Mechanism: the flat test
+   examined only the LAST readback frame — frame 299 lands in a sustain-phase
+   washout (flat white, avg ≈ 0.96) or a "brief flat black when no audio"
+   moment and the preset files under flat despite 299 animated frames. v3
+   requires EVERY frame flat AND a single color all run; color-cycling flats
+   classify animated.
+3. v3 also demoted dark-flat presets (`flat` with avg < 0.02) into `dim`, so
+   the flat bucket now holds only genuinely bright uniform screens.
+
+**Classification findings from the reviewed buckets:**
+
+- The 11 remaining true statics are genuine freeze/fidelity candidates
+  (amandio c escher family ×4, mindblob kaleidoscope static-green screens,
+  Chemlock border, the Tripgnosis/Goo identical-static pair — the latter two
+  render the SAME image, suggesting a shared static failure mode).
+- The 3 `phasm inksplot` variants show **bit-identical 300 frames**
+  (moving=0, shifting=0) while animating in-app: their shape alphas are
+  q-var gated (`a = max((q4+q5+q6)*.1, .02)`; all custom waves disabled, the
+  rand-dot per-point programs never run). The harness's synthetic audio never
+  fires that beat detector, so the shapes sit at the `.02` alpha floor —
+  same audio-gated family as 0009's flash gating. In-app a/b needed to
+  determine whether the q-accumulators actually advance (fidelity item) or
+  the synthetic feed is simply insufficient.
+- Bright `flat`-bucket entries with avg ≈ 0.9-1.0 (Pinbi7/Fvese
+  "Definitly Not For The Epileptic", Royal Mashups) are sustained-audio
+  white-outs at frame 299, not broken presets — v3 resolves them.
+
+**Long-run hardening (v3), addressing the SIGTERM / mid-run errors:**
+
+- **Checkpoint/resume:** every completed preset appends one JSONL record to
+  `target/milkdrop-visual-classify-checkpoint.jsonl` (harness version +
+  frame-count tagged; mismatched records ignored); a rerun of the same
+  command skips completed presets and merges them into the final report —
+  an interrupted run costs only its last presets, and the sweep can be run
+  in chunks. Delete the checkpoint to force a full re-run.
+- **Per-preset panic/error isolation:** `catch_unwind` around each preset;
+  failures become `errors` entries and the `GpuRenderer` is rebuilt so one
+  bad preset (e.g. a wgpu "size/shape" validation error) cannot cascade or
+  kill the run.
+- **Preemptive renderer rebuild every 500 presets:** ~10k pipeline/bind-group
+  swaps accumulate driver-side resources on 8GB cards mid-soak (user observed
+  ≤ 6.5/8GB VRAM); rebuilding bounds it.
+- **Filtered/limited runs write
+  `target/milkdrop-visual-classification-filtered.json`** — a targeted run
+  can no longer clobber a full-sweep report.
+- Default frames raised 90 → 300 (matching the scheduled GPU-job scope);
+  release mode is recommended (≈ half the runtime) and, with resume, any
+  crash costs ~1 preset. The SIGTERM class is consistent with
+  systemd-oomd/supervisor kills on memory pressure during hours-long runs —
+  resume makes those cheap; `T_VIZ_CLASSIFY_RESUME=0` opts out.
+- Note: verification runs during v3 development overwrote the v2 full
+  report again; it was RECONSTRUCTED from the user's annotated copy
+  (`target/milkdrop-visual-classification-user.json`, bucket counts verified
+  569/920/29/329/7,955). The filtered-report path change prevents recurrence.
