@@ -1646,3 +1646,69 @@ static complete (29), flat partial (134 of 329).
   report again; it was RECONSTRUCTED from the user's annotated copy
   (`target/milkdrop-visual-classification-user.json`, bucket counts verified
   569/920/29/329/7,955). The filtered-report path change prevents recurrence.
+
+### 12.10 v3 sweep + user verdict cross-check (2026-09-14, pre-a/b)
+
+Full v3 sweep (9,802 × 300 frames): **animated 8,271 / black 571 / dim 912 /
+static 22 / flat 26 / errors 0** — flat collapsed 329 → 26 and static 29 → 22
+vs v2, confirming the §12.9 defect fixes. The user reviewed EVERY non-animated
+entry in t-viz (`target/milkdrop-visual-classification-user.json`, `user-review`
+fields; a/b testing pending):
+
+- **black: 474/571 (83%) confirmed genuinely black** — the true parity
+  backlog, dominated by author families (Royal Mashup, va ultramix,
+  suksma, fiShbRaiN witchcraft, Flexi, Tripgnosis, TonyMilkdrop,
+  shell robot, Phat_Zylot_EoS, Martin Pixies Party). The 96 "Renders"
+  verdicts are the infrequent-flash class (audio/beat-gated presets whose
+  300-frame window caught only dark periods; the user also notes some
+  presets need 10-15s+ before first activity).
+- **dim: 803/911 (88%) "Renders"** — the dim classification matches what the
+  user sees (thin/flickering/mostly-dark content). The **105 "No visual
+  output"** verdicts are the new inverse class: the harness recorded
+  localized bright content (peaks up to 255, e.g. "suksma - for all your
+  banking needs" mov=298) invisible in-app — candidate causes: features
+  cropped outside the terminal aspect, tiny/corner content, or audio-gated
+  content the synthetic feed opens but real music keeps closed. a/b queue.
+- **static (12 confirmed / 9 animated) + flat (20 confirmed / 6 non-flat):**
+  the animated/non-flat verdicts are all bit-identical-in-harness presets
+  (mov=0 shf=0) whose in-app content strobes/rotates/cycles — the
+  audio/q-var-gated freeze class under synthetic audio (phasm family, EoS
+  fractal 1, Hexcollie pearl, Jc - Flow with the Go). NOT presumed bugs —
+  the synthetic feed simply never fires their gates. The 12 confirmed
+  statics ARE genuine freeze candidates, notably:
+  - **the diagonal-line trio** (MegalomaGreg sun-burn, Tripgnosis Unstable
+    Nuclei, Various artists Goo — three DIFFERENT presets rendering the
+    same yellow/white/blue gradient + solid white corner-to-corner diagonal
+    line, bit-identical): a shared broken-geometry signature worth a
+    fixture (candidate: collapsed draw/plan entry or feedback of a
+    degenerate shape).
+  - **the amandio c escher family** (cubesBW/cubesBWa/pyramid1/curved4:
+    vertical black/white splits with angled quadrant edges) and the
+    **mindblob kaleidoscope static-green pair** + "various artists -
+    1200770545115" full-green.
+- **Corner-locked lead:** "shell robot nz+ psiqolojiq" renders its shapes
+  locked to the upper-right corner in-app (user message also mentions
+  upper-left sightings) — aspect/coordinate handling signature; a/b +
+  preset dump to localize (warp vs geometry vs comp).
+- **"Equaliser bars" sighting resolved:** no silent builtin fallback exists
+  in t-viz (failed presets error out; `effect_registry.rs` builtin paths
+  only serve BuiltIn* sources). The urchin-kali-mod pink strobe is most
+  likely the preset's own per-point `rand()` dot content, possibly mixed
+  with a beat-triggered hard-cut to a real builtin during review (builtins
+  + hard-cuts default on in-app; the harness registers no builtins).
+  a/b with `--builtins` off to confirm.
+- **emergemy-2 transition reveal:** effects briefly visible only while
+  cycling presets — crossfade pulling the next preset's first frame;
+  expected transition behavior, deprioritized.
+- Identical-output clusters (urchin ×7, brain coral ×5, emergencey ×13,
+  EVET/ORB trio, suksma trios) all verified to have DISTINCT bodies —
+  shared code lineage (mashup variants), not harness contamination
+  (metrics differ in low decimals/mov counts).
+
+**a/b priority order (user to complete):** (1) the 105 dim "No visual
+output"; (2) the 12 confirmed statics (freeze fidelity); (3) corner-locked +
+diagonal-line sets; (4) the 6 non-flat; (5) spot-check the 96 black
+"Renders" flash class. After a/b, cross-reference survivors against the
+2,181-preset dual-path census (§8.2) and §10.1 open items
+(uncovered generator slots, structure-mutating flip bucket) to plan the
+next fix wave.
