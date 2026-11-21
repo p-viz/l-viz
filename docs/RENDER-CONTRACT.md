@@ -67,7 +67,10 @@ The first compute migration step exists end-to-end:
   identical results; parity also surfaced engine fixes (Boolean conditions
   in `if`, `bxor`, call-form `megabuf()/gmegabuf()` reads).
 - Megabuffers are live on the GPU per-frame path: bindings 27 (`megabuf`,
-  per-instance) and 28 (`gmegabuf`, global), 16384 slots each, indexed with
+  per-instance) and 28 (`gmegabuf`, global), `nseel2::MEGABUF_SLOTS` slots each
+  (1,048,576 post 2026-09-04; was 16384 — the 2077-series beat detectors base
+  state at `gmegabuf(100000+)`, which silently aliased into the tail slots and
+  broke their q-var outputs), indexed with
   the engine's round/clamp rule. `rand()` uses a PCG-style hash seeded from
   `rand_frame` — since the RNG unification this is the SAME algorithm and
   seeding as the CPU (`nseel2::PcgRand`); see the 2026-08-26 quick-win
@@ -103,9 +106,13 @@ The first compute migration step exists end-to-end:
   emits a contract-shaped geometry compute module for custom shapes:
   bindings 29 (vertex stream `array<f32>`, 6 floats/vertex), 30 (draw plan
   authored by the host from the CPU draw list), 31 (dynamic consts:
-  aspectx/y, t-vars), 32 (persistent per-instance shape state). Per-shape
-  exec functions seed baked `shapecode_*` fields, load/store instance state,
-  run the program, and emit the triangle fan + border + thick-outline
+aspectx/y, t-vars), 32 (persistent per-slot shape state — one block per
+slot shared across its instances, MilkDrop2/projectM parity; corrected
+2026-09-06, was per-instance). Per-shape
+exec functions seed baked `shapecode_*` fields, load/store the slot-shared
+state (instances run in plan order and chain state, exactly like the CPU
+engine), run the program, and emit the triangle fan + border +
+thick-outline
   stream in exact CPU order. The facade
   (`l_viz::render_milkdrop_geometry_wgsl`) derives seeds/state-var sets from
   preset params and program analysis, naga-validates, and returns buffer
@@ -318,7 +325,7 @@ The first compute migration step exists end-to-end:
     fractional exponents yield canonical NaN) instead of WGSL's
     undefined-behavior `pow`. The literal `-1` fast path is unchanged.
   - Megabuf capacity is now a shared constant: `nseel2::MEGABUF_SLOTS`
-    (= 16384) and the GPU `_mb_idx` clamp to the SAME range, so indices
+    (= 16384; 1,048,576 post 2026-09-04) and the GPU `_mb_idx` clamp to the SAME range, so indices
     beyond 16k behave identically on both paths instead of the CPU silently
     supporting a larger space. Hosts wanting more slots should raise both
     together.
@@ -639,12 +646,13 @@ Single bind group for one render target. Indexes are global constants
 > frozen for the fragment stages, with **31 `geom_consts: array<f32,1600>`**
 > now also visible to the fragment warp stage for D-02(A) field sampling
 > (flag at `[49]`, field at `[64..1600)`); the flag-gated compute path
-> extends the same group with **27 `megabuf: array<f32,16384>`** (per-instance),
-> **28 `gmegabuf: array<f32,16384>`** (global), **29 vertex stream
+> extends the same group with **27 `megabuf: array<f32, MEGABUF_SLOTS>`** (per-instance),
+> **28 `gmegabuf: array<f32, MEGABUF_SLOTS>`** (global; both 1,048,576 slots
+> post 2026-09-04, sized from `nseel2::MEGABUF_SLOTS`), **29 vertex stream
 > `array<f32>` (8 floats/vertex `[x,y,r,g,b,a,u,v]`, `VERTEX|STORAGE`,
 > shared with the draw buffer)**, **30 draw plan `array<u32>`**,
 > **31 dynamic consts `array<f32,1600>`** (`[0..2)` aspect, `[2]` fwavescale,
-> `[3..4]` resolution, `[8..16)` t-vars, `[16..40)` builtin-wave block,
+> `[3..5)` resolution, `[5..7)` inv_aspect, `[8..16)` t-vars, `[16..40)` builtin-wave block,
 > `[40..49)` motion-vector block, `[49]` warp-field valid flag,
 > `[64..1600)` warp displacement field `32×24×2`), **32 `shape_state /
 > wave_state`**, **33 `wave_data: array<f32,2048>`** (`[bins_l][bins_r]
@@ -727,42 +735,47 @@ Goal: prove the frozen contract end-to-end in t-viz with the least surface.
 GPU path is now default and has **0** equation-level deviations (D-02(A)
 pixel-warp via `warp_field`, deep `loop`/`while` hoisting, `READONLY`
 `time`/`bass`/`frame` etc. for `wave`/`shape` — see `l-viz`
-`7caec92`). Remaining retirement blockers have moved from correctness to
-operational hardening:
+`7caec92`). Status as of 2026-08-30:
 
-1. **Corpus soak (default-on):** run the full MilkDrop corpus in `t-viz`
-   and `g-viz` with `T_VIZ_GPU_PER_FRAME` unset (default GPU) — `g-viz`
-   previously hit `geometry compute WGSL emission failed: unknown
-   identifier time/bass/bass_att/...` for wave `per_frame`/`per_point`
-   (`shape_exec` had `READONLY`, `wave_exec` did not — fixed in `7caec92`
-   plus `Blur Bind Group` 26→27 layout fix for `BINDING_GEOM_CONSTS=31`);
-   re-run `preset --auto-switch` across 1516 presets and diff
-   `shader-errors.log` vs CPU fallback. Success: 0 new Metal/Vulkan
-   validation errors, `milkdrop_geometry_golden` + `milkdrop_gpu_per_frame`
-   ≤1e-4/1e-3 on hardware.
+1. **Corpus soak (default-on): DONE.** Full-pack GPU soak in `t-viz`
+   (`test_milkdrop_pack_full_validation`): **9,802/9,802 compiled +
+   rendered, 0 failures** (post-parse-sweep corpus, 2026-08-30). Golden
+   gates (`milkdrop_geometry_golden` + `milkdrop_gpu_per_frame`,
+   `milkdrop_p1_gate`, `milkdrop_pack_init_gate`) green on hardware.
 
-2. **Fallback-only flip hardening:** the `structure_static` /
-   `custom_covered` / `projected_flip_vertex_count ≤ 65536` gate at
-   `t-viz/src/vis/milkdrop_effect.rs:2225` still falls back to CPU for
-   structure-mutating presets (`sides`/`border_a`/`thickoutline`/`samples`
-   assigned at runtime) and for >65536 vertices. Decide policy: keep
-   fallback as `warn!` + CPU, or surface as `ShaderStage::PerFrame` error
-   and skip preset.
+2. **Fallback-only flip hardening: DATA COLLECTED, policy decided.**
+   Census (`l-viz` example `flip_census`, 2026-08-30) over the 9,802-pack:
+   dual-path population **2,181 (22%)** — 1,068 structure-mutating
+   (`sides`/`border_a`/`thickoutline`/`textured`/`samples` assigned at
+   runtime) + 12 fshader-gated + 1,101 uncovered custom-generator slots;
+   94 no-geometry-WGSL; 7,527 flip-capable. Policy: **keep the CPU
+   geometry fallback as a runtime path** (warn + CPU, no skip) — the
+   population is far too large to surface as errors, and the flip's
+   structure-synthesizer would need runtime-structure kernel support
+   (dynamic draw-plan emission) to close the gap. The CPU engine stays a
+   RUNTIME dependency until that kernel work lands.
 
 3. **Metrics & perf:** `wgpu` `dispatchWorkgroups(1)` per pass is cheap,
    but `warp_field` `32×24` field fill (`_per_vertex_field_fill`) + two
    geometry `8`-float vertex writes add per-frame cost — profile on
    low-end Vulkan/Metal vs CPU `generate_warp_mesh` + `evaluate_shapes`.
+   Opportunistic; no soak frame-time signal yet.
 
-4. **Code removal:** once soak is green for one release, extract
-   `milkdrop-engine` to `dev-dependency` (parity harness: `eel_parity` +
-   `milkdrop_gpu_per_frame` golden), delete `MathEngine` from
-   `MilkDropEffect::update` hot path, keep `T_VIZ_GPU_PER_FRAME=0` as
-   `#[cfg(test)]` opt-out only, then remove the env-var entirely.
+4. **Code removal: PARTIAL (2026-08-30).** The `T_VIZ_GPU_PER_FRAME`
+   env-var gate is retired entirely — `MilkDropEffect::gpu_per_frame_enabled()`
+   deleted, both pipeline-creation sites unconditional, the flag-off P1
+   test removed (the env-var mutation class was the flake source fixed in
+   t-viz `825ea5dd`), `t-viz/tests/milkdrop_geometry_golden.rs` flag line
+   removed, g-viz re-lifted. What remains and WHY: `MathEngine` in
+   `MilkDropEffect::update` provides (a) host-side params read on BOTH
+   paths (`fdecay`, border `ob_*`/`ib_*`, wave-mode/alpha params,
+   fftattack/decay), (b) dual-path geometry for the 2,181-preset census
+   bucket, (c) the parity oracle role. `milkdrop-engine` therefore stays a
+   runtime dependency until the host-params are GPU-resolvable and the
+   structure-mutation kernel work (item 2) shrinks the dual-path bucket.
 
-Decision: keep CPU as `fallback + test oracle` for now; hard delete only
-after (1) is green. `RENDER-CONTRACT` 2.1 already documents the
-promotion (`T_VIZ_GPU_PER_FRAME=0` forces legacy).
+Decision: keep CPU as `fallback + test oracle` — the §8.4 dev-dependency
+extraction is gated on item 2's kernel work, not on soak (done).
 
 ## 9. Whole-Corpus Validation Pass & Failure Classification (2026-08-30)
 
@@ -1002,3 +1015,773 @@ naga-valid; 10,445 presets total with ISF/Shadertoy)**. The
 promotion waves totalled 35 + 73 + 71 + 335. The remaining known issues are
 GPU-render soak verification of the newly promoted presets (§8.1) and the
 CPU MathEngine retirement path (§8.2–8.4).
+
+## 10. Session handoff — visual-parity class & next steps (2026-08-30)
+
+Wrap-up status after the pack migration, parse sweep, and env-var retirement
+(§9.4–9.8, §8):
+
+- **CPU-side gates:** pack 9,802/9,802 standalone `e2e_ok`; contract
+  naga-valid 335/335 at final wave. `debugging/` corpus empty and removed.
+- **GPU soak (8.1):** `t-viz` `test_milkdrop_pack_full_validation` —
+  **9,802/9,802 compiled + rendered, 0 failures**. Golden gates (per-frame Q
+  ≤1e-4, geometry ≤1e-3, P1 flip, pack init) green on hardware.
+- **Env-var gate retired** (t-viz `8c96e3cd`, g-viz `5260f2c`); §8 status
+  updated (8.2 policy: CPU geometry fallback stays a runtime path; census
+  via the `flip_census` example).
+
+### 10.1 Known open class — visual parity (NOT yet gated)
+
+All current gates verify *structural* correctness: parse → transpile →
+naga-validate → pipeline compile → render submits without validation errors.
+They do NOT verify that output is visually correct. Historical observations
+flagged for review (pre-compute-shader era, believed carried forward from the
+CPU MathEngine path):
+
+1. **Presets rendering all-black or all-white** while expecting content.
+2. **Static elements that should be animated** (parts of a shader frozen).
+
+These compile and render fine, so they pass every current gate. Hypotheses
+to triage (verify, don't assume):
+
+- **Per-pixel megabuf stubs:** the per-pixel fragment module's `_mb_read` /
+  `_gm_read` are zero-stubs (no buffer bindings declared in that stage) —
+  presets reading megabuf state in per-pixel equations render with zeros.
+  (`nseel2-to-wgsl` per-pixel prelude; see the per_pixel dump comments.)
+- **Uncovered generator slots** (1,101 presets): enabled shape/wave slots
+  with no composed program are CPU-only in dual mode — but any future
+  flip-path regression here silently drops geometry.
+- **rand() divergence: SUPERSEDED (see §11.1)** — RNG unified 2026-08-26
+  (identical sequences CPU/GPU for identical seeds); not a parity class.
+  (Original note preserved: CPU xorshift vs GPU PCG differed by design
+  pre-unification.)
+- **Static-structure flip bucket:** if the flip's synthesized plan
+  mismatches the CPU draw list for a borderline preset, elements can
+  freeze or vanish.
+- **q-var re-seed semantics** (MilkDrop2 per-frame restart) and
+  `progress`/`frame` wiring: presets assuming old `fract(time)` stand-ins
+  may animate differently.
+
+### 10.2 Next-session plan (priority order)
+
+1. **MilkDrop visual classification gate:** port `t-viz
+   tests/shadertoy_corpus.rs`'s `analyze_frame_pixels` / `FrameStats`
+   machinery (avg/max brightness, pixel-delta over time, classification:
+   black / static / flat-color) into the MilkDrop corpus test — catches the
+   black/white/static class across all 9,802 presets on hardware, produces
+   a quantified taxonomy in the same shape as §9.1's metrics.
+2. **Triage the flagged bucket:** cross-reference classification output
+   against the dual-path census (2,181) and the per-pixel megabuf-stub
+   population; fixture-first fixes into l-viz.
+3. **l-viz publish dry-run** (leaf-first `cargo publish --dry-run`);
+   repository URL already fixed (`c1892fb`).
+4. **g-viz fixture/test lift + CI** — against the final t-viz suite;
+   scheduled GPU job runs the corpus test + the shadertoy
+   render-and-classify test (now `#[ignore]`d, belongs in the soak job).
+5. **§8.3 perf profile** — opportunistic; only on low-end-backend frame-time
+   signal.
+
+## 11. Session handoff — black-screen class diagnosed & fixed (2026-09-04/05)
+
+User-testing flagged a sustained-black-screen class (notably
+`MilkDrop2077.0009`) versus reference players (projectM `frontend-sdl-rust`
+as the closest a/b match; `g-viz` as the GUI reference), plus white-shape and
+missing-animation classes. The terminal-conversion layer was first exonerated
+(`t-viz c1367bb7` — convert.rs simplification + length guard). Four real
+defects were then found and fixed, in causal order:
+
+1. **Megabuf capacity aliasing** (`l-viz d55a356`): `MEGABUF_SLOTS`
+   16384 → **1,048,576**. The 2077-series beat detectors base state at
+   `gmegabuf(100000+)` (`bd_dat0 = 100000`, tables to ~102880); under the 16k
+   clamp every such index aliased into the tail slots, feeding garbage/NaN
+   into q-vars — presets gating visuals on them (0009's donut alpha
+   `above(q4, 1000-9000/fps) && above(q3, 1.26)`) never fired. WGSL preludes
+   (per-frame AND geometry) now inject the constant for `array<f32, N>` and
+   the `_mb_idx` clamp; host buffers already sized from it. Corpus census:
+   pack megabuf indices reach ≥100k (larger literals in other presets are
+   `decay` values, not bases). CPU/GPU parity holds — both sides share the
+   one constant.
+2. **Flip-mode draw plan missing its entry-count header**
+   (`t-viz 957838a2`, `g-viz 74b48b5`): the fallback-only flip synthesizer
+   never pushed the `plan[0] = 0` header, so `plan[0] += 1` mutated the FIRST
+   ENTRY'S SLOT. The kernel then read `n_entries = plan[0]` (phantom entries)
+   and every entry shifted by one u32 — the real slot's exec never ran and a
+   disabled shape's baked junk was written over other generators' ranges.
+   **This hit every flip-capable preset (7,527 at census time) except
+   single-shape slot-0 fixtures, which align by positional luck — hence
+   goldens staying green** (they build their own plans). Binding-30 readback
+   post-fix: `[2, slot=3 base=0 count=300, slot=4 base=300 count=1023]`.
+3. **Kernel debug leftover** (`l-viz 6ede4c5`): geometry `cs_main` wrote
+   `geom_vertices[0..6] = 7.0` on every dispatch — poisoned the stream's
+   first vertex whenever the first plan entry's base ≠ 0 (harmless for
+   base-0 fixtures, which is why gates missed it).
+4. **Fixed-generator consts staleness in flip mode**
+   (`t-viz c0368b8d`, `g-viz 74b48b5`): per-frame writes to `wave_r/g/b/a/
+   x/y`, the `wave_*` flag spellings, `modwavealpha*`, or any `mv_*` feed
+   geom_consts `[16..49)` via the post-per-frame CPU-context upload — which
+   flip mode skips (CPU evaluation skipped). Such presets rendered builtin
+   waves / motion vectors with baked-default **white** colors and positions.
+   The loader's flip-disable heuristic (previously `fshader` only) now covers
+   the full set; **4,780/9,802 presets (49%)** have per-frame
+   `wave_*`/`mv_*` writes. User-visible: `$$$ Royal Mashup 114-117` shapes/
+   lines white → colored (the colored "central dot" was a custom shape,
+   whose per-shape program colors always came from the kernel).
+
+**Diagnostic infrastructure** (`t-viz 0dab3b3f`):
+`tests/milkdrop_scale_blackframe.rs` drives the REAL `GpuRenderer` path for a
+pack preset at t-viz `--scale` sizing (120×80 / 240×160 / 480×320) plus
+1280×720, with beat-pulsing synthetic audio and per-frame readback
+histograms. Includes: control presets (solid red / one blob / TWO blobs),
+forced-donut and forced-q bisect variants, comp-binding probes
+(GetPixel/GetBlur1-3 + mid-chain stages, with channel-dominance stats —
+brightness-only probes are swap-blind and band-blind), and a stage dump
+(final target, graph feedback A/B, blur1-3, binding-30 plan, binding-29
+stream, draw-call list) with center-box and channel-dominance stats. Env
+gates: `T_VIZ_PROBE`, `T_VIZ_DUMP_VARIANT` (green|greenr|control|two),
+`T_VIZ_DUMP_WGSL`, `T_VIZ_FRAMES`. Blur textures gained `COPY_SRC`
+(`init_blur`) so diagnostics can read them back.
+
+**Verification:** both goldens (per-frame Q ≤1e-4, geometry ≤1e-3), eel
+parity, P1 gate, fixtures, clippy, fmt green; V1b (colors provably inside
+the composite's solarize window) renders **899/900 frames** through the full
+chain; the unfixed full preset flashes **19/900 frames at 1280×720**.
+User-testing confirmed the previously-black `$$$ Royal - Mashup X` family
+now renders.
+
+**Also clarified:** `per_frame_init` runs ONCE at engine construction (only
+its Q snapshot re-seeds per frame — MilkDrop2-correct), so 0009's
+`loop (200000, megabuf/gmegabuf zeroing)` is fine: under the 500k loop cap,
+runs once, and genuinely zeroes real slots post-capacity-fix.
+
+### 11.1 Resolution of §10.1 hypotheses
+
+- **Static-structure flip bucket (plan mismatch): CONFIRMED — the dominant
+  geometry-loss bug.** Fixed via the plan header (above). The
+  1,101-uncovered-slots note stands (CPU-only generators in dual mode).
+- **Per-pixel megabuf stubs: STILL OPEN** — the per-pixel fragment module's
+  `_mb_read`/`_gm_read` remain zero-stubs (no buffer bindings in that
+  stage); presets reading megabuf in per-pixel equations render zeros.
+- **rand() divergence: superseded** — RNG unified 2026-08-26 (identical
+  sequences CPU/GPU for identical seeds); not a parity class.
+- **q-var re-seed / `progress`+`frame` wiring: verified correct** (MilkDrop2
+  semantics; timeline amendment).
+- **NEW this session: per-frame-assigned fixed-generator params** — resolved
+  by the extended flip-disable guard (above).
+
+### 11.2 Preset-behavior notes (0009 case study — not bugs)
+
+- The donut's alpha is flash-gated (`q4` phase window ≈ `9000/fps` wide) and
+  its colors are q1-sine driven; the composite solarize
+  (`ret*(ret+0.5) − (2.6,2.3,2.8)` then `x(1−x)*4`) only passes a narrow
+  band (needs green-dominant `ret.y − 0.57·ret.x` plus specific blues).
+  Sustained black between brief flashes is the preset's own design; with
+  q-parity restored, flash cadence now depends on q1's fps-coupled drift
+  (`30/fps` factors) — real MilkDrop hits the window more often over
+  minutes of drift.
+- `radi = sqrt(q3)*0.5` with unbounded q3 (volume-ratio spikes) yields discs
+  larger than the screen at random positions — "top of a circle poking up
+  from the bottom" sightings are consistent with real behavior.
+
+### 11.3 Next-session plan (priority order)
+
+1. **Visual classification gate (§10.2.1, unchanged):** port
+   `analyze_frame_pixels` into the MilkDrop corpus test — quantify the
+   black/static/flat taxonomy across the 9,802-pack post-fixes; the black
+   bucket should collapse dramatically; whatever remains is the true parity
+   backlog.
+2. **Low-scale black frames:** 0009 flashes 19/900 at 1280×720 but 0 at
+   scale-1 sizing (120×80). The solarize band shifts with the
+   texel-size-dependent terms (`texsize.zw*4`, blur-mip sizes) at tiny
+   targets. Compare against projectM small-window behavior; candidate work:
+   MilkDrop2-faithful blur-chain construction/brightness or `texsize`
+   semantics review (we emulate a virtual-1080 canvas vs MilkDrop's actual
+   texture size).
+3. **Blob color fidelity:** t-viz blobs skew blue vs projectM's red/blue+green
+   mix — the solarize band's channel windows make blue easiest to hit, and
+   our blur cascade (25-tap Gaussian at ½/¼/⅛ res) differs from MilkDrop2's
+   blur construction. Needs side-by-side captures from the SDL player;
+   fixture-first blur-fidelity work in `l-viz`/host.
+4. **0002 moving-blob parity:** blobs static in our hosts vs mobile +
+   reproducing in projectM — likely user-var/megabuf accumulator interplay
+   with binding-34 state derivation or shape_state; per-preset
+   investigation with the §11 diagnostics.
+5. **NaN vertex guard:** 0009's custom wave emits NaN vertices (q-divisions;
+   observed in the binding-29 readback); mixed NaN/finite triangles can
+   rasterize as streaks ("thick line center→left edge" sighting). Evaluate a
+   kernel-side is-finite guard on emitted positions after checking
+   MilkDrop2/D3D NaN rasterization behavior.
+6. **Carried items (§10.2):** l-viz publish dry-run; g-viz fixture/CI lift;
+   §8.3 perf profile; per-pixel megabuf stubs (§10.1).
+
+## 12. Session handoff — 11.3 follow-up batch 1 (2026-09-06)
+
+Worked the §11.3 plan in recommended order (classify → uniform drift →
+NaN guard → blur/texsize → 0002 → carried). Status:
+
+1. **Visual classification gate: LANDED (sampled).** New ignored soak
+   `t-viz/tests/milkdrop_visual_classify.rs` ports the shadertoy
+   `analyze_frame_pixels` taxonomy (black / static / flat / animated +
+   JSON report to `target/milkdrop-visual-classification.json`): 90 frames
+   at 480×320 with beat-pulse audio, samples at 2/3 + final, pixel-diff
+   threshold 0.001. Full 300-frame × 9,802 sweep stays in the scheduled GPU
+   job. Smoke-verified on hardware (2-preset run classifies).
+2. **UNIFORM_FIELDS drift: FIXED.** `hlsl-to-wgsl/src/contract.rs`
+   omitted `progress`/`frame`, so emitted warp/composite `Uniforms` structs
+   were short (later fields shifted) and `frame`/`progress` in warp/comp
+   fell into zero-fallbacks. Added both fields in frozen order + `f32()`
+   conversion for u32 fields (`frame`, `beat`, `i_mouse_button`).
+   Verified via `l-viz-cli contract` on a progress/frame warp fixture;
+   l-viz workspace green. (Doc §timeline amendment already noted
+   warp/comp had no timeline source — now they read live values.)
+3. **NaN vertex guard: LANDED (vertex-guard scope).** Evaluation found the
+   root cause is CPU/GPU divergence, not just rasterization: the CPU
+   engine scrubs non-finite assignments/divs to 0.0
+   (`math_context.rs:226,244`) while kernels emit raw `l / r`
+   (`codegen.rs:515`, literal-zero guard only). Fix: `_finite_or` helper in
+   the geometry prelude + sanitize EEL-driven position sources (shape
+   x/y/rad/ang post-program, wave `pts_w` store, motion-vector `d_x/d_y`;
+   fallback 0.0 mirrors the CPU scrub). `select()` keeps finite values
+   bit-identical — both GPU goldens green on hardware (per-frame ≤1e-4,
+   geometry ≤1e-3). Full div-parity (guarded div everywhere) deferred.
+4. **Harness audio-feed bug: FIXED (found via 0002).** All synthetic-audio
+   harnesses set only `bass/mid/treble`, but the MilkDrop path reads
+   `bass_rel/mid_rel/treble_rel` (`uniform.rs:101`,
+   `shaders/mod.rs:26`) — every audio gate saw zeros. Fixed the mirrors
+   in `milkdrop_visual_classify.rs`, `milkdrop_scale_blackframe.rs`
+   (pre-existing §11 diag), and the 0002 diag. Prior §11 flash counts
+   (19/900 etc.) were measured with zeroed bands and need re-baselining
+   under the fixed harness.
+5. **Blur/texsize fidelity: PARKED pending Windows captures.** Narrow-window
+   projectM test (user): 0009 also degrades at small sizes — the low-scale
+   black is at least partly reference-consistent, not purely our bug.
+   Capture checklist for the Windows session: 0009 + green-donut V1b at
+   matched sizes in both players + aspect recorded (ultrawide 3440×1440
+   matters: our virtual-1080 `texsize` vs real texture size).
+6. **0002 moving-blob parity: ROOT-CAUSED + FIXED (shape state scope).**
+   - Symptom refined: not frozen state — CPU moved (+0.0004/frame) but
+     blobs pinned at uv(0.9,0.9) from frame 0 (zero-init + `(.9-mx)` /
+     `(.9+mx)` wrap pair forms a permanent attractor; 5,000-frame sim
+     pinned 100%), and the preset's own comp (0.79 uv zoom) crops that
+     corner → black/static screen. Stream/plan/draws/feedback all verified
+     healthy; center-forced variant hits peak=255 immediately.
+   - Reference (vendored projectM sources):
+     `ShapePerFrameContext` registers only builtins; user vars live in ONE
+     per-shape context executed per instance in order (`CustomShape::Draw`
+     → per-instance `LoadStateVariables` + `ExecutePerFrameCode`) — i.e.
+     shape vars are SLOT-SHARED, and 512 instances stepping a shared `mx`
+     roam + smear (the captures: `l-viz/docs/0002-1..5`). Our per-instance
+     state kept all instances piled + pinned. (MilkDrop authors use
+     `megabuf(instance)` exactly because plain vars are shared.)
+   - Fix: CPU `evaluate_shapes` keeps one scope per slot (builtins
+     re-seeded per instance); GPU shape state layout collapsed to one
+     block per slot (safe: geometry `cs_main` is single-invocation and
+     iterates plan entries in order). Waves already shared — unchanged.
+     Result: 0002 roams on-screen (peak 255, 39k-px beat diff).
+   - Gates: l-viz workspace, t-viz lib (217), fixtures, geometry/per-frame
+     goldens, pack init gate green; g-viz `cargo check` clean. Diag kept
+     as `t-viz/tests/milkdrop_0002_diag.rs` (ignored).
+   - Known follow-ups from this work (NOT fixed here): (a) GPU kernels
+     never evaluate shape/wave `*_init` equations (state buffers zeroed;
+     the geometry golden passes `&empty` init, masking it) — needs
+     init-eval or init-upload design; (b) projectM aspect/y-flip
+     conventions differ from ours (wave `x*invAspectX`, shape center
+     `y*-2+1`, corner `x*aspectY`) — shape-fidelity backlog with the blur
+     item; (c) per-pixel megabuf stubs still open.
+7. **Carried: publish dry-run PARTIAL.** Leaf crates verify clean
+   (`nseel2`, `hlsl-frontend`, `glsl-frontend`, `milk-parser`); every crate
+   with intra-workspace path deps fails manifest verification — path deps
+   need `version = "…"` alongside `path` before leaf-first publish.
+   Remaining carried: g-viz fixture/CI lift, §8.3 perf, per-pixel megabuf
+   stubs, blur/texsize + Windows captures, shape/wave init gap (6a).
+
+### 12.1 User-testing confirmation (2026-09-06)
+
+- **0002 fixed in-app** — roaming blobs confirmed working as expected
+  against the projectM captures (`docs/0002-1..5`, frontend-sdl-rust
+  reference).
+- **0010 blank-is-correct** — 0010 renders blank in our hosts AND in a/b
+  reference testing. Consequence for the classification gate (§12.1): the
+  black bucket is NOT automatically a bug bucket — every black/static
+  classification needs reference cross-checking before it becomes a
+  fidelity item. Genuinely-absent content (closed gates, empty generators)
+  must stay absent.
+- **Corner-trap family moving** — other shaders with the same
+  zero-init + wrap attractor symptoms now animate correctly under the
+  slot-shared shape state fix.
+- Committed as: l-viz uniform fix + geometry fixes (guard, shared scope),
+  t-viz classification gate + 0002 diag + harness `_rel` fix, docs.
+
+### 12.3 Shape/wave init gap closed (2026-09-06)
+
+GPU kernels never evaluated shape/wave `*_init` equations (state buffers
+zeroed; the geometry golden passed `&empty` init, masking it) — flip-mode
+presets with init diverged from frame 0, dual-mode kernels overwrote the
+CPU's init-based verts with zero-based ones. 2,442/9,802 pack presets
+carry init equations, so this was broad, not corner-case.
+
+Fix (loader-driven init upload, no kernel change): the engine keeps an
+immutable post-init snapshot per slot (`custom_wave_init_states` added
+alongside `custom_shape_init_states`; `custom_wave_states` is runtime-
+mutated so it can't serve), exposed via `shape_init_value` /
+`wave_init_value`; the geometry emitter exposes its buffer-indexed state
+layout (`GeometryModuleInfo::state_layout: Vec<GeomStateEntry>` —
+slot-shared shape blocks then wave blocks); hosts resolve values per
+entry (init snapshot → main-context → zero, mirroring chained reads)
+from the fresh engine and upload once at buffer creation
+(`create_buffer_init`; zeroed path unchanged otherwise). Both hosts
+wired (t-viz loader/effect, mirrored into g-viz's re-lifted copy).
+
+Gates: geometry golden now passes REAL init eqs (fixture `pulse = 0.1`
+shape init unmasked + new `wave_0_init1: sw = 0.3` wave init) with the
+state buffer seeded the production way — a zeroed GPU would miss by
+~0.0024 vs 0.0011 tolerance at the final frame. New production-path
+regression `t-viz/tests/milkdrop_init_upload.rs` (pack preset "61 hog
+rot nothing works", wave `mx=.5`): init vector sizes the buffer exactly
+and carries the distinctive value through load → effect → 5 frames.
+
+Known residuals (documented, not fixed): `*_init` megabuf writes have no
+kernel equivalent (buffers start zeroed on both paths — matches unless
+init writes nonzero slots); shape code reading per-frame-only user vars
+sees live values on CPU but the frame-0 snapshot on GPU (needs a live
+context feed to the geometry kernel — future work).
+
+### 12.4 Remaining open items (in priority order, updated — init gap closed)
+
+1. **Blur/texsize fidelity — LANDED for blur construction + texsize
+   (2026-09-08, §12.6); aspect/y-flip conventions remain open** (shape
+   fidelity backlog): projectM conventions found during the 0002 work (wave
+   `x*invAspectX`, shape center `y*-2+1`, corner `x*aspectY`) still differ
+   from ours.
+2. **Full div-parity** — `_finite_or` guards positions only; the CPU's
+   scrub-to-zero on every non-finite assignment/div still has no kernel
+   equivalent (Q/state can diverge where divisions go non-finite).
+3. **Per-pixel megabuf stubs** — `_mb_read`/`_gm_read` still zero-stubs in
+   the per-pixel fragment module (no buffer bindings in that stage).
+4. **Publish** — add `version` alongside intra-workspace `path` deps,
+   then leaf-first `cargo publish --dry-run` → real publish.
+5. **g-viz fixture/CI lift + §8.3 perf profile** — unchanged, opportunistic.
+
+### 12.5 Div-parity resolved + per-pixel megabuf live (2026-09-06)
+
+1. **Div-parity: NON-ISSUE (verified, no code change).** Tracing every
+   production evaluation path showed all preset math runs through the
+   nseel2 `Interpreter` (`eval_program_chained_tolerant`), which does raw
+   IEEE-754 div/mod with raw stores — the kernels' plain `l / r` already
+   match exactly. The scrub in `math_context`'s legacy walker
+   (non-finite assign/div/mod → 0.0) is NOT on any production path (only
+   its own unit tests exercise it); adding guarded div would have CREATED
+   divergence. Deliverables instead: `nseel2::div_mod_are_raw_ieee` pin
+   test (inf/NaN propagation locked), exact-match audit of the guarded
+   builtins (`inv` 1e-12 and integer `mod` zero-guard identical on both
+   sides, both renderer families), and a LEGACY/NON-PRODUCTION header on
+   the walker so no future "unification" reintroduces the scrub.
+   Consequence: `_finite_or` is rasterization safety (collapses
+   undefined-behavior NaN triangles), a GPU-only deviation, not a parity
+   fix — recorded here so §12 item 3 isn't misread.
+2. **Per-pixel megabuf: LANDED (reads live).** Only 10/9,802 presets read
+   megabuf in per-pixel code, but they rendered with zeros. Fix: the
+   per-pixel contract module now declares bindings 27/28 (fragment
+   read-only view of the compute passes' buffers, `_mb_idx` clamp sized
+   from `MEGABUF_SLOTS`) instead of zero-stubs; hosts bind the existing
+   per-effect megabuf buffers into every MilkDrop fragment bind group
+   (warp/comp/per-pixel-node/blur — one shared layout, per the single-BG
+   contract philosophy). Per-pixel WRITES stay discards (zero writers in
+   the pack; fragment invocations race by nature). g-viz re-lifted.
+   - Gates: codegen unit test (bindings + live `_mb_read` + clamp +
+     naga-validate); differential proof `per_pixel_megabuf_reads_drive_warp`
+     — identical presets except `megabuf(100) = 0.75` vs `0.0` diverge on
+     38,308/38,400 pixels through per-pixel zoom → warp (bit-identical
+     under the old stubs); census preset "martin - polar lights" renders
+     (peak 169). New `t-viz/tests/milkdrop_per_pixel_megabuf.rs`.
+   - Blast-radius note: extending the shared fragment BGL broke the blur
+     bind group first (27 layout entries vs 29) — every BG builder against
+     a shared layout must be updated together (warp/comp/node/blur done).
+3. **Remaining open items:** blur/texsize (Windows captures), publish
+   path-dep versions, g-viz fixture/CI lift, §8.3 perf profile.
+   *(Superseded by §12.6 — blur/texsize landed 2026-09-08.)*
+
+### 12.6 Blur/texsize fidelity + 0009 beat-detector parity batch landed (2026-09-08)
+
+§12.4 item 1's blur-construction + texsize work landed. Validating it
+against `MilkDrop2077.0009` surfaced a four-defect CPU/GPU parity batch that
+explains why its beat detectors had been dead. User testing confirms 0009 and
+other shaders improved; side-by-side captures committed 2026-09-07
+(`docs/pm-0009-1..3.jpg` projectM reference vs `docs/g-viz-0009-1..3.jpg`
+ours).
+
+1. **`texsize` = real render-target size (projectM `_c7` parity)**
+   (`hlsl-to-wgsl/src/contract.rs`): the computed `texsize` fallback was the
+   virtual-1080 canvas (`resolution.x·(1080/resolution.y), 1080, …`); it is
+   now `(max(res.x,1), max(res.y,1), 1/x, 1/y)`, closing §11.3.2's
+   texsize-semantics hypothesis — per-pixel math keyed on texel size no
+   longer shifts with window size.
+2. **Blur chain rebuilt to projectM's `BlurTexture::AllocateTextures`
+   ladder** (`t-viz/src/renderer/texture.rs::projectm_blur_sizes`, mirrored
+   into g-viz): a 6-pass ladder — halve (min 16) on even passes and passes
+   < 2, then round up to 16×4 texel blocks (kept byte-identical to
+   projectM's `((w+3)/16)*16` form, NOT div_ceil); user levels blur1/2/3 are
+   the odd passes ≈ 1/4, 1/8, 1/16 of main. The old cascade (1/2, 1/4, 1/8,
+   unrounded) was 2–4× larger per level, over-sharpening `GetBlur*` samples
+   and collapsing small-target output. Blur-dump diagnostics updated
+   (`milkdrop_0002_diag.rs`, `milkdrop_scale_blackframe.rs`); new 0009
+   bisect variants V1c (a2 forced open) and V1d (q1 hue sweep) added to the
+   scale-blackframe harness.
+3. **0009 beat-detector parity batch (four defects, all fixture-first):**
+   - **GPU `mod()` guard was INVERTED** (`nseel2-to-wgsl/src/codegen.rs`):
+     `select(1, i32(round(b)), cond)` — WGSL `select` is
+     (false_value, true_value, cond), so the guarded divisor was ALWAYS 1,
+     deadening every `mod()`-driven beat detector on the GPU path. Now
+     `select(i32(_eel_round(b)), 1, cond)`; pinned by
+     `mod_lowering_guards_divisor_in_select_order` in `codegen_unit.rs`.
+   - **`_eel_round` half-away-from-zero prelude** (`EEL_POW_FN` →
+     `EEL_MATH_PRELUDE` in every module): the interpreter coerces
+     `mod()`/bitwise operands with Rust f64 `round` (half-away) while WGSL
+     `round()` is half-to-even — exact-.5 inputs desynced accumulators
+     between paths within seconds.
+   - **CPU `parse_program_block` join-parses** (`milkdrop-engine/src/
+     nseel2_bridge.rs`): equations are joined and split at top-level
+     statement depth (exactly like the GPU emitter's `parse_block_tolerant`)
+     instead of line-by-line — multi-line `loop(`/`if(` headers silently
+     dropped their closers while bodies ran once, deadening the same
+     beat-detector families on CPU that the GPU ran for real. Per-fragment
+     fault tolerance preserved (`join_parse_keeps_multiline_loop_nests`,
+     `join_parse_still_drops_bad_equations`).
+   - **Compound megabuf assignment** (`math_expr.rs` rewriter + `nseel2`
+     interp): `gmegabuf(i) += v` rewrote to `read_gmegabuf(i) += v`, which
+     resolved as a write to the per-instance buffer — silently decoupling
+     global accumulators (0009's Euler integrator). Compound ops now expand
+     to read-modify-write through the correct buffer and the interpreter
+     accepts the `read_*` buffer spellings. `find_rhs_end` also stops at
+     newlines so a rewritten write's RHS cannot glue onto following lines of
+     joined multi-line sources (malformed `assign_megabuf` calls).
+4. **Per-frame init seeds user vars** (`l-viz/src/milkdrop_per_frame.rs`):
+   every init-assigned user variable now seeds the per-frame module —
+   init-only constants bake as literals (0009's `bd_maxbpm` class read zero
+   before), per-frame-accumulated names carry the init value into
+   `state_init`. `PER_FRAME_PREDEF`/`PER_VERTEX_PREDEF` (now `pub`) are the
+   exclusion contract: environment-seeded names are never baked from init
+   results. Gate: `t-viz/tests/milkdrop_gpu_per_frame.rs` fixture extended
+   (`perst = 1.0; myconst = 3.25;` — literal bake + state_init carry).
+5. `MathEngine::read_[g]megabuf_slot` un-`#[cfg(test)]`-ed to
+   `#[doc(hidden)]` for cross-crate diagnostics.
+
+**Verification (2026-09-08):** l-viz workspace 48 suites + fmt + clippy
+green; t-viz lib 217 + hardware gates green (per-frame Q ≤1e-4, geometry
+≤1e-3, P1, pack init, init upload, per-pixel megabuf); g-viz check + tests
+green. Full pack soak + visual-classification sweep remain scheduled-GPU-job
+items.
+
+### 12.7 projectM aspect/y-flip conventions landed (2026-09-08)
+
+Parity with projectM 4.x (`libprojectM`) aspect ratio scaling and vertical orientation:
+
+1. **Shape center $y$-flip:** In MilkDrop, $y=0$ is top and $y=1$ is bottom. In NDC, $+1$ is top and $-1$ is bottom. The shape center calculation now uses $cy = y \times -2.0 + 1.0$ (previously $y \times 2.0 - 1.0$) in both `crates/milkdrop-engine/src/custom_shapes.rs` and WGSL `shape_exec` in `crates/nseel2-to-wgsl/src/codegen.rs`.
+2. **Shape textured UV aspect scaling:** Textured $U$ coordinates scale by $h/w$ (`aspectx` in Rust / `geom_consts[0]` in WGSL, matching projectM's `aspectY`), rather than $1.0$ (`aspecty`).
+3. **Custom wave aspect scaling & $y$-flip:** Transformed wave points follow projectM `CustomWaveform.cpp:157-158`:
+   - $x = (px \times 2.0 - 1.0) \times \text{invAspectX}$
+   - $y = (py \times -2.0 + 1.0) \times \text{invAspectY}$
+   Both CPU custom wave vertex generation (`crates/milkdrop-engine/src/custom_waves.rs`) and GPU compute kernel (`crates/nseel2-to-wgsl/src/codegen.rs` `wave_exec`) apply these transforms across direct samples, Catmull-Rom midpoints, and smoothed line endpoints.
+4. **Buffer layout for `geom_consts` (Binding 31):** Slots `[5]` and `[6]` are populated with $\text{invAspectX} = (h/w).\text{max}(1.0)$ and $\text{invAspectY} = (w/h).\text{max}(1.0)$ in `t-viz/src/vis/milkdrop_effect.rs`, `g-viz/crates/gviz-viz/src/vis/milkdrop_effect.rs`, and test fixtures.
+5. **Verification:**
+   - Unit tests added: `test_shape_center_y_flip` and `test_shape_textured_uv_aspect_scaling` in `crates/milkdrop-engine/src/custom_shapes.rs`, `test_custom_wave_aspect_and_y_flip` in `crates/milkdrop-engine/src/custom_waves.rs`, and `shape_exec_uses_center_y_flip` and `wave_exec_uses_inv_aspect_and_y_flip` in `crates/nseel2-to-wgsl/tests/codegen_unit.rs`.
+   - Hardware gate `t-viz/tests/milkdrop_geometry_golden.rs` updated with non-neutral center `shapecode_0_y=0.3`, confirming exact GPU ≡ CPU geometry parity passes.
+   - Clippy and fmt clean across `l-viz`, `t-viz`, and `g-viz`.
+
+**Remaining open items (supersedes §12.6.4):**
+1. Publish — `version` alongside intra-workspace `path` deps, then
+   leaf-first `cargo publish --dry-run`.
+2. g-viz fixture/CI lift + §8.3 perf profile — opportunistic.
+3. Windows captures no longer blocking: committed captures cover the a/b
+   reference; re-check residual small-target behaviour after the ladder fix
+   opportunistically.
+
+### 12.8 Classification report vs user review + harness v2 (2026-09-09)
+
+The §12.1/§12.4 classification soak (`t-viz/tests/milkdrop_visual_classify.rs`,
+90 frames × 9,802 at 480×320) produced
+`t-viz/target/milkdrop-visual-classification.json`
+(animated 7,644 / black 1,354 / static 322 / flat 482 / errors 0). The user
+completed a partial manual review of the black bucket
+(`t-viz/target/black-user-reviewed.txt`, 644 entries: 256 Y = genuine
+black-screen bug, 385 N = renders content in-app, 3 note-only). Cross-reference
+findings:
+
+1. **Recall among reviewed entries: 100%.** All 256 Y-verdicts sit in the
+   report's black bucket — the harness missed no genuine black the user
+   reviewed.
+2. **Precision on reviewed entries: ~13%.** 367 of the 385 N-verdicts are ALSO
+   in the black bucket — the classifier cannot distinguish "renders black"
+   from "renders only briefly/thinly within the 90-frame window". 5 N-verdicts
+   sat in `static`, 1 in `flat`, 12 moved to `animated` between the earlier
+   review report and this JSON (the §12.4 `_rel` + §12.6 beat-detector fixes).
+3. **False-negative confirmed:** `MilkDrop2077.0001.milk` renders black but
+   was in NO bucket (i.e. classified `animated`): its content is q-var/blur
+   driven (`fWaveAlpha=0.0036`, `comp = 3*GetBlur3(uv)`), producing dim
+   flicker above the single-frame `max_channel <= 1` threshold with enough
+   inter-sample delta to read as animated.
+
+**Root causes in the harness/classifier (all fixed in harness v2):**
+
+- **Binding-33 `wave_data` was silence** (same defect family as the §12.4.4
+  `_rel` fix): `pulse_features` set only `bins`/`waveform` (mono), but the
+  MilkDrop path uploads `EngineAudio::milkdrop_bins_l/r` + `waveform_l/r`
+  into `wave_data[0..2048]` — all zeroed. Every spectrum/waveform-driven
+  custom wave AND the builtin wave sampled silence under the harness. This
+  explains the false-positive families in the user's notes (Mig_ oscilloscopes,
+  Geiss Artifact/Cauldron "thin animated waveform line", Fireball, the
+  numbered strobes, suksma/flexi/shifter batches).
+- **`beat` never set** (uniforms.beat stayed 0) — minor for MilkDrop presets
+  (they hand-roll beat detection from att bands) but now mirrors `on_beat`.
+- **Audio regime too thin for level-gated presets:** a 3-frame bass pulse per
+  45-frame cycle leaves `*_att` EMA peaks ≈ 0.55-0.65 for mid/treble, so
+  presets gating on `above(x_att, ~1)` never open. v2 adds a sustained-loud
+  phase (frames 20..32 of each cycle at bass 2.2 / mid 1.1 / treble 0.9) so
+  attack gates open; plus shaped stereo spectrum + phase-offset stereo
+  waveform feeds.
+- **Sampling bias:** samples at frames 60/89 are both OFF-beat (60%45=15,
+  89%45=44) — beat-driven content was invisible in both snapshots. Superseded:
+  v2 tracks EVERY frame.
+- **Single-frame black test both over- and under-counts:** v2 classification
+  uses all-frames stats — `black` = peak channel ≤ 8 on EVERY frame
+  (perceptual black, catches dim flicker like 0001); new `dim` bucket
+  (avg brightness < 0.02, or frozen with ≥ 90% dark frames) captures the
+  tiny-feature/intermittent/slow-starter population for human review;
+  `static` now requires NO consecutive readback pair to differ (not just the
+  2 sampled frames).
+
+**Verification:** targeted `T_VIZ_CLASSIFY_FILTER` runs match every user
+verdict — genuine blacks stay `black` (peak=0), `MilkDrop2077.0001` now
+reported in `dim` (peak=44, avg≈1e-4, active=0, 97% dark frames), wave-driven
+N-verdicts leave `black` (`Fireball` dim peak=255 active≈30; Mig oscilloscopes
+animated/dim; `MilkDrop2077.0004` animated). A 250-preset sample collapsed the
+black bucket ~135 → 15 (dim 44, flat 5, static 1, animated 185) — i.e. the old
+1,354-entry black bucket was mostly harness artifacts, and the residual black
+list is the true parity backlog. NOTE: the v1 report JSON was overwritten by
+verification runs (gitignored path); its headline numbers and the review
+cross-tab are recorded here, and the user's review file is the durable record.
+
+Rerun guidance for the next full 9802 sweep: `cargo test --test
+milkdrop_visual_classify --release -- --ignored --nocapture` (90 frames ≈ the
+previous 4h30m; all-frames tracking adds ~1%). `T_VIZ_CLASSIFY_FRAMES=300`
+matches the scheduled GPU-job scope and covers the user-reported slow starters
+(300-2000ms) and the 0009-style 6s/14s cycles; `T_VIZ_CLASSIFY_FILTER`
+substring-runs individual presets for triage in minutes. The JSON now carries
+`animated_names`, per-entry `peak_max`/`avg_brightness`/`active_frames`/
+`first_active_frame`/`dark_ratio` for the non-animated buckets, and a
+`harness: v2-all-frames` marker. Audio-regime caveat: presets gated on bands
+the synthetic feed can't supply (user's note: review in-app freq-band setup /
+beat detection; test track `DYN_Hyper-Hyper`) can still classify dark — the
+`dim` bucket exists precisely so those are reviewed, not auto-graded.
+
+### 12.9 Full 300-frame sweep, user review, harness v3 (2026-09-12)
+
+The user completed the full 9802 × 300-frame sweep on harness v2
+(`target/milkdrop-visual-classification.json`): **animated 7,955 / black 569 /
+dim 920 / static 29 / flat 329 / errors 0** — the v1 black bucket collapsed
+1,354 → 569 and the new `dim` bucket captured the intermittent/thin
+population for human review. (The run had intermittent SIGTERM / "size/shape"
+abortions at varying progress on both Linux and Windows across release/debug
+attempts; the last debug run completed — see the v3 hardening below.)
+User review started (`target/milkdrop-visual-classification-user.json`):
+static complete (29), flat partial (134 of 329).
+
+**Review cross-check → two classifier defects, both fixed in harness v3:**
+
+1. **static: 18 of 29 are "fully animated" in-app.** Mechanism: slow smooth
+   animation (hue cycling < 1 LSB/frame/channel, sub-texel optical flow) never
+   exceeds the `dr+dg+db > 3` per-pixel diff, so zero consecutive pairs
+   register. v3 adds an any-change signal (`>= 1%` of pixels changed at all)
+   alongside the motion signal; `static` now requires BOTH silent.
+2. **flat: ~70 of the 134 reviewed are animated.** Mechanism: the flat test
+   examined only the LAST readback frame — frame 299 lands in a sustain-phase
+   washout (flat white, avg ≈ 0.96) or a "brief flat black when no audio"
+   moment and the preset files under flat despite 299 animated frames. v3
+   requires EVERY frame flat AND a single color all run; color-cycling flats
+   classify animated.
+3. v3 also demoted dark-flat presets (`flat` with avg < 0.02) into `dim`, so
+   the flat bucket now holds only genuinely bright uniform screens.
+
+**Classification findings from the reviewed buckets:**
+
+- The 11 remaining true statics are genuine freeze/fidelity candidates
+  (amandio c escher family ×4, mindblob kaleidoscope static-green screens,
+  Chemlock border, the Tripgnosis/Goo identical-static pair — the latter two
+  render the SAME image, suggesting a shared static failure mode).
+- The 3 `phasm inksplot` variants show **bit-identical 300 frames**
+  (moving=0, shifting=0) while animating in-app: their shape alphas are
+  q-var gated (`a = max((q4+q5+q6)*.1, .02)`; all custom waves disabled, the
+  rand-dot per-point programs never run). The harness's synthetic audio never
+  fires that beat detector, so the shapes sit at the `.02` alpha floor —
+  same audio-gated family as 0009's flash gating. In-app a/b needed to
+  determine whether the q-accumulators actually advance (fidelity item) or
+  the synthetic feed is simply insufficient.
+- Bright `flat`-bucket entries with avg ≈ 0.9-1.0 (Pinbi7/Fvese
+  "Definitly Not For The Epileptic", Royal Mashups) are sustained-audio
+  white-outs at frame 299, not broken presets — v3 resolves them.
+
+**Long-run hardening (v3), addressing the SIGTERM / mid-run errors:**
+
+- **Checkpoint/resume:** every completed preset appends one JSONL record to
+  `target/milkdrop-visual-classify-checkpoint.jsonl` (harness version +
+  frame-count tagged; mismatched records ignored); a rerun of the same
+  command skips completed presets and merges them into the final report —
+  an interrupted run costs only its last presets, and the sweep can be run
+  in chunks. Delete the checkpoint to force a full re-run.
+- **Per-preset panic/error isolation:** `catch_unwind` around each preset;
+  failures become `errors` entries and the `GpuRenderer` is rebuilt so one
+  bad preset (e.g. a wgpu "size/shape" validation error) cannot cascade or
+  kill the run.
+- **Preemptive renderer rebuild every 500 presets:** ~10k pipeline/bind-group
+  swaps accumulate driver-side resources on 8GB cards mid-soak (user observed
+  ≤ 6.5/8GB VRAM); rebuilding bounds it.
+- **Filtered/limited runs write
+  `target/milkdrop-visual-classification-filtered.json`** — a targeted run
+  can no longer clobber a full-sweep report.
+- Default frames raised 90 → 300 (matching the scheduled GPU-job scope);
+  release mode is recommended (≈ half the runtime) and, with resume, any
+  crash costs ~1 preset. The SIGTERM class is consistent with
+  systemd-oomd/supervisor kills on memory pressure during hours-long runs —
+  resume makes those cheap; `T_VIZ_CLASSIFY_RESUME=0` opts out.
+- Note: verification runs during v3 development overwrote the v2 full
+  report again; it was RECONSTRUCTED from the user's annotated copy
+  (`target/milkdrop-visual-classification-user.json`, bucket counts verified
+  569/920/29/329/7,955). The filtered-report path change prevents recurrence.
+
+### 12.10 v3 sweep + user verdict cross-check (2026-09-14, pre-a/b)
+
+Full v3 sweep (9,802 × 300 frames): **animated 8,271 / black 571 / dim 912 /
+static 22 / flat 26 / errors 0** — flat collapsed 329 → 26 and static 29 → 22
+vs v2, confirming the §12.9 defect fixes. The user reviewed EVERY non-animated
+entry in t-viz (`target/milkdrop-visual-classification-user.json`, `user-review`
+fields; a/b testing pending):
+
+- **black: 474/571 (83%) confirmed genuinely black** — the true parity
+  backlog, dominated by author families (Royal Mashup, va ultramix,
+  suksma, fiShbRaiN witchcraft, Flexi, Tripgnosis, TonyMilkdrop,
+  shell robot, Phat_Zylot_EoS, Martin Pixies Party). The 96 "Renders"
+  verdicts are the infrequent-flash class (audio/beat-gated presets whose
+  300-frame window caught only dark periods; the user also notes some
+  presets need 10-15s+ before first activity).
+- **dim: 803/911 (88%) "Renders"** — the dim classification matches what the
+  user sees (thin/flickering/mostly-dark content). The **105 "No visual
+  output"** verdicts are the new inverse class: the harness recorded
+  localized bright content (peaks up to 255, e.g. "suksma - for all your
+  banking needs" mov=298) invisible in-app — candidate causes: features
+  cropped outside the terminal aspect, tiny/corner content, or audio-gated
+  content the synthetic feed opens but real music keeps closed. a/b queue.
+- **static (12 confirmed / 9 animated) + flat (20 confirmed / 6 non-flat):**
+  the animated/non-flat verdicts are all bit-identical-in-harness presets
+  (mov=0 shf=0) whose in-app content strobes/rotates/cycles — the
+  audio/q-var-gated freeze class under synthetic audio (phasm family, EoS
+  fractal 1, Hexcollie pearl, Jc - Flow with the Go). NOT presumed bugs —
+  the synthetic feed simply never fires their gates. The 12 confirmed
+  statics ARE genuine freeze candidates, notably:
+  - **the diagonal-line trio** (MegalomaGreg sun-burn, Tripgnosis Unstable
+    Nuclei, Various artists Goo — three DIFFERENT presets rendering the
+    same yellow/white/blue gradient + solid white corner-to-corner diagonal
+    line, bit-identical): a shared broken-geometry signature worth a
+    fixture (candidate: collapsed draw/plan entry or feedback of a
+    degenerate shape).
+  - **the amandio c escher family** (cubesBW/cubesBWa/pyramid1/curved4:
+    vertical black/white splits with angled quadrant edges) and the
+    **mindblob kaleidoscope static-green pair** + "various artists -
+    1200770545115" full-green.
+- **Corner-locked lead:** "shell robot nz+ psiqolojiq" renders its shapes
+  locked to the upper-right corner in-app (user message also mentions
+  upper-left sightings) — aspect/coordinate handling signature; a/b +
+  preset dump to localize (warp vs geometry vs comp).
+- **"Equaliser bars" sighting resolved:** no silent builtin fallback exists
+  in t-viz (failed presets error out; `effect_registry.rs` builtin paths
+  only serve BuiltIn* sources). The urchin-kali-mod pink strobe is most
+  likely the preset's own per-point `rand()` dot content, possibly mixed
+  with a beat-triggered hard-cut to a real builtin during review (builtins
+  + hard-cuts default on in-app; the harness registers no builtins).
+  a/b with `--builtins` off to confirm.
+- **emergemy-2 transition reveal:** effects briefly visible only while
+  cycling presets — crossfade pulling the next preset's first frame;
+  expected transition behavior, deprioritized.
+- Identical-output clusters (urchin ×7, brain coral ×5, emergencey ×13,
+  EVET/ORB trio, suksma trios) all verified to have DISTINCT bodies —
+  shared code lineage (mashup variants), not harness contamination
+  (metrics differ in low decimals/mov counts).
+
+**a/b priority order (user to complete):** (1) the 105 dim "No visual
+output"; (2) the 12 confirmed statics (freeze fidelity); (3) corner-locked +
+diagonal-line sets; (4) the 6 non-flat; (5) spot-check the 96 black
+"Renders" flash class. After a/b, cross-reference survivors against the
+2,181-preset dual-path census (§8.2) and §10.1 open items
+(uncovered generator slots, structure-mutating flip bucket) to plan the
+next fix wave.
+
+---
+
+## 13. A/B Parity & Visual Classification Recovery (2026-11-20)
+
+Cross-referencing the v3 full-pack classification (`preset-review/milkdrop-visual-classification.json`), user review (`milkdrop-visual-classification-user.json`), and A/B screenshots vs projectM (`preset-review/milkdrop/ab-testing/{flat,static}`) isolated **11 systemic MilkDrop fidelity defects** spanning shader transpilation, sampler/texture bindings, render-graph execution, NS-EEL2 math/control-flow parity, and border rendering.
+
+### 13.1 Systemic Fixes Landed (Waves 1–4 + Borders)
+
+1. **Sampler address modes & `fw_`/`fc_` prefix overrides** (`hlsl-to-wgsl`, `t-viz`, `g-viz`):
+   - Added `create_repeat_sampler` (`AddressMode::Repeat`, linear); bound `bTexWrap`-gated main sampler to binding 24 + `geom_tex_bind_group`, `Repeat` to `iChannel1..4` (noise) and `iChannel8..9` (`sampler_rand`, `sampler_texpack`), `ClampToEdge` to `iChannel5..7` (blur1..3).
+   - Added `sampler_uv_override` (`fw_`/`pw_`/`bw_` → `fract(uv)`; `fc_`/`pc_`/`bc_` → `clamp(uv, 0, 1)`), honored in contract `tex2D` and `GetPixel`.
+2. **Static 4-channel RGBA noise textures, `sampler_rand`, and `tex3D` atlas** (`hlsl-to-wgsl`, `t-viz`, `g-viz`):
+   - Replaced grayscale spectrum-scaled noise (re-uploaded every 4 frames) with MilkDrop2-faithful static periodic 4-channel RGBA textures uploaded once (`noise_lq` 256×256, `noise_mq` 32×32 upscaled, `noise_hq` 8×8 upscaled, `noisevol_hq` 32×32×32 atlas).
+   - Populated `rand_textures[0..16]` once with colorful tileable multi-octave RGBA (previously all-zero `dummy` / uninitialized black).
+   - Replaced broken `tex3D` 2D-atlas formula with `_tex3d_atlas(t, s, p)` wrapping X/Y/Z via `fract()` and interpolating adjacent Z slices without inter-slice bleed.
+   - Added `computed_source` entries for non-zero `rand_preset`/`rand_start` (prevents `normalize(rand_preset)` NaN), `fps`, and fallback `texsize_*`.
+   - Fixed `TextureRegistry` key/stem normalization (`trim_end_matches('.')`) so `OIchess1..jpg` resolves as `oichess1`.
+3. **Removed bogus `fShader >= 1.0` builtin-wave kill switch** (`milkdrop-engine`, `nseel2-to-wgsl`, `l-viz`, `t-viz`, `g-viz`):
+   - MilkDrop 1.x `fShader = 1.0` enables composite hue-shifting; it never disables the builtin wave. Also fixed `fwavenwaveparam` → `fwaveparam` typo.
+4. **Gated `decay_node` and `echo_node` on `!has_custom_warp`** (`t-viz`, `g-viz`):
+   - Custom MilkDrop2 warp shaders manage their own decay; previously `decay_node` applied `fDecay` a second time (breaking presets with `fDecay = 0.5` + custom warp).
+5. **Routed `per_pixel_*` into the 32×24 warp field & retired racing fragment pass** (`l-viz`, `milkdrop-engine`, `nseel2-to-wgsl`, `hlsl-to-wgsl`, `t-viz`, `g-viz`):
+   - Joined `per_pixel_*` equations into `per_vertex_eqs` so the per-frame compute pass writes the exact nonlinear MilkDrop2 UV warp (`zoom`, `rot`, `sx`, `sy`, `cx`, `cy`, `dx`, `dy`) into `geom_consts[64..1600)` (eliminating the racing fullscreen `Per-Pixel Pass` that overwrote global `q_vars[34..40]`).
+6. **MilkDrop 1.x default composite shader** (`l-viz/src/contract.rs`):
+   - When `comp_*` is absent, synthesizes `default_composite_hlsl(&ir.params)` implementing `bDarkenCenter`, `fShader` (`hue_shader` blend), `fGammaAdj`, `bBrighten`, `bDarken`, `bSolarize`, and `bInvert`.
+7. **Shared `reg00..reg99` global registers across all stages** (`nseel2`, `milkdrop-engine`, `nseel2-to-wgsl`, `l-viz`, `t-viz`, `g-viz`):
+   - Packed `REG_SLOTS = 100` immediately after `MEGABUF_SLOTS` in the existing `gmegabuf` binding 28 (`GMEGABUF_TOTAL_SLOTS = MEGABUF_SLOTS + REG_SLOTS`, zero new bindings; user `gmegabuf(i)` still clamps to `0..MEGABUF_SLOTS`). Seeded `reg00..reg99` from `per_frame_init` on CPU and uploaded to `gm_buf` before first dispatch. Also passed `&mut interpreter` into `per_frame_init` so CPU init `megabuf`/`gmegabuf` writes persist.
+8. **NS-EEL2 `div`/`mod` zero-guard (`projectm-eval` parity)** (`nseel2`, `nseel2-to-wgsl`):
+   - Supersedes §12.5 item 1: `projectm-eval` (`TreeFunctions.c`) guards division by zero to `0.0`. Both CPU `Interpreter` (`BinOp::Div`/`BinOp::Mod` when `|r| < 1e-30`) and WGSL (`_eel_div` / `_eel_mod` in `EEL_MATH_PRELUDE`) now return `0.0` instead of `Inf`/`NaN`, preventing permanent frame-0 state poisoning in presets dividing by uninitialized variables (e.g. `0.2/cal`, `sin(i*s)/i` at `i=0`, `/dist` at particle spawn).
+9. **1-arg `while(body)` & nested branch/tail control-flow lowering** (`nseel2`, `nseel2-to-wgsl`):
+   - Implemented NS-EEL2 1-arg `while(body)` (`while(exec2(stmts, cond))`, used by 74 corpus presets) on both CPU and GPU.
+   - Fixed `render_branch_body*` and `render_expr_discard_local` / `render_discard_global` to lower nested `if`, `loop`, `while`, `exec2..5`, `Block`, and `MegabufWrite` in both mid-body and tail positions (previously silently dropped or degraded to value-only `select()`).
+10. **Inner border draw range** (`t-viz`, `g-viz` `MilkDropBorderDraw`):
+    - Fixed `pass.draw(0..24, 0..1)` → `pass.draw(0..48, 0..1)` so vertices `24..48` (the inner border `ib_*`) are actually rendered alongside outer border `ob_*`.
+
+### 13.2 Systemic Fixes Landed (Waves 5–6, Post-Sweep Triage)
+
+Full 9,802-preset × 300-frame sweep triage isolated **8 additional systemic defects**:
+
+11. **Clear stale `border_vertex_buffer` when borders turn off** (`t-viz`, `g-viz` `milkdrop_effect.rs`):
+    - Tracked `border_active: bool`; when `ob_a <= 0.001 && ib_a <= 0.001 && border_active`, uploads `[0.0f32; 288]` so one-frame black fullscreen borders (e.g. `Flexi - wolfram's rule 90/110`) do not stay stuck across frames 2..N.
+12. **Mutable `x`/`y` locals in `_per_vertex_run`** (`nseel2-to-wgsl`):
+    - Changed `fn _per_vertex_run(_pv_x: f32, _pv_y: f32)` to bind `var x = _pv_x; var y = _pv_y;` so `per_pixel_*` programs assigning `x` or `y` pass Naga validation.
+13. **Missing HLSL builtins, MilkDrop2 `M_PI_2`, and D3D9-safe `pow`/`div`** (`hlsl-to-wgsl`):
+    - Lowered `smoothstep` (arbitrary edge order including `e0 >= e1` via `_md_smoothstep1..4`), `fmod`/`mod`, `distance`, `reflect`, `refract`, `all`, and `any`.
+    - Fixed MilkDrop2 `M_PI_2 = 2π` and `M_INV_PI_2 = 1/(2π)` (`milkdropfs.cpp` parity).
+    - Added contract-mode `_md_nz1..4` (divisor zero-guard) and `_md_pow1..4` (`pow(0, <=0)` guard without lifting `pow(0, +pos)`) to eliminate D3D9-incompatible `Inf * 0.0` / `sin(Inf)` NaN poisoning.
+14. **Custom-wave full-viewport NDC mapping** (`milkdrop-engine`, `t-viz`, `g-viz`):
+    - Supersedes §12.7 item 4: pass-through geometry vertex shader has no aspect projection, so `inv_aspect_x`/`inv_aspect_y` (`geom_consts[5..7]`) are `1.0` (matching `custom_shapes` and MilkDrop2 `DrawCustomWaves`) instead of clipping edge-seeded waves (`y < 0.17` / `y > 0.83`).
+15. **NS-EEL2 `sqrt(abs(x))` parity** (`nseel2`, `nseel2-to-wgsl`):
+    - Matched `projectm-eval` `sqrt(fabs(x))` on both CPU and GPU so negative radicands do not poison wave/shape alpha with `NaN`.
+16. **Persist wave `state_vars` after the per-point loop** (`nseel2-to-wgsl`):
+    - Emitted `shape_state` writeback after the per-point loop in `wave_exec_N`, matching CPU `custom_wave_states[w_idx] = point_vars` so per-point accumulators (`ma`, `mx`, `my`) persist across frames.
+17. **Peak-normalized MilkDrop2 `hue_shader`** (`t-viz`, `g-viz` `milkdrop_effect.rs`):
+    - Replaced raw `[-1, 1]` trig `hue_buffer` uploads with positive channels normalized to `max(r, g, b) == 1.0`, preventing negative tinting on `fShader = 1.0` presets and black crush on `pow(hue_shader, 8)` shaders.
+18. **Decouple GPU geometry dispatch from `per_frame_bind_group`** (`t-viz`, `g-viz` `milkdrop_effect.rs`):
+    - Presets with custom waves/shapes and no `per_frame_*` equations previously had `flipped = true` (skipping CPU geometry) while `per_frame_bind_group == None` skipped the entire GPU compute encoder — dispatching neither path. The compute encoder now opens whenever either per-frame or geometry compute is active.
+
+### 13.3 Full-Pack Visual Classification Results (9,802 Presets × 300 Frames, 480×320, Harness v3)
+
+Baseline: `preset-review/milkdrop-visual-classification.json` (v3); final report: `preset-review/milkdrop-visual-classification-v4.json`.
+
+| Stage | `animated` | `black` | `dim` | `static` | `flat` | `errors` |
+|---|---:|---:|---:|---:|---:|---:|
+| v3 baseline | 8,271 (84.38%) | 571 (5.83%) | 912 (9.30%) | 22 | 26 | 0 |
+| Waves 1–4 + borders | 9,062 (92.45%) | 213 (2.17%) | 515 (5.25%) | 4 | 8 | 0 |
+| + Wave 5 | 9,144 (93.29%) | 155 (1.58%) | 491 (5.01%) | 4 | 8 | 0 |
+| **+ Wave 6 (final)** | **9,234 (94.21%)** | **102 (1.04%)** | **456 (4.65%)** | **3** | **7** | **0** |
+
+- **Net recovery vs v3 baseline:** **+963 `animated`**, **-469 `black` (-82.1%)**, **-456 `dim` (-50.0%)**, **-19 `static` (-86.4%)**, **-19 `flat` (-73.1%)**, **0 errors**.
+- **Regressions (v3 `animated` → final non-animated):** `0` → `static`, `0` → `flat`, `2` → `black` (both `shifter - dark tides` variants whose `wave_3` length gates on `int(vav * 5) > 0`, below the synthetic harness mean energy once frame-0 `1/0` NaN is eliminated).
+- **Hardware parity & workspace gates:** `l-viz` (`cargo test --workspace`, `clippy -D warnings`, `fmt`), `t-viz` (217 lib tests, `milkdrop_init_upload`, `milkdrop_p1_gate`, `milkdrop_per_pixel_megabuf`, `milkdrop_gpu_per_frame`, `milkdrop_geometry_golden`, `clippy -D warnings`, `fmt`), and `g-viz` (240 workspace tests, `clippy -D warnings`, `fmt`) all pass.

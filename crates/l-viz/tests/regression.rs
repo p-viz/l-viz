@@ -82,3 +82,36 @@ fn fixture_gate_is_not_empty_guard() {
     let report = transpile(&text);
     assert!(report.e2e_ok());
 }
+
+#[test]
+fn milkdrop_equalizer_transpiles_and_naga_validates() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../p-viz-preset-pack/milkdrop/MilkDropEqualizer1OG.milk");
+    if !path.exists() {
+        return;
+    }
+    let text = std::fs::read_to_string(&path).expect("read MilkDropEqualizer1OG.milk");
+    let contract =
+        l_viz::transpile_contract(&text).expect("transpile_contract MilkDropEqualizer1OG");
+    let warp = contract.warp.expect("warp WGSL should exist");
+    assert!(
+        warp.contains("tex_sampler_audio"),
+        "must declare tex_sampler_audio"
+    );
+    assert!(
+        warp.contains("samp_sampler_audio"),
+        "must declare samp_sampler_audio"
+    );
+    assert!(
+        warp.contains("textureSampleLevel(tex_sampler_audio, samp_sampler_audio"),
+        "must sample audio texture"
+    );
+
+    // Validate with naga
+    let module = naga::front::wgsl::parse_str(&warp).expect("warp WGSL parse failed");
+    let mut validator = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    );
+    validator.validate(&module).expect("naga validation failed");
+}

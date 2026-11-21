@@ -189,6 +189,13 @@ pub fn compose_milkdrop_per_frame_module(
 
     // Run the init program against a defaults+params scope and capture the
     // Q pool it leaves behind; those values re-seed q1..q32 every dispatch.
+    // MilkDrop2 runs init ONCE and its whole namespace persists, so every
+    // OTHER init-assigned user variable must also seed the module: the
+    // emitter bakes non-state names as literals and state names into
+    // state_init, both from seed_params. Names the CPU re-seeds every
+    // dispatch are excluded (q1..q32 via the Q path below; the nine warp
+    // params, MILKDROP_DEFAULTS keys and live predefined inputs, which the
+    // emitter/host refresh from params/uniforms each frame).
     if let Some(init_src) = per_frame_init_src
         && !init_src.trim().is_empty()
     {
@@ -209,26 +216,43 @@ pub fn compose_milkdrop_per_frame_module(
             let name = format!("q{i}");
             seed_params.insert(name.clone(), scope.get(&name));
         }
+        for name in nseel2_to_wgsl::codegen::assigned_variables(&program) {
+            let lower = name.to_ascii_lowercase();
+            if (1..=32).any(|i| lower == format!("q{i}")) || nseel2::reg_index(&lower).is_some() {
+                continue;
+            }
+            if MILKDROP_DEFAULTS
+                .iter()
+                .any(|(def, _)| *def == lower.as_str())
+            {
+                continue;
+            }
+            if nseel2_to_wgsl::codegen::PER_FRAME_PREDEF.contains(&lower.as_str())
+                || nseel2_to_wgsl::codegen::PER_VERTEX_PREDEF.contains(&lower.as_str())
+            {
+                continue;
+            }
+            seed_params.insert(lower.clone(), scope.get(&lower));
+        }
     }
 
     let (program, _warnings) =
         nseel2::parse_block_tolerant(&rewrite_buffer_expressions(per_frame_src));
-    if program.0.is_empty() {
+    // Per-vertex: parse when present; an empty block degrades to None.
+    let pv_program = match per_vertex_src {
+        Some(src) if !src.trim().is_empty() => {
+            let (pv, _warnings) = nseel2::parse_block_tolerant(&rewrite_buffer_expressions(src));
+            if pv.0.is_empty() { None } else { Some(pv) }
+        }
+        _ => None,
+    };
+    if program.0.is_empty() && pv_program.is_none() {
         return Ok(PerFrameModule {
             wgsl: String::new(),
             state_vars: Vec::new(),
             state_init: Vec::new(),
         });
     }
-    // Per-vertex: parse when present; an empty block degrades to None.
-    let pv_program = match per_vertex_src {
-        Some(src) if !src.trim().is_empty() => {
-            let (program, _warnings) =
-                nseel2::parse_block_tolerant(&rewrite_buffer_expressions(src));
-            Some(program)
-        }
-        _ => None,
-    };
     // Persistent user-state derivation (binding 34).
     let derived_state = derive_frame_state_vars(&program, pv_program.as_ref(), &seed_params);
     let state_vars: Vec<String> = derived_state.iter().map(|(n, _)| n.clone()).collect();
@@ -339,6 +363,7 @@ pub fn render_milkdrop_geometry_wgsl(
         referenced.retain(|name| {
             !seeds.iter().any(|(s, _)| s == name)
                 && !is_qvar(name)
+                && nseel2::reg_index(name).is_none()
                 && !READONLY_IDENTS.contains(&name.as_str())
         });
         state_store[slot] = referenced.into_iter().collect();
@@ -435,6 +460,7 @@ pub fn render_milkdrop_geometry_wgsl(
         referenced.retain(|name| {
             !seeds.iter().any(|(s, _)| s == name)
                 && !is_qvar(name)
+                && nseel2::reg_index(name).is_none()
                 && !matches!(name.as_str(), "bspectrum" | "busedots" | "fwavescale")
                 && !READONLY_IDENTS.contains(&name.as_str())
         });
@@ -484,9 +510,10 @@ pub fn render_milkdrop_geometry_wgsl(
         });
     }
 
-    // Builtin wave: emitted unless statically disabled (fshader >= 1 baked).
+    // Builtin wave: always emitted (gated at runtime by `wave_a > 0`; MilkDrop
+    // `fShader` controls MilkDrop 1.x hue-shader tinting, not wave visibility).
     // Motion vectors: always emitted (cheap; gated per frame by mv_a).
-    let builtin_wave = preset_params.get("fshader").copied().unwrap_or(0.0) < 1.0;
+    let builtin_wave = true;
 
     // The CPU geometry path can be skipped entirely (fallback-only flip)
     // when no shape/wave program assigns to a structure-bearing parameter:
@@ -603,18 +630,16 @@ mod tests {
     }
 
     #[test]
-    fn static_fshader_drops_builtin_and_audio_binding() {
+    fn fshader_does_not_disable_builtin_wave() {
         let shapes: [Option<String>; 4] = [Some("rad = rad + 0.01;".into()), None, None, None];
         let p = params(&[("fshader", 1.5)]);
         let info = render_milkdrop_geometry_wgsl(&shapes, &[None, None, None, None], &p)
             .expect("shape-only module composes");
         assert!(!info.wgsl.is_empty());
-        // Statically disabled builtin wave: no audio binding, no exec.
-        assert!(!info.wgsl.contains("@binding(33)"));
-        assert!(!info.wgsl.contains("fn builtin_wave_exec("));
-        // Motion vectors ride along regardless.
+        // fShader is composite hue-shader blend, NOT a wave kill switch.
+        assert!(info.wgsl.contains("@binding(33)"));
+        assert!(info.wgsl.contains("fn builtin_wave_exec("));
         assert!(info.wgsl.contains("fn motion_vectors_exec("));
-        // `rad` is a seed → no persistent state.
         assert_eq!(info.state_slots, 0);
     }
 

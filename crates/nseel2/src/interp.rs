@@ -22,10 +22,45 @@ use crate::ast::{BinOp, Expr, Program, Stmt, UnOp};
 pub const MAX_LOOP_ITERATIONS: usize = 500_000;
 
 /// Number of megabuf/gmegabuf slots exposed to equations. This matches the
-/// GPU contract buffers (`array<f32, 16384>` at bindings 27/28) so both
-/// evaluation paths index identically; indices clamp into range on both
+/// GPU contract buffers (`array<f32, MEGABUF_SLOTS>` at bindings 27/28) so
+/// both evaluation paths index identically; indices clamp into range on both
 /// sides instead of the CPU silently supporting a larger space.
-pub const MEGABUF_SLOTS: usize = 16384;
+///
+/// Capacity rationale: MilkDrop2 exposes 16M slots, and corpus presets index
+/// well past 16k — the 2077-series beat detectors alone base their state at
+/// `gmegabuf(100000+)` (bd_dat0), which silently aliased into the tail slots
+/// at 16384 and broke their q-var outputs. 1M slots (4 MiB/buffer) covers
+/// every indexing pattern observed in the 9,802-preset corpus with wide
+/// headroom while keeping VRAM bounded (~8 MiB per active effect, both
+/// buffers). Raise together with the GPU buffer sizing (hosts size from this
+/// constant) if a preset ever demands more.
+pub const MEGABUF_SLOTS: usize = 1_048_576;
+
+/// MilkDrop2's 100 global persistent registers (`reg00`..`reg99`), shared
+/// across `per_frame_init`, `per_frame`, `per_vertex`, custom shapes, and
+/// custom waves. Packed directly after `MEGABUF_SLOTS` in the global megabuf
+/// storage buffer so GPU kernels share them with zero new bindings.
+pub const REG_SLOTS: usize = 100;
+
+/// Total f32 slots allocated for the global megabuf buffer (`gmegabuf` +
+/// `reg00..reg99`). User `gmegabuf(i)` indices still clamp to
+/// `0..MEGABUF_SLOTS` so they can never alias `reg00..reg99`.
+pub const GMEGABUF_TOTAL_SLOTS: usize = MEGABUF_SLOTS + REG_SLOTS;
+
+/// If `name` is one of MilkDrop2's 100 global registers (`reg00`..`reg99`,
+/// case-insensitive), returns its 0..100 index.
+pub fn reg_index(name: &str) -> Option<usize> {
+    let b = name.as_bytes();
+    if b.len() == 5
+        && b[0..3].eq_ignore_ascii_case(b"reg")
+        && b[3].is_ascii_digit()
+        && b[4].is_ascii_digit()
+    {
+        Some(((b[3] - b'0') * 10 + (b[4] - b'0')) as usize)
+    } else {
+        None
+    }
+}
 
 /// A shared megabuffer: sparse index -> value storage behind a mutex so
 /// clones of a [`SharedBuf`] observe each other's writes (the global buffer
@@ -344,6 +379,7 @@ impl Interpreter {
 
     fn seed_constants(&self, scope: &mut Scope) {
         const PI: f64 = std::f64::consts::PI;
+        #[allow(clippy::approx_constant)]
         for &(name, value) in [
             ("pi", PI),
             ("$pi", PI),
@@ -428,10 +464,15 @@ impl Interpreter {
     ) -> Result<f64, EvalError> {
         match expr {
             Expr::Num(n) => Ok(*n),
-            Expr::Var(name) => Ok(match scope.vars.get(name) {
-                Some(v) => *v,
-                None => fb.and_then(|f| f.vars.get(name)).copied().unwrap_or(0.0),
-            }),
+            Expr::Var(name) => {
+                if let Some(r) = reg_index(name) {
+                    return Ok(self.gmegabuf.read(MEGABUF_SLOTS + r));
+                }
+                Ok(match scope.vars.get(name) {
+                    Some(v) => *v,
+                    None => fb.and_then(|f| f.vars.get(name)).copied().unwrap_or(0.0),
+                })
+            }
             Expr::Block(items) => {
                 // `;` sequencing: evaluate each item, yield the last value.
                 let mut last = 0.0;
@@ -442,7 +483,11 @@ impl Interpreter {
             }
             Expr::Assign(name, value) => {
                 let v = self.eval(value, scope, fb)?;
-                scope.set(name, v);
+                if let Some(r) = reg_index(name) {
+                    self.gmegabuf.write(MEGABUF_SLOTS + r, v);
+                } else {
+                    scope.set(name, v);
+                }
                 Ok(v)
             }
             Expr::MegabufWrite {
@@ -452,7 +497,13 @@ impl Interpreter {
             } => {
                 let idx = mb_index(self.eval(index, scope, fb)?);
                 let v = self.eval(value, scope, fb)?;
-                if buffer.eq_ignore_ascii_case("gmegabuf") || buffer.eq_ignore_ascii_case("gmem") {
+                // Accept the `read_*` spellings too: the rewriter used to
+                // emit `read_gmegabuf(i) += v`, which must land in the global
+                // buffer, not the per-instance one.
+                if buffer.eq_ignore_ascii_case("gmegabuf")
+                    || buffer.eq_ignore_ascii_case("gmem")
+                    || buffer.eq_ignore_ascii_case("read_gmegabuf")
+                {
                     self.gmegabuf.write(idx, v);
                 } else {
                     self.megabuf.write(idx, v);
@@ -525,8 +576,24 @@ impl Interpreter {
             BinOp::Add => l + r,
             BinOp::Sub => l - r,
             BinOp::Mul => l * r,
-            BinOp::Div => l / r,
-            BinOp::Mod => l % r,
+            // MilkDrop2 / projectM (`projectm-eval`) guard division and modulo
+            // by zero to 0.0 so frame-0 uninitialized denominators (e.g. `0.2/cal`,
+            // `sin(i*s)/i` at `i=0`, or `/dist` at spawn) never permanently poison
+            // persistent state variables with Inf/NaN.
+            BinOp::Div => {
+                if r.abs() < 1e-30 {
+                    0.0
+                } else {
+                    l / r
+                }
+            }
+            BinOp::Mod => {
+                if r.abs() < 1e-30 {
+                    0.0
+                } else {
+                    l % r
+                }
+            }
             BinOp::Eq => (l == r) as u8 as f64,
             BinOp::Ne => (l != r) as u8 as f64,
             BinOp::Lt => (l < r) as u8 as f64,
@@ -589,20 +656,40 @@ impl Interpreter {
                 return Ok(last);
             }
             "while" => {
+                if args.len() == 1 {
+                    // NS-EEL2 1-arg `while(body)` (commonly `while(exec2(stmts, cond))`):
+                    // repeatedly evaluates `body` while its result is `> 0.0`.
+                    let mut last = 0.0;
+                    for _ in 0..MAX_LOOP_ITERATIONS {
+                        let v = self.eval(&args[0], scope, fb)?;
+                        last = v;
+                        if v <= 0.0 || v.is_nan() {
+                            break;
+                        }
+                    }
+                    return Ok(last);
+                }
                 if args.len() != 2 {
                     return Err(EvalError::Arity {
                         name: name.to_string(),
-                        expected: "2".into(),
+                        expected: "1 or 2".into(),
                         actual: args.len(),
                     });
                 }
                 let mut last = 0.0;
                 for _ in 0..MAX_LOOP_ITERATIONS {
                     let cond = self.eval(&args[0], scope, fb)?;
-                    if cond <= 0.0 {
+                    if cond <= 0.0 || cond.is_nan() {
                         break;
                     }
                     last = self.eval(&args[1], scope, fb)?;
+                }
+                return Ok(last);
+            }
+            "exec2" | "exec3" | "exec4" | "exec5" => {
+                let mut last = 0.0;
+                for arg in args {
+                    last = self.eval(arg, scope, fb)?;
                 }
                 return Ok(last);
             }
@@ -622,7 +709,11 @@ impl Interpreter {
             let value = self.eval(&args[1], scope, fb)?;
             match &args[0] {
                 Expr::Var(var_name) => {
-                    scope.set(var_name, value);
+                    if let Some(r) = reg_index(var_name) {
+                        self.gmegabuf.write(MEGABUF_SLOTS + r, value);
+                    } else {
+                        scope.set(var_name, value);
+                    }
                     return Ok(value);
                 }
                 Expr::Call(fname, fargs)
@@ -712,7 +803,8 @@ impl Interpreter {
             }
             "sqrt" => {
                 arity!(1);
-                arg!(0).sqrt()
+                // NS-EEL2 / projectm-eval defines sqrt(x) as sqrt(fabs(x)).
+                arg!(0).abs().sqrt()
             }
             "pow" => {
                 arity!(2);
@@ -952,6 +1044,26 @@ mod tests {
     }
 
     #[test]
+    fn div_mod_guard_zero_to_zero() {
+        // MilkDrop2 / projectM parity: division and modulo by zero return 0.0
+        // on both CPU and GPU (`_eel_div` / `_eel_mod`), preventing frame-0
+        // uninitialized denominators from permanently poisoning state with NaN.
+        let scope = run("a=1/0; b=0/0; c=5%0; d=-1/0; e=1/2;");
+        assert_eq!(scope.get("a"), 0.0);
+        assert_eq!(scope.get("b"), 0.0);
+        assert_eq!(scope.get("c"), 0.0);
+        assert_eq!(scope.get("d"), 0.0);
+        assert_eq!(scope.get("e"), 0.5);
+    }
+
+    #[test]
+    fn while_one_arg_with_exec2() {
+        let scope = run("n=5; sum=0; while(exec2(sum=sum+n; n=n-1;, n>0));");
+        assert_eq!(scope.get("sum"), 15.0);
+        assert_eq!(scope.get("n"), 0.0);
+    }
+
+    #[test]
     fn unknown_function_errors() {
         let mut scope = Scope::new();
         let p = parse("x=foobar(1);").unwrap();
@@ -1150,6 +1262,23 @@ mod tests {
     }
 
     #[test]
+    fn global_megabuf_compound_assign_hits_global_buffer() {
+        // `gmegabuf(i) += v` must read-modify-write the GLOBAL buffer (not
+        // the per-instance one). Uses high slots to avoid sharing state
+        // with other tests through the process-global map.
+        assert_var(
+            "gmegabuf(777001) = 10; gmegabuf(777001) += 5; x = gmegabuf(777001);",
+            "x",
+            15.0,
+        );
+        assert_var(
+            "gmegabuf(777002) = 10; gmegabuf(777002) -= 4; x = gmegabuf(777002);",
+            "x",
+            6.0,
+        );
+    }
+
+    #[test]
     fn builtin_set_matches_engine() {
         assert_var("x=band(6,3);", "x", 2.0);
         assert_var("x=bor(4,1);", "x", 5.0);
@@ -1168,6 +1297,8 @@ mod tests {
         assert_var("x=sigmoid(0, 5);", "x", 0.5);
         // equal uses epsilon.
         assert_var("x=equal(1.0000000001, 1);", "x", 1.0);
+        // NS-EEL2 sqrt(x) = sqrt(|x|) so negative inputs never produce NaN.
+        assert_var("x=sqrt(-9);", "x", 3.0);
         // constants seeded.
         assert_var("x=pi>3.14 && e>2.71 && phi>1.61;", "x", 1.0);
     }

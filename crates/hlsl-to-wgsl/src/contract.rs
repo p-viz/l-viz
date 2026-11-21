@@ -48,6 +48,8 @@ pub const UNIFORM_FIELDS: &[(&str, &str)] = &[
     ("f32", "i_date_month"),
     ("f32", "i_date_day"),
     ("f32", "i_date_seconds"),
+    ("f32", "progress"),
+    ("u32", "frame"),
     ("array<vec4<f32>, 10>", "i_channel_resolution"),
     ("vec4<f32>", "i_mouse"),
     ("u32", "i_mouse_button"),
@@ -96,7 +98,7 @@ pub fn computed_source(name: &str) -> Option<&'static str> {
             "vec4f(params.resolution.x / max(params.resolution.y, 1.0), 1.0, 1.0, params.resolution.y / max(params.resolution.x, 1.0))",
         ),
         "texsize" => Some(
-            "vec4f(params.resolution.x * (1080.0 / max(params.resolution.y, 1.0)), 1080.0, 1.0 / (params.resolution.x * (1080.0 / max(params.resolution.y, 1.0))), 0.0009259259)",
+            "vec4f(max(params.resolution.x, 1.0), max(params.resolution.y, 1.0), 1.0 / max(params.resolution.x, 1.0), 1.0 / max(params.resolution.y, 1.0))",
         ),
         "texsize_noise_lq" | "texsize_noise_mq" | "texsize_noise_hq" => {
             Some("vec4f(256.0, 256.0, 0.00390625, 0.00390625)")
@@ -115,7 +117,26 @@ pub fn computed_source(name: &str) -> Option<&'static str> {
         "roam_sin" => Some(
             "vec4f(sin(params.time * 0.3), sin(params.time * 0.3 + 1.256), sin(params.time * 0.3 + 2.256), sin(params.time * 0.3 + 3.256))",
         ),
+        // Non-zero per-preset seed so `normalize(rand_preset)` never yields NaN.
+        // ponytail: deterministic constant; upgrade to a per-load uniform if per-run variance is wanted.
+        "rand_preset" | "rand_start" => Some("vec4f(0.3713, 0.7191, 0.5237, 0.8419)"),
+        "fps" => Some("select(60.0, 1.0 / max(params.delta_time, 1e-4), params.delta_time > 1e-6)"),
+        s if s.starts_with("texsize_") => Some("vec4f(256.0, 256.0, 0.00390625, 0.00390625)"),
         _ => None,
+    }
+}
+
+/// Explicit UV address-mode override encoded in a MilkDrop sampler prefix
+/// (`fw_`/`pw_`/`bw_` = wrap; `fc_`/`pc_`/`bc_` = clamp). Bare samplers return
+/// `None` and defer to the host sampler's address mode (`bTexWrap` / Repeat).
+pub fn sampler_uv_override(name: &str) -> Option<&'static str> {
+    let base = name.strip_prefix("sampler_").unwrap_or(name);
+    if base.starts_with("fw_") || base.starts_with("pw_") || base.starts_with("bw_") {
+        Some("wrap")
+    } else if base.starts_with("fc_") || base.starts_with("pc_") || base.starts_with("bc_") {
+        Some("clamp")
+    } else {
+        None
     }
 }
 
@@ -169,5 +190,45 @@ pub fn sampler_slot(canonical: &str) -> Option<(u32, u32)> {
         "sampler_rand" => Some((20, 21)),
         "sampler_texpack" => Some((22, 23)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computed_sources_and_uv_overrides() {
+        let rp = computed_source("rand_preset").expect("rand_preset");
+        assert!(rp.contains("vec4f(") && !rp.contains("vec4f(0.0"));
+        assert!(computed_source("fps").is_some());
+        assert!(computed_source("texsize_custom").is_some());
+
+        assert_eq!(sampler_uv_override("sampler_fw_main"), Some("wrap"));
+        assert_eq!(sampler_uv_override("sampler_pw_noise_lq"), Some("wrap"));
+        assert_eq!(sampler_uv_override("sampler_fc_main"), Some("clamp"));
+        assert_eq!(sampler_uv_override("sampler_pc_main"), Some("clamp"));
+        assert_eq!(sampler_uv_override("sampler_main"), None);
+    }
+
+    #[test]
+    fn tex3d_and_fw_fc_emit_valid_wgsl() {
+        let hlsl = r#"
+        shader_body {
+            float3 a = tex2D(sampler_fw_main, uv).xyz;
+            float3 b = tex2D(sampler_fc_main, uv).xyz;
+            float4 n = tex3D(sampler_noisevol_hq, float3(uv, time));
+            ret = (a + b) * 0.5 + n.xyz;
+        }
+        "#;
+        let prog = hlsl_frontend::parse(hlsl).unwrap();
+        let wgsl = crate::render_contract_wgsl(&prog, crate::FragmentKind::Warp).unwrap();
+        assert!(wgsl.contains("fract("), "fw_ sampler should wrap UV");
+        assert!(wgsl.contains("clamp("), "fc_ sampler should clamp UV");
+        assert!(
+            wgsl.contains("fn _tex3d_atlas("),
+            "tex3D should emit atlas helper"
+        );
+        naga::front::wgsl::parse_str(&wgsl).expect("WGSL must validate in naga");
     }
 }

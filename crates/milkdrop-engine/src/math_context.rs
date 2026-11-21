@@ -82,6 +82,14 @@ impl<'a, C: ContextWithMutableVariables> ContextWithMutableVariables for Fallbac
 
 /// Evaluates a node against a context, automatically wrapping it in a FallbackContext
 /// so that uninitialized variables default to 0.0 rather than causing errors.
+///
+/// LEGACY / NON-PRODUCTION: since the MathEngine→nseel2 swap, every preset
+/// equation evaluates through the nseel2 `Interpreter` (raw IEEE-754 div/mod
+/// and stores, no scrubbing). This walker's non-finite scrubbing (assign /
+/// div / mod arms below) must NOT be treated as reference semantics — the
+/// WGSL kernels intentionally emit raw arithmetic to match the interpreter
+/// (`nseel2::div_mod_are_raw_ieee` pins it). Only the unit tests in this
+/// module exercise this walker.
 pub fn eval_node_with_fallback<C: ContextWithMutableVariables>(
     node: &Node,
     context: &mut C,
@@ -404,8 +412,11 @@ fn create_math_context_inner(rand_seed: Option<u64>) -> HashMapContext {
     let _ = context.set_value("$pi".into(), Value::Float(std::f64::consts::PI));
     let _ = context.set_value("e".into(), Value::Float(std::f64::consts::E));
     let _ = context.set_value("$e".into(), Value::Float(std::f64::consts::E));
-    let _ = context.set_value("phi".into(), Value::Float(1.618033988749895));
-    let _ = context.set_value("$phi".into(), Value::Float(1.618033988749895));
+    #[allow(clippy::approx_constant)]
+    {
+        let _ = context.set_value("phi".into(), Value::Float(1.618033988749895));
+        let _ = context.set_value("$phi".into(), Value::Float(1.618033988749895));
+    }
 
     // Register custom functions
     add_fn_1(&mut context, "sin", |x| x.sin());

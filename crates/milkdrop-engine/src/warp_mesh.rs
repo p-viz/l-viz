@@ -152,12 +152,33 @@ pub fn generate_warp_field(per_vertex_prog: &Program, context: &nseel2::Scope, o
             let e_dy = evolved("dy");
             let e_cx = evolved("cx");
             let e_cy = evolved("cy");
+            let e_sx = evolved("sx");
+            let e_sy = evolved("sy");
             let e_zoom = evolved("zoom");
             let e_rot = evolved("rot");
 
-            // First-order flow from the EVOLVED parameters.
-            let flow_x = e_dx + (x - e_cx) * (e_zoom - 1.0) - (y - e_cy) * e_rot;
-            let flow_y = e_dy + (y - e_cy) * (e_zoom - 1.0) + (x - e_cx) * e_rot;
+            // Exact per-vertex UV warp matching the analytic warp formula so
+            // `uv - flow` equals the evolved MilkDrop2 warp UV (including
+            // nonlinear zoom/rot, per-vertex sx/sy, and MilkDrop dy sign).
+            let tw_x = x - e_cx;
+            let tw_y = y - e_cy;
+            let tc = e_rot.cos();
+            let ts = e_rot.sin();
+            let trot_x = tw_x * tc - tw_y * ts;
+            let trot_y = tw_x * ts + tw_y * tc;
+            let z = e_zoom.max(0.001);
+            let mut tzoom_x = trot_x / z;
+            let mut tzoom_y = trot_y / z;
+            if e_sx != 0.0 {
+                tzoom_x /= e_sx;
+            }
+            if e_sy != 0.0 {
+                tzoom_y /= e_sy;
+            }
+            let uv_new_x = tzoom_x + e_cx - e_dx;
+            let uv_new_y = tzoom_y + e_cy + e_dy;
+            let flow_x = x - uv_new_x;
+            let flow_y = y - uv_new_y;
             out.push(flow_x as f32);
             out.push(flow_y as f32);
         }

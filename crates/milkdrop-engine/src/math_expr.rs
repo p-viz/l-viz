@@ -47,7 +47,11 @@ pub fn find_rhs_end(s: &str, start_idx: usize) -> usize {
             if level < 0 {
                 return idx;
             }
-        } else if level == 0 && (b == b';' || b == b',') {
+        } else if level == 0 && (b == b';' || b == b',' || b == b'\n') {
+            // Newlines terminate the RHS exactly like the statement splitter
+            // (`split_top_level_statements`): without this, rewriting joined
+            // multi-line sources glues a megabuf write's RHS onto the
+            // following lines, producing malformed `assign_megabuf` calls.
             return idx;
         }
     }
@@ -173,6 +177,45 @@ pub fn rewrite_buffer_expressions(eq: &str) -> String {
                     let mut next_idx = close_paren_idx + 1;
                     while next_idx < s.len() && s.as_bytes()[next_idx].is_ascii_whitespace() {
                         next_idx += 1;
+                    }
+
+                    // Compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`):
+                    // expand to read-modify-write so the store hits the
+                    // right buffer with the combined value. The naive
+                    // rewrite used to emit `read_gmegabuf(i) += v`, which
+                    // the parser resolves as a write to the *per-instance*
+                    // buffer — silently decoupling global accumulators
+                    // (e.g. MilkDrop2077.0009's Euler integrator) on CPU.
+                    let compound_op = if next_idx < s.len()
+                        && matches!(s.as_bytes()[next_idx], b'+' | b'-' | b'*' | b'/' | b'%')
+                        && (next_idx + 1 < s.len() && s.as_bytes()[next_idx + 1] == b'=')
+                        && (next_idx + 2 >= s.len() || s.as_bytes()[next_idx + 2] != b'=')
+                    {
+                        Some(s.as_bytes()[next_idx] as char)
+                    } else {
+                        None
+                    };
+
+                    if let Some(op) = compound_op {
+                        let rhs_start = next_idx + 2;
+                        let rhs_end = find_rhs_end(&s, rhs_start);
+                        let rhs_expr = s[rhs_start..rhs_end].trim().to_string();
+
+                        if rhs_expr.is_empty() {
+                            s.replace_range(i..rhs_end, "0");
+                            continue;
+                        }
+
+                        let (assign, read) = if is_global {
+                            ("assign_gmegabuf", "read_gmegabuf")
+                        } else {
+                            ("assign_megabuf", "read_megabuf")
+                        };
+                        let replacement =
+                            format!("{assign}({idx_expr}, {read}({idx_expr}) {op} ({rhs_expr}))");
+
+                        s.replace_range(i..rhs_end, &replacement);
+                        continue;
                     }
 
                     if next_idx < s.len()
@@ -1337,5 +1380,46 @@ fn lowercase_all_idents(expr: Expr) -> Expr {
             let exprs = exprs.into_iter().map(lowercase_all_idents).collect();
             Expr::Sequence(exprs, span)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compound_megabuf_assign_expands_to_read_modify_write() {
+        // `gmem(i) += v` must store through the GLOBAL buffer with the
+        // combined value. The naive rewrite emitted `read_gmegabuf(i) += v`,
+        // which routes the write to the per-instance buffer — silently
+        // decoupling global accumulators (0009's Euler integrator).
+        assert_eq!(
+            rewrite_buffer_expressions("gmegabuf(3) += x;"),
+            "assign_gmegabuf(3, read_gmegabuf(3) + (x));"
+        );
+        assert_eq!(
+            rewrite_buffer_expressions("megabuf(3) -= x;"),
+            "assign_megabuf(3, read_megabuf(3) - (x));"
+        );
+        // Plain assignment and comparisons are untouched.
+        assert_eq!(
+            rewrite_buffer_expressions("gmegabuf(3) = x;"),
+            "assign_gmegabuf(3, x);"
+        );
+        assert_eq!(
+            rewrite_buffer_expressions("if (megabuf(3) == x, y, z);"),
+            "if (read_megabuf(3) == x, y, z);"
+        );
+    }
+
+    #[test]
+    fn megabuf_write_rhs_stops_at_newline() {
+        // On joined multi-line sources the RHS must not glue onto following
+        // lines (which produced malformed `assign_megabuf` calls spanning
+        // statements).
+        assert_eq!(
+            rewrite_buffer_expressions("megabuf(5) = Q1 * 2.0\ngmegabuf(10) = 99.9"),
+            "assign_megabuf(5, Q1 * 2.0)\nassign_gmegabuf(10, 99.9)"
+        );
     }
 }

@@ -455,23 +455,62 @@ pub fn parse(src: &str) -> Result<Program, ParseError> {
     parser.program()
 }
 
+fn is_leading_continuation_op(bytes: &[u8]) -> bool {
+    let mut j = 0;
+    while j < bytes.len() {
+        match bytes[j] {
+            b' ' | b'\t' | b'\r' | b'\n' => j += 1,
+            b'/' if bytes.get(j + 1) == Some(&b'/') => {
+                j += 2;
+                while j < bytes.len() && bytes[j] != b'\n' {
+                    j += 1;
+                }
+            }
+            b'/' if bytes.get(j + 1) == Some(&b'*') => {
+                j += 2;
+                while j + 1 < bytes.len() && !(bytes[j] == b'*' && bytes[j + 1] == b'/') {
+                    j += 1;
+                }
+                j = (j + 2).min(bytes.len());
+            }
+            _ => break,
+        }
+    }
+    if j >= bytes.len() {
+        return false;
+    }
+    match bytes[j] {
+        b'*' | b'%' | b'^' | b',' | b'&' | b'|' | b'=' | b'<' | b'>' => true,
+        b'/' => bytes.get(j + 1) != Some(&b'/') && bytes.get(j + 1) != Some(&b'*'),
+        _ => false,
+    }
+}
+
 /// Split `src` into top-level statement fragments at `;` and newlines,
-/// tracking nesting depth and skipping `//` / `/* */` comments (a separator
-/// inside a comment or any open `(`/`[` does not split).
+/// tracking nesting depth, continuation operators across newlines, and skipping
+/// `//` / `/* */` comments (a separator inside a comment or any open `(`/`[`
+/// does not split).
 fn split_top_level_statements(src: &str) -> Vec<&str> {
     let bytes = src.as_bytes();
     let mut frags = Vec::new();
     let mut start = 0usize;
     let mut depth: i32 = 0;
     let mut i = 0usize;
+    let mut prev_char: Option<u8> = None;
+    let mut prev_prev_char: Option<u8> = None;
+
     while i < bytes.len() {
         match bytes[i] {
             b'(' | b'[' => {
                 depth += 1;
+                prev_prev_char = prev_char;
+                prev_char = Some(bytes[i]);
                 i += 1;
             }
             b')' | b']' => {
                 depth -= 1;
+                prev_prev_char = prev_char;
+                prev_char = Some(bytes[i]);
                 i += 1;
             }
             b'/' if bytes.get(i + 1) == Some(&b'/') => {
@@ -486,12 +525,47 @@ fn split_top_level_statements(src: &str) -> Vec<&str> {
                 }
                 i = (i + 2).min(bytes.len());
             }
-            b';' | b'\n' if depth == 0 => {
+            b';' if depth == 0 => {
                 frags.push(&src[start..i]);
                 start = i + 1;
                 i += 1;
+                prev_char = None;
+                prev_prev_char = None;
             }
-            _ => i += 1,
+            b'\n' if depth == 0 => {
+                let is_trailing = match prev_char {
+                    Some(
+                        b'*' | b'/' | b'%' | b'^' | b'=' | b'<' | b'>' | b'!' | b',' | b'~' | b'&'
+                        | b'|',
+                    ) => true,
+                    Some(b'+') => prev_prev_char != Some(b'+'),
+                    Some(b'-') => prev_prev_char != Some(b'-'),
+                    _ => false,
+                };
+                let is_leading = if !is_trailing && prev_char.is_some() {
+                    is_leading_continuation_op(&bytes[i + 1..])
+                } else {
+                    false
+                };
+
+                if is_trailing || is_leading {
+                    i += 1;
+                } else {
+                    frags.push(&src[start..i]);
+                    start = i + 1;
+                    i += 1;
+                    prev_char = None;
+                    prev_prev_char = None;
+                }
+            }
+            b' ' | b'\t' | b'\r' | b'\n' => {
+                i += 1;
+            }
+            b => {
+                prev_prev_char = prev_char;
+                prev_char = Some(b);
+                i += 1;
+            }
         }
     }
     frags.push(&src[start..]);
@@ -644,5 +718,31 @@ mod tests {
         assert_eq!(p.0.len(), 3, "{p:?}");
         assert!(warnings.is_empty());
         assert!(matches!(p.0[1], Stmt::Loop { .. }));
+    }
+
+    #[test]
+    fn tolerant_parse_joins_continuation_lines() {
+        // Trailing operator continuation (the $$$ Royal - Mashup (275) pattern: bass_tick)
+        let src = "bass_tick = above(bass_att,bass_tick)*2 + (1-above(bass_att,bass_tick))*\n((bass_tick-1.3)*0.96+1.3);";
+        let (p, warnings) = parse_block_tolerant(src);
+        assert_eq!(p.0.len(), 1, "statements: {p:?}");
+        assert!(warnings.is_empty(), "warnings: {warnings:?}");
+
+        // Multiple trailing continuation lines
+        let src_multi = "x = 1 +\n    2 +\n    3;\ny = 4;";
+        let (p_multi, warnings_multi) = parse_block_tolerant(src_multi);
+        assert_eq!(p_multi.0.len(), 2, "statements: {p_multi:?}");
+        assert!(warnings_multi.is_empty());
+
+        // Leading binary operator continuation
+        let src_lead = "x = a\n  * b;\ny = 2;";
+        let (p_lead, warnings_lead) = parse_block_tolerant(src_lead);
+        assert_eq!(p_lead.0.len(), 2, "statements: {p_lead:?}");
+        assert!(warnings_lead.is_empty());
+
+        // Postfix ++ does not continue across newline
+        let src_pp = "x++\ny = 2;";
+        let (p_pp, _) = parse_block_tolerant(src_pp);
+        assert_eq!(p_pp.0.len(), 2, "statements: {p_pp:?}");
     }
 }

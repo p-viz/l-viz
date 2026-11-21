@@ -49,6 +49,11 @@ pub struct MathEngine {
     /// (`LoadPerFrameEvallibVars`: `var_pf_q[i] = q_values_after_init_code[i]`).
     q_values_after_init: [f64; 32],
     custom_wave_states: [Scope; 4],
+    /// Immutable post-`custom_wave_init` snapshot per wave slot, taken at
+    /// construction (before any frame runs). `custom_wave_states` doubles as
+    /// runtime state and is mutated every frame, so hosts seeding GPU state
+    /// buffers must read init values here, not there.
+    custom_wave_init_states: [Scope; 4],
     custom_shape_init_states: Vec<Scope>,
     custom_shape_states: Vec<Vec<Scope>>,
 }
@@ -73,6 +78,7 @@ impl MathEngine {
     fn build_programs(
         eq: &Equations<'_>,
         initial_params: &HashMap<String, f32>,
+        interpreter: &mut Interpreter,
     ) -> (
         Program,
         Program,
@@ -130,8 +136,7 @@ impl MathEngine {
         }
 
         let per_frame_init_prog = parse_program_block(eq.per_frame_init);
-        let init_errors =
-            Interpreter::new().eval_program_tolerant(&per_frame_init_prog, &mut context);
+        let init_errors = interpreter.eval_program_tolerant(&per_frame_init_prog, &mut context);
         for e in &init_errors {
             tracing::warn!("per_frame_init statement error: {e}");
         }
@@ -147,7 +152,7 @@ impl MathEngine {
 
         for w_idx in 0..4 {
             let wave_init_prog = parse_program_block(&eq.custom_wave_init[w_idx]);
-            let errs = Interpreter::new().eval_program_chained_tolerant(
+            let errs = interpreter.eval_program_chained_tolerant(
                 &wave_init_prog,
                 &mut custom_wave_states[w_idx],
                 &context,
@@ -163,8 +168,7 @@ impl MathEngine {
 
         for (s_idx, state) in custom_shape_init_states.iter_mut().enumerate().take(4) {
             let shape_init_prog = parse_program_block(&eq.custom_shape_init[s_idx]);
-            let errs =
-                Interpreter::new().eval_program_chained_tolerant(&shape_init_prog, state, &context);
+            let errs = interpreter.eval_program_chained_tolerant(&shape_init_prog, state, &context);
             for e in &errs {
                 tracing::warn!("custom shape {s_idx} init statement error: {e}");
             }
@@ -184,7 +188,6 @@ impl MathEngine {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         per_frame_init_eqs: &[String],
@@ -284,6 +287,10 @@ impl MathEngine {
             custom_shape_init: custom_shape_init_eqs,
             custom_shape_per_frame: custom_shape_per_frame_eqs,
         };
+        let mut interpreter = match rand_seed {
+            Some(seed) => Interpreter::with_seed(seed),
+            None => Interpreter::new(),
+        };
         let (
             per_frame_prog,
             per_vertex_prog,
@@ -295,13 +302,13 @@ impl MathEngine {
             custom_wave_states,
             custom_shape_init_states,
             q_values_after_init,
-        ) = Self::build_programs(&eqs, &initial_params);
-
-        let interpreter = match rand_seed {
-            Some(seed) => Interpreter::with_seed(seed),
-            None => Interpreter::new(),
-        };
+        ) = Self::build_programs(&eqs, &initial_params, &mut interpreter);
+        // Re-seed after init so frame 0 starts at the caller's exact seed.
+        if let Some(seed) = rand_seed {
+            interpreter.reseed(seed);
+        }
         let custom_shape_states = vec![Vec::new(); 4];
+        let custom_wave_init_states = custom_wave_states.clone();
 
         Self {
             per_frame_prog,
@@ -321,6 +328,7 @@ impl MathEngine {
             warp_field: Vec::new(),
             q_values_after_init,
             custom_wave_states,
+            custom_wave_init_states,
             custom_shape_init_states,
             custom_shape_states,
         }
@@ -355,6 +363,13 @@ impl MathEngine {
             custom_shape_init: custom_shape_init_eqs,
             custom_shape_per_frame: custom_shape_per_frame_eqs,
         };
+        // Preserve megabuf/gmegabuf across reinit, resetting only reg00..reg99
+        // so the new preset starts with fresh registers before its init eqs run.
+        for r in 0..nseel2::REG_SLOTS {
+            self.interpreter
+                .gmegabuf()
+                .write(nseel2::MEGABUF_SLOTS + r, 0.0);
+        }
         let (
             per_frame_prog,
             per_vertex_prog,
@@ -366,7 +381,7 @@ impl MathEngine {
             custom_wave_states,
             custom_shape_init_states,
             q_values_after_init,
-        ) = Self::build_programs(&eqs, &initial_params);
+        ) = Self::build_programs(&eqs, &initial_params, &mut self.interpreter);
 
         self.per_frame_prog = per_frame_prog;
         self.per_vertex_prog = per_vertex_prog;
@@ -376,6 +391,7 @@ impl MathEngine {
         self.context = context;
         self.custom_wave_t_vars = custom_wave_t_vars;
         self.custom_wave_states = custom_wave_states;
+        self.custom_wave_init_states = self.custom_wave_states.clone();
         self.custom_shape_init_states = custom_shape_init_states;
         self.q_values_after_init = q_values_after_init;
         self.custom_shape_states = vec![Vec::new(); 4];
@@ -623,22 +639,45 @@ impl MathEngine {
 
     /// Introspection (tests/diagnostics): read a slot from the engine's
     /// per-instance megabuffer.
-    #[cfg(test)]
+    #[doc(hidden)]
     pub fn read_megabuf_slot(&self, idx: usize) -> f64 {
         self.interpreter.megabuf().read(idx)
     }
 
     /// Introspection (tests/diagnostics): read a slot from the global
     /// megabuffer.
-    #[cfg(test)]
+    #[doc(hidden)]
     pub fn read_gmegabuf_slot(&self, idx: usize) -> f64 {
         self.interpreter.gmegabuf().read(idx)
+    }
+
+    /// Snapshot of MilkDrop2's 100 global registers (`reg00`..`reg99`) as left
+    /// by `per_frame_init` / `*_init` (hosts upload this once into the tail of
+    /// the GPU `gmegabuf` buffer at offset `MEGABUF_SLOTS * 4`).
+    pub fn reg_init_values(&self) -> [f32; nseel2::REG_SLOTS] {
+        std::array::from_fn(|i| self.interpreter.gmegabuf().read(nseel2::MEGABUF_SLOTS + i) as f32)
     }
 
     /// Read-only introspection of the main scope (tests / diagnostics).
     #[doc(hidden)]
     pub fn context_scope(&self) -> &Scope {
         &self.context
+    }
+
+    /// Init-time value of a custom-shape user variable: the post
+    /// `shape_N_init` snapshot for `slot`, or `None` when init never
+    /// assigned it (callers fall back to the main context, then zero —
+    /// mirroring the engine's chained-read rule). Hosts seed GPU geometry
+    /// state buffers from this so kernels start where the CPU starts.
+    pub fn shape_init_value(&self, slot: usize, name: &str) -> Option<f64> {
+        self.custom_shape_init_states.get(slot)?.get_opt(name)
+    }
+
+    /// Init-time value of a custom-wave user variable: the post
+    /// `wave_N_init` snapshot for `slot` (immutable — unlike
+    /// `custom_wave_states`, which is runtime-mutated every frame).
+    pub fn wave_init_value(&self, slot: usize, name: &str) -> Option<f64> {
+        self.custom_wave_init_states.get(slot)?.get_opt(name)
     }
 
     pub fn generate_warp_mesh(&mut self, grid_w: u32, grid_h: u32) -> Vec<WarpVertex> {
@@ -1440,5 +1479,45 @@ mod tests {
         assert_eq!(wave0_vars_f2.get("g"), 0.5);
         assert_eq!(wave0_vars_f2.get("b"), 4.0);
         assert_eq!(wave0_vars_f2.get("a"), 1.5);
+    }
+
+    #[test]
+    fn reg_globals_persist_and_share_across_stages() {
+        let per_frame_init = vec!["reg01 = 16; reg30 = 0.25;".to_string()];
+        let per_frame = vec!["reg30 = reg30 + 0.5; q1 = reg01 + reg30;".to_string()];
+        let custom_shape_per_frame = [
+            vec!["x = reg30; y = reg01 / 32;".to_string()],
+            vec![],
+            vec![],
+            vec![],
+        ];
+        let mut initial = HashMap::new();
+        initial.insert("shapecode_0_enabled".to_string(), 1.0);
+
+        let mut engine = MathEngine::new(
+            &per_frame_init,
+            &per_frame,
+            &[],
+            &empty_vecs(),
+            &empty_vecs(),
+            &empty_vecs(),
+            &empty_vecs(),
+            &custom_shape_per_frame,
+            initial,
+        );
+        let init_regs = engine.reg_init_values();
+        assert_eq!(init_regs[1], 16.0);
+        assert_eq!(init_regs[30], 0.25);
+
+        let features = crate::EngineAudio::default();
+        engine.run_per_frame(&features, 1.0, 0.016, (800, 600));
+        assert!((engine.get_milkdrop_uniforms()[0] - 16.75).abs() < 1e-6);
+
+        let mut vertices = Vec::new();
+        let mut draw_calls = Vec::new();
+        engine.evaluate_custom_geometry(&features, &mut vertices, &mut draw_calls);
+        let shape0_vars = &engine.custom_shape_states[0][0];
+        assert!((shape0_vars.get("x") - 0.75).abs() < 1e-6);
+        assert!((shape0_vars.get("y") - 0.5).abs() < 1e-6);
     }
 }

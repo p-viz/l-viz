@@ -35,7 +35,7 @@ pub fn render_module(passes: &[Pass]) -> Result<String, GenError> {
          fn _mb_read(_i: f32) -> f32 { return 0.0; }\n\
          fn _gm_read(_i: f32) -> f32 { return 0.0; }\n\n",
     );
-    wgsl.push_str(crate::codegen::EEL_POW_FN);
+    wgsl.push_str(crate::codegen::EEL_MATH_PRELUDE);
     wgsl.push('\n');
     for (i, pass) in passes.iter().enumerate() {
         wgsl.push_str(&render_pass(i, pass)?);

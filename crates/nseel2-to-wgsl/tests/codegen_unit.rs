@@ -117,11 +117,45 @@ fn loop_lowers_to_real_bounded_loop() {
 fn while_lowers_to_condition_checked_loop() {
     let joined = stmts("i=0; while(i<4, i=i+1;);").join("\n");
     // Condition re-evaluated per iteration with `> 0` truthiness...
-    assert!(joined.contains("<= 0.0) { break; }"));
+    assert!(joined.contains("> 0.0)) { break; }"));
     assert!(joined.contains("vars.i"));
     // ...under the hard iteration cap.
     assert!(joined.contains(">= 500000u) { break; }"));
     assert!(joined.contains("vars.i = (vars.i + 1.0);"));
+}
+
+#[test]
+fn while_one_arg_exec2_and_nested_tail_if_lower_for_real() {
+    let program = nseel2::parse(
+        "if (a > 0, if (b > 0, x = 1; y = 2, x = 0), x = -1); \
+         while (exec2(n = n - 1; gmegabuf(n) = n;, n > 0)); \
+         z = 1 / cal;",
+    )
+    .unwrap();
+    let wgsl =
+        nseel2_to_wgsl::render_per_frame_contract_wgsl(&program, &Default::default()).unwrap();
+    // Nested tail `if` keeps real branch assignments instead of select().
+    assert!(
+        wgsl.contains("x = 1.0;"),
+        "missing nested tail assign: {wgsl}"
+    );
+    assert!(
+        wgsl.contains("y = 2.0;"),
+        "missing nested tail assign: {wgsl}"
+    );
+    // 1-arg while(exec2(...)) lowers to a real bounded loop with gmegabuf store.
+    assert!(wgsl.contains("loop {"), "missing 1-arg while loop: {wgsl}");
+    assert!(
+        wgsl.contains("_gm[_mb_idx("),
+        "missing gmegabuf store in while(exec2): {wgsl}"
+    );
+    // Runtime division routes through zero-safe _eel_div.
+    assert!(
+        wgsl.contains("_eel_div(1.0, cal)"),
+        "missing _eel_div: {wgsl}"
+    );
+    // Full module must naga-validate cleanly.
+    naga::front::wgsl::parse_str(&wgsl).expect("WGSL must parse in naga");
 }
 
 #[test]
@@ -282,5 +316,207 @@ fn geometry_shape_instance_is_defined() {
         info.wgsl.contains("var time ="),
         "shape should define time: {}",
         info.wgsl
+    );
+}
+
+#[test]
+fn per_pixel_declares_live_megabuf_bindings() {
+    // The per-pixel fragment module must read the shared megabuf buffers
+    // (contract 27/28) instead of the historical zero-stubs, so per-pixel
+    // equations observe post-per-frame values like every other stage.
+    let program = nseel2::parse("zoom = 0.99 + abs(megabuf(10));").unwrap();
+    let wgsl = nseel2_to_wgsl::render_per_pixel_contract_wgsl(&program).unwrap();
+    assert!(
+        wgsl.contains("@group(0) @binding(27)"),
+        "per-pixel must declare megabuf binding"
+    );
+    assert!(
+        wgsl.contains("@group(0) @binding(28)"),
+        "per-pixel must declare gmegabuf binding"
+    );
+    assert!(
+        wgsl.contains("return _mb[_mb_idx(i)];"),
+        "per-pixel _mb_read must index the buffer"
+    );
+    assert!(
+        wgsl.contains("return _gm[_mb_idx(i)];"),
+        "per-pixel _gm_read must index the buffer"
+    );
+    assert!(
+        !wgsl.contains("fn _mb_read(_i: f32)"),
+        "zero-stub signature must be gone"
+    );
+    let slots = nseel2::MEGABUF_SLOTS - 1;
+    assert!(
+        wgsl.contains(&format!("0, {slots}")),
+        "per-pixel _mb_idx clamp must track MEGABUF_SLOTS"
+    );
+    // Full module must still naga-validate with the new declarations.
+    let module = naga::front::wgsl::parse_str(&wgsl).expect("per-pixel parses");
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .expect("per-pixel validates");
+}
+
+#[test]
+fn mod_lowering_guards_divisor_in_select_order() {
+    // select(false_value, true_value, cond): the divisor must be round(b),
+    // falling back to 1 only when round(b) == 0. The inverted order divided
+    // everything by 1 and broke mod()-driven beat detectors on GPU.
+    let program = nseel2::parse("q10 = mod(7, 3);").unwrap();
+    let wgsl =
+        nseel2_to_wgsl::render_per_frame_contract_wgsl(&program, &Default::default()).unwrap();
+    assert!(
+        wgsl.contains("select(i32(_eel_round(3.0)), 1, i32(_eel_round(3.0)) == 0)"),
+        "mod divisor guard order wrong:\n{wgsl}"
+    );
+    assert!(
+        !wgsl.contains("select(1, i32(_eel_round(3.0))"),
+        "inverted mod guard regressed:\n{wgsl}"
+    );
+}
+
+#[test]
+fn mod_lowering_uses_half_away_rounding() {
+    // WGSL round() is half-to-even but the interpreter (Rust round) is
+    // half-away; mod() operands must go through _eel_round or exact-.5
+    // inputs desync accumulators between paths.
+    let program = nseel2::parse("q10 = mod(7, 3);").unwrap();
+    let wgsl =
+        nseel2_to_wgsl::render_per_frame_contract_wgsl(&program, &Default::default()).unwrap();
+    assert!(
+        wgsl.contains("_eel_round(7.0)"),
+        "mod operands must use _eel_round:\n{wgsl}"
+    );
+    assert!(
+        wgsl.contains("fn _eel_round(v: f32) -> f32"),
+        "prelude must define _eel_round:\n{wgsl}"
+    );
+}
+
+#[test]
+fn shape_exec_uses_center_y_flip() {
+    let prog = nseel2::Program(vec![]);
+    let shape_spec = nseel2_to_wgsl::ShapeGpuSpec {
+        slot: 0,
+        textured: false,
+        seeds: &[],
+        state_vars: &[],
+        program: &prog,
+    };
+    let info =
+        nseel2_to_wgsl::render_geometry_contract_wgsl(&[shape_spec], &[], false, false).unwrap();
+    assert!(
+        info.wgsl.contains("let cyg = y * -2.0 + 1.0;"),
+        "shape_exec must use y-flip: let cyg = y * -2.0 + 1.0;\n{}",
+        info.wgsl
+    );
+}
+
+#[test]
+fn wave_exec_uses_inv_aspect_and_y_flip() {
+    let empty_prog = nseel2::Program(vec![]);
+    let seeds = vec![
+        ("r".to_string(), 1.0),
+        ("g".to_string(), 1.0),
+        ("b".to_string(), 1.0),
+        ("a".to_string(), 1.0),
+        ("x".to_string(), 0.5),
+        ("y".to_string(), 0.5),
+        ("samples".to_string(), 16.0),
+        ("sep".to_string(), 0.0),
+        ("scaling".to_string(), 1.0),
+        ("smoothing".to_string(), 0.5),
+    ];
+    let wave_spec = nseel2_to_wgsl::WaveGpuSpec {
+        slot: 0,
+        bspectrum: false,
+        busedots: false,
+        seeds: &seeds,
+        state_vars: &[],
+        per_frame: &empty_prog,
+        per_point: &empty_prog,
+    };
+    let info =
+        nseel2_to_wgsl::render_geometry_contract_wgsl(&[], &[wave_spec], false, false).unwrap();
+    assert!(
+        info.wgsl.contains("let inv_aspect_x = geom_consts[5];"),
+        "wave_exec must load inv_aspect_x from geom_consts[5]:\n{}",
+        info.wgsl
+    );
+    assert!(
+        info.wgsl.contains("let inv_aspect_y = geom_consts[6];"),
+        "wave_exec must load inv_aspect_y from geom_consts[6]:\n{}",
+        info.wgsl
+    );
+    assert!(
+        info.wgsl
+            .contains("(pts_w[i].y * -2.0 + 1.0) * inv_aspect_y"),
+        "wave_exec must apply y-flip and inv_aspect_y:\n{}",
+        info.wgsl
+    );
+}
+
+#[test]
+fn per_vertex_run_allows_mutating_x_and_y_and_sqrt_uses_abs() {
+    let pf = nseel2::parse("q1 = sqrt(-4);").unwrap();
+    let pv = nseel2::parse("x = x - 0.5; y = y - 0.5; dx = x * 0.01; dy = y * 0.01;").unwrap();
+    let wgsl = nseel2_to_wgsl::render_per_frame_and_vertex_contract_wgsl(
+        &pf,
+        &std::collections::BTreeMap::new(),
+        Some(&pv),
+        &[],
+    )
+    .unwrap();
+    assert!(wgsl.contains("sqrt(abs("));
+    assert!(wgsl.contains("fn _per_vertex_run(_pv_x: f32, _pv_y: f32)"));
+    let module = naga::front::wgsl::parse_str(&wgsl).expect("WGSL parses");
+    let mut v = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    );
+    v.validate(&module)
+        .unwrap_or_else(|e| panic!("naga validation failed: {e}\n{wgsl}"));
+}
+
+#[test]
+fn wave_exec_persists_per_point_state_after_loop() {
+    let empty_prog = nseel2::parse("").unwrap();
+    let pp = nseel2::parse("mx = mx + 0.01; x = mx;").unwrap();
+    let seeds = vec![
+        ("r".to_string(), 1.0),
+        ("g".to_string(), 1.0),
+        ("b".to_string(), 1.0),
+        ("a".to_string(), 1.0),
+        ("x".to_string(), 0.5),
+        ("y".to_string(), 0.5),
+        ("samples".to_string(), 64.0),
+        ("sep".to_string(), 0.0),
+        ("scaling".to_string(), 1.0),
+        ("smoothing".to_string(), 0.5),
+    ];
+    let state_vars = vec!["mx".to_string()];
+    let wave_spec = nseel2_to_wgsl::WaveGpuSpec {
+        slot: 0,
+        bspectrum: false,
+        busedots: false,
+        seeds: &seeds,
+        state_vars: &state_vars,
+        per_frame: &empty_prog,
+        per_point: &pp,
+    };
+    let info =
+        nseel2_to_wgsl::render_geometry_contract_wgsl(&[], &[wave_spec], false, false).unwrap();
+    let last_loop_end = info
+        .wgsl
+        .rfind("cols_w[i] = vec4<f32>(r, g, b, a);")
+        .expect("per-point loop present");
+    let after_loop = &info.wgsl[last_loop_end..];
+    assert!(
+        after_loop.contains("shape_state[0u + 0u] = mx;"),
+        "wave_exec must persist per-point state vars after the per-point loop:\n{after_loop}"
     );
 }

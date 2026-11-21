@@ -454,11 +454,28 @@ fn paren(inner: String) -> String {
 /// EEL `pow` semantics for WGSL (C `powf` parity): negative bases with
 /// integral exponents flip sign; negative base with a fractional exponent is
 /// NaN. Included in every module prelude that can contain `pow`.
-pub const EEL_POW_FN: &str = r#"fn _eel_pow(a: f32, b: f32) -> f32 {
+pub const EEL_MATH_PRELUDE: &str = r#"fn _eel_pow(a: f32, b: f32) -> f32 {
     if (a >= 0.0) { return pow(a, b); }
     let r = round(b);
     if (abs(r - b) > 1e-9) { return bitcast<f32>(0x7fc00000u); }
     return select(pow(-a, b), -pow(-a, b), (r % 2.0) != 0.0);
+}
+// Half-away-from-zero rounding matching Rust f64::round (which the nseel2
+// interpreter uses for `mod()`/bitwise operand coercion). WGSL round() is
+// half-to-even and splits at exact .5 (e.g. round(0.5): 1.0 vs 0.0),
+// desyncing beat-detector accumulators within seconds.
+fn _eel_round(v: f32) -> f32 {
+    return select(floor(v + 0.5), ceil(v - 0.5), v < 0.0);
+}
+// MilkDrop2 / projectM (`projectm-eval`) division & modulo by zero return 0.0
+// so uninitialized frame-0 denominators never poison persistent state with NaN.
+fn _eel_div(a: f32, b: f32) -> f32 {
+    if (abs(b) < 1e-30) { return 0.0; }
+    return a / b;
+}
+fn _eel_mod(a: f32, b: f32) -> f32 {
+    if (abs(b) < 1e-30) { return 0.0; }
+    return a % b;
 }
 "#;
 
@@ -507,6 +524,24 @@ fn is_literal_non_positive(s: &str) -> bool {
     is_literal_zero(s) || is_literal_negative(s)
 }
 
+fn is_nonzero_literal(s: &str) -> bool {
+    let (body, _) = peeled_body(s);
+    body.parse::<f64>()
+        .is_ok_and(|v| v.is_finite() && v.abs() >= 1e-30)
+}
+
+fn is_loop_or_while(name: &str, args: &[Expr]) -> bool {
+    (name.eq_ignore_ascii_case("loop") && args.len() >= 2)
+        || (name.eq_ignore_ascii_case("while") && !args.is_empty())
+}
+
+fn is_exec_name(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "exec2" | "exec3" | "exec4" | "exec5"
+    )
+}
+
 fn binary(op: BinOp, l: String, r: String) -> String {
     match op {
         BinOp::Add => paren(format!("{l} + {r}")),
@@ -515,15 +550,19 @@ fn binary(op: BinOp, l: String, r: String) -> String {
         BinOp::Div => {
             if is_literal_zero(&r) {
                 "0.0".to_string()
-            } else {
+            } else if is_nonzero_literal(&r) {
                 paren(format!("{l} / {r}"))
+            } else {
+                format!("_eel_div({l}, {r})")
             }
         }
         BinOp::Mod => {
             if is_literal_zero(&r) {
                 "0.0".to_string()
-            } else {
+            } else if is_nonzero_literal(&r) {
                 paren(format!("{l} % {r}"))
+            } else {
+                format!("_eel_mod({l}, {r})")
             }
         }
         BinOp::Eq => bool_num(format!("{l} == {r}")),
@@ -565,11 +604,18 @@ fn call(name: &str, args: &[Expr]) -> Result<String, GenError> {
     }
 
     match key.as_str() {
-        "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sqrt" | "exp" | "floor" | "sign"
-        | "abs" => {
+        "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "floor" | "sign" | "abs" => {
             if let Some(a0) = args.first() {
                 let a = expr(a0)?;
                 write!(out, "{key}({a})").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
+        }
+        "sqrt" => {
+            if let Some(a0) = args.first() {
+                let a = expr(a0)?;
+                write!(out, "sqrt(abs({a}))").unwrap();
             } else {
                 write!(out, "0.0").unwrap();
             }
@@ -648,7 +694,11 @@ fn call(name: &str, args: &[Expr]) -> Result<String, GenError> {
             }
         }
         "mod" => binary_builtin!(|a, b| format!(
-            "f32(i32(round({a})) % select(1, i32(round({b})), i32(round({b})) == 0))"
+            // Guarded divisor: round(b), or 1 when that is 0. NOTE the select
+            // order — select(false_value, true_value, cond) — which was once
+            // inverted here (always dividing by 1), deadening beat-detector
+            // families like MilkDrop2077.0009 on the GPU path.
+            "f32(i32(_eel_round({a})) % select(i32(_eel_round({b})), 1, i32(_eel_round({b})) == 0))"
         )),
         "bnot" => {
             if let Some(a0) = args.first() {
@@ -821,9 +871,7 @@ fn render_assign_stmt(
                 counter,
             );
         }
-        if (cname.eq_ignore_ascii_case("loop") || cname.eq_ignore_ascii_case("while"))
-            && args.len() >= 2
-        {
+        if is_loop_or_while(cname, args) {
             // Real bounded WGSL loop storing the final iteration's tail value.
             return render_loop_call_global(cname, args, Some(&target), out, counter);
         }
@@ -881,12 +929,36 @@ fn render_branch_body(
     for item in &items[..items.len() - 1] {
         render_discard_global(item, out, counter)?;
     }
-    let tail_val = match &items[items.len() - 1] {
-        Expr::Assign(n, v) => {
-            let r = expr_hoisted_global(v, out, counter)?;
-            out.push(format!("{} = {};", var_ref(n), r));
-            r
+    let tail = &items[items.len() - 1];
+    match tail {
+        Expr::Block(subs) => return render_branch_body(subs, sink, out, counter),
+        Expr::Call(name, args) if is_exec_name(name) && !args.is_empty() => {
+            return render_branch_body(args, sink, out, counter);
         }
+        Expr::Call(name, args) if name.eq_ignore_ascii_case("if") && args.len() >= 2 => {
+            let else_items = args.get(2).map(branch_items);
+            return render_if_stmt(
+                &args[0],
+                branch_items(&args[1]),
+                else_items,
+                sink,
+                out,
+                counter,
+            );
+        }
+        Expr::Call(name, args) if is_loop_or_while(name, args) => {
+            return render_loop_call_global(name, args, sink, out, counter);
+        }
+        Expr::Assign(n, v) => {
+            render_assign_stmt(n, v, out, counter)?;
+            if let Some(t) = sink {
+                out.push(format!("    {t} = {};", var_ref(n)));
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+    let tail_val = match tail {
         // `assign(var, v)` keeps its variable store in tail position; the
         // buffer-less module family stubs megabuf-target stores. The value
         // is evaluated once into a temp (store + tail share it).
@@ -916,9 +988,9 @@ fn render_branch_body(
     Ok(())
 }
 
-/// Emit a REAL bounded WGSL loop for `loop(count, body)` / `while(cond, body)`
-/// (global `vars.*` family). Semantics mirror [`nseel2::Interpreter`] — see
-/// [`render_loop_call_local`].
+/// Emit a REAL bounded WGSL loop for `loop(count, body)`, 1-arg `while(body)`,
+/// or 2-arg `while(cond, body)` (global `vars.*` family). Semantics mirror
+/// [`nseel2::Interpreter`] — see [`render_loop_call_local`].
 fn render_loop_call_global(
     kind: &str,
     args: &[Expr],
@@ -929,11 +1001,11 @@ fn render_loop_call_global(
     let k = *counter;
     *counter += 1;
     let cap = nseel2::MAX_LOOP_ITERATIONS;
-    let items = branch_items(&args[1]);
     let value_sink = sink.map(|_| format!("_lv{k}"));
     out.push("{".to_string());
     match kind.to_ascii_lowercase().as_str() {
         "loop" => {
+            let items = branch_items(&args[1]);
             let n = expr(&args[0])?;
             out.push(format!("    let _ln{k} = {n};"));
             out.push(format!(
@@ -949,26 +1021,46 @@ fn render_loop_call_global(
             out.push(format!("        _li{k} = _li{k} + 1u;"));
             out.push("    }".to_string());
         }
+        _ if args.len() == 1 => {
+            // 1-arg `while(body)` (commonly `while(exec2(stmts, cond))`):
+            // evaluate `body` each iteration and keep looping while result > 0.
+            let wc = format!("_wc{k}");
+            out.push(format!("    var _li{k}: u32 = 0u;"));
+            out.push(format!("    var {wc}: f32 = 0.0;"));
+            if value_sink.is_some() {
+                out.push(format!("    var _lv{k}: f32 = 0.0;"));
+            }
+            out.push("    loop {".to_string());
+            render_branch_body(branch_items(&args[0]), Some(&wc), out, counter)?;
+            if value_sink.is_some() {
+                out.push(format!("        _lv{k} = {wc};"));
+            }
+            out.push(format!("        if (!({wc} > 0.0)) {{ break; }}"));
+            out.push(format!("        _li{k} = _li{k} + 1u;"));
+            out.push(format!("        if (_li{k} >= {cap}u) {{ break; }}"));
+            out.push("    }".to_string());
+        }
         _ => {
-            // `while`: condition text is embedded in the loop so it
-            // re-evaluates every iteration, exactly like the interpreter.
+            // 2-arg `while(cond, body)`: condition text is embedded in the loop
+            // so it re-evaluates every iteration, exactly like the interpreter.
+            let items = branch_items(&args[1]);
             let cond = expr(&args[0])?;
             out.push(format!("    var _li{k}: u32 = 0u;"));
             if value_sink.is_some() {
                 out.push(format!("    var _lv{k}: f32 = 0.0;"));
             }
             out.push("    loop {".to_string());
-            out.push(format!("        if ({cond} <= 0.0) {{ break; }}"));
+            out.push(format!("        if (!({cond} > 0.0)) {{ break; }}"));
             render_branch_body(items, value_sink.as_deref(), out, counter)?;
             out.push(format!("        _li{k} = _li{k} + 1u;"));
             out.push(format!("        if (_li{k} >= {cap}u) {{ break; }}"));
             out.push("    }".to_string());
         }
     }
-    out.push("}".to_string());
     if let Some(t) = sink {
-        out.push(format!("{t} = _lv{k};"));
+        out.push(format!("    {t} = _lv{k};"));
     }
+    out.push("}".to_string());
     Ok(())
 }
 
@@ -985,10 +1077,7 @@ fn hoist_deep_loops_global(
     counter: &mut usize,
 ) -> Result<Expr, GenError> {
     match expr {
-        Expr::Call(name, args)
-            if (name.eq_ignore_ascii_case("loop") || name.eq_ignore_ascii_case("while"))
-                && args.len() >= 2 =>
-        {
+        Expr::Call(name, args) if is_loop_or_while(name, args) => {
             // Deep loop — hoist to a real bounded loop.
             let temp = format!("_hoist_{}", *counter);
             *counter += 1;
@@ -1081,11 +1170,14 @@ fn render_discard_global(
                 counter,
             )
         }
-        Expr::Call(name, args)
-            if (name.eq_ignore_ascii_case("loop") || name.eq_ignore_ascii_case("while"))
-                && args.len() >= 2 =>
-        {
+        Expr::Call(name, args) if is_loop_or_while(name, args) => {
             render_loop_call_global(name, args, None, out, counter)
+        }
+        Expr::Call(name, args) if is_exec_name(name) && !args.is_empty() => {
+            for a in args {
+                render_discard_global(a, out, counter)?;
+            }
+            Ok(())
         }
         // `assign(var, v)` keeps its variable store mid-body; megabuf-target
         // forms stay value-only stubs in this buffer-less module family.
@@ -1140,10 +1232,7 @@ fn render_stmt_list(
                     counter,
                 )?;
             }
-            Stmt::Expr(Expr::Call(name, args))
-                if (name.eq_ignore_ascii_case("loop") || name.eq_ignore_ascii_case("while"))
-                    && args.len() >= 2 =>
-            {
+            Stmt::Expr(Expr::Call(name, args)) if is_loop_or_while(name, args) => {
                 // REAL bounded WGSL loop (CPU Interpreter iteration parity).
                 render_loop_call_global(name, args, None, out, counter)?;
             }
@@ -1172,21 +1261,11 @@ fn render_stmt_list(
                     _ => return Err(GenError::NestedAssignment),
                 }
             }
-            // exec2..5: evaluate earlier arguments as statements so their
-            // stores take effect; yield the last.
-            Stmt::Expr(Expr::Call(name, args))
-                if matches!(
-                    name.to_ascii_lowercase().as_str(),
-                    "exec2" | "exec3" | "exec4" | "exec5"
-                ) && args.len() >= 2 =>
-            {
-                for a in &args[..args.len() - 1] {
+            // exec2..5: evaluate every argument as a statement so stores take effect.
+            Stmt::Expr(Expr::Call(name, args)) if is_exec_name(name) && !args.is_empty() => {
+                for a in args {
                     render_discard_global(a, out, counter)?;
                 }
-                let v = expr_hoisted_global(&args[args.len() - 1], out, counter)?;
-                let k = *counter;
-                *counter += 1;
-                out.push(format!("let _t{k} = {v};"));
             }
             Stmt::Expr(other) => {
                 // WGSL has no bare-expression statements; discard via a `let`.
@@ -1289,7 +1368,32 @@ fn qvar_index(name: &str) -> Option<usize> {
     None
 }
 
+std::thread_local! {
+    /// True while lowering compute kernels whose `_gm` buffer is `read_write`
+    /// (`per_frame`, `per_vertex`, `shape_exec`, `wave_exec`), so `reg00..reg99`
+    /// compile directly to `_gm[MEGABUF_SLOTS + idx]`. False in read-only
+    /// fragment passes (`per_pixel`).
+    static LIVE_REGS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn with_live_regs<T>(live: bool, f: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            LIVE_REGS.with(|c| c.set(self.0));
+        }
+    }
+    let prev = LIVE_REGS.with(|c| c.replace(live));
+    let _guard = Reset(prev);
+    f()
+}
+
 fn canonical_var_name(name: &str) -> String {
+    if LIVE_REGS.with(|c| c.get())
+        && let Some(idx) = nseel2::reg_index(name)
+    {
+        return format!("_gm[{}u]", nseel2::MEGABUF_SLOTS + idx);
+    }
     let lower = name.to_ascii_lowercase();
     if let Some(idx) = qvar_index(name) {
         return format!("q{}", idx + 1);
@@ -1353,11 +1457,18 @@ fn call_local(name: &str, args: &[Expr]) -> Result<String, GenError> {
     }
 
     match key.as_str() {
-        "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sqrt" | "exp" | "floor" | "sign"
-        | "abs" => {
+        "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "floor" | "sign" | "abs" => {
             if let Some(a0) = args.first() {
                 let a = expr_local(a0)?;
                 write!(out, "{key}({a})").unwrap();
+            } else {
+                write!(out, "0.0").unwrap();
+            }
+        }
+        "sqrt" => {
+            if let Some(a0) = args.first() {
+                let a = expr_local(a0)?;
+                write!(out, "sqrt(abs({a}))").unwrap();
             } else {
                 write!(out, "0.0").unwrap();
             }
@@ -1421,7 +1532,11 @@ fn call_local(name: &str, args: &[Expr]) -> Result<String, GenError> {
             }
         }
         "mod" => binary_builtin!(|a, b| format!(
-            "f32(i32(round({a})) % select(1, i32(round({b})), i32(round({b})) == 0))"
+            // Guarded divisor: round(b), or 1 when that is 0. NOTE the select
+            // order — select(false_value, true_value, cond) — which was once
+            // inverted here (always dividing by 1), deadening beat-detector
+            // families like MilkDrop2077.0009 on the GPU path.
+            "f32(i32(_eel_round({a})) % select(i32(_eel_round({b})), 1, i32(_eel_round({b})) == 0))"
         )),
         "bnot" => {
             if let Some(a0) = args.first() {
@@ -1540,11 +1655,9 @@ fn render_assign_stmt_local(
                 counter,
             );
         }
-        // `x = loop(n, a; b)` / `x = while(c, a; b)` lower to real bounded
-        // WGSL loops storing the final iteration's tail value.
-        if (cname.eq_ignore_ascii_case("loop") || cname.eq_ignore_ascii_case("while"))
-            && args.len() >= 2
-        {
+        // `x = loop(n, a; b)` / `x = while(c, a; b)` / `x = while(body)` lower
+        // to real bounded WGSL loops storing the final iteration's tail value.
+        if is_loop_or_while(cname, args) {
             return render_loop_call_local(cname, args, Some(&target), out, counter);
         }
     }
@@ -1560,9 +1673,26 @@ fn render_assign_stmt_local(
     }
 }
 
-/// True when any argument is a `;`-block (needs branch-form lowering).
+/// True when any argument has side effects or `;`-blocks and needs branch-form
+/// lowering (`if { ... } else { ... }`) instead of `select(...)`.
 fn args_contain_block(args: &[Expr]) -> bool {
-    args.iter().any(|a| matches!(a, Expr::Block(_)))
+    fn has_effect(e: &Expr) -> bool {
+        match e {
+            Expr::Block(_) | Expr::Assign(_, _) | Expr::MegabufWrite { .. } => true,
+            Expr::Call(name, cargs) => {
+                is_exec_name(name)
+                    || is_loop_or_while(name, cargs)
+                    || name.eq_ignore_ascii_case("assign")
+                    || name.eq_ignore_ascii_case("assign_megabuf")
+                    || name.eq_ignore_ascii_case("assign_gmegabuf")
+                    || cargs.iter().any(has_effect)
+            }
+            Expr::Unary(_, inner) => has_effect(inner),
+            Expr::Binary(_, l, r) => has_effect(l) || has_effect(r),
+            Expr::Num(_) | Expr::Var(_) => false,
+        }
+    }
+    args.iter().any(has_effect)
 }
 
 /// The statements of one `if` branch: a Block's items, or the single expr.
@@ -1618,12 +1748,58 @@ fn render_branch_body_local(
     for item in &items[..items.len() - 1] {
         render_expr_discard_local(item, out, counter)?;
     }
-    let tail_val = match &items[items.len() - 1] {
-        Expr::Assign(n, v) => {
-            let r = expr_hoisted_local(v, out, counter)?;
-            out.push(format!("{} = {};", canonical_var_name(n), r));
-            r
+    let tail = &items[items.len() - 1];
+    match tail {
+        Expr::Block(subs) => return render_branch_body_local(subs, sink, out, counter),
+        Expr::Call(name, args) if is_exec_name(name) && !args.is_empty() => {
+            return render_branch_body_local(args, sink, out, counter);
         }
+        Expr::Call(name, args) if name.eq_ignore_ascii_case("if") && args.len() >= 2 => {
+            let else_items = args.get(2).map(branch_items);
+            return render_if_stmt_local(
+                &args[0],
+                branch_items(&args[1]),
+                else_items,
+                sink,
+                out,
+                counter,
+            );
+        }
+        Expr::Call(name, args) if is_loop_or_while(name, args) => {
+            return render_loop_call_local(name, args, sink, out, counter);
+        }
+        Expr::Assign(n, v) => {
+            render_assign_stmt_local(n, v, out, counter)?;
+            if let Some(t) = sink {
+                out.push(format!("    {t} = {};", canonical_var_name(n)));
+            }
+            return Ok(());
+        }
+        Expr::MegabufWrite {
+            buffer,
+            index,
+            value,
+        } => {
+            let i = expr_hoisted_local(index, out, counter)?;
+            let v = expr_hoisted_local(value, out, counter)?;
+            let k = *counter;
+            *counter += 1;
+            out.push(format!("let _sv{k} = {v};"));
+            let buf =
+                if buffer.eq_ignore_ascii_case("gmegabuf") || buffer.eq_ignore_ascii_case("gmem") {
+                    "_gm"
+                } else {
+                    "_mb"
+                };
+            out.push(format!("{buf}[_mb_idx({i})] = _sv{k};"));
+            if let Some(t) = sink {
+                out.push(format!("    {t} = _sv{k};"));
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+    let tail_val = match tail {
         // Store builtins keep their effect in tail position too (a loop or
         // branch body may BE a single store call). The value expression is
         // evaluated exactly ONCE at runtime — into a temp that both the
@@ -1722,11 +1898,11 @@ fn render_loop_call_local(
     let k = *counter;
     *counter += 1;
     let cap = nseel2::MAX_LOOP_ITERATIONS;
-    let items = branch_items(&args[1]);
     let value_sink = sink.map(|_| format!("_lv{k}"));
     out.push("{".to_string());
     match kind.to_ascii_lowercase().as_str() {
         "loop" => {
+            let items = branch_items(&args[1]);
             let n = expr_local(&args[0])?;
             out.push(format!("    let _ln{k} = {n};"));
             out.push(format!(
@@ -1742,26 +1918,44 @@ fn render_loop_call_local(
             out.push(format!("        _li{k} = _li{k} + 1u;"));
             out.push("    }".to_string());
         }
+        _ if args.len() == 1 => {
+            // 1-arg `while(body)` (commonly `while(exec2(stmts, cond))`).
+            let wc = format!("_wc{k}");
+            out.push(format!("    var _li{k}: u32 = 0u;"));
+            out.push(format!("    var {wc}: f32 = 0.0;"));
+            if value_sink.is_some() {
+                out.push(format!("    var _lv{k}: f32 = 0.0;"));
+            }
+            out.push("    loop {".to_string());
+            render_branch_body_local(branch_items(&args[0]), Some(&wc), out, counter)?;
+            if value_sink.is_some() {
+                out.push(format!("        _lv{k} = {wc};"));
+            }
+            out.push(format!("        if (!({wc} > 0.0)) {{ break; }}"));
+            out.push(format!("        _li{k} = _li{k} + 1u;"));
+            out.push(format!("        if (_li{k} >= {cap}u) {{ break; }}"));
+            out.push("    }".to_string());
+        }
         _ => {
-            // `while`: condition text is embedded in the loop so it
-            // re-evaluates every iteration, exactly like the interpreter.
+            // 2-arg `while(cond, body)`.
+            let items = branch_items(&args[1]);
             let cond = expr_local(&args[0])?;
             out.push(format!("    var _li{k}: u32 = 0u;"));
             if value_sink.is_some() {
                 out.push(format!("    var _lv{k}: f32 = 0.0;"));
             }
             out.push("    loop {".to_string());
-            out.push(format!("        if ({cond} <= 0.0) {{ break; }}"));
+            out.push(format!("        if (!({cond} > 0.0)) {{ break; }}"));
             render_branch_body_local(items, value_sink.as_deref(), out, counter)?;
             out.push(format!("        _li{k} = _li{k} + 1u;"));
             out.push(format!("        if (_li{k} >= {cap}u) {{ break; }}"));
             out.push("    }".to_string());
         }
     }
-    out.push("}".to_string());
     if let Some(t) = sink {
-        out.push(format!("{t} = _lv{k};"));
+        out.push(format!("    {t} = _lv{k};"));
     }
+    out.push("}".to_string());
     Ok(())
 }
 
@@ -1771,10 +1965,7 @@ fn hoist_deep_loops_local(
     counter: &mut usize,
 ) -> Result<Expr, GenError> {
     match expr {
-        Expr::Call(name, args)
-            if (name.eq_ignore_ascii_case("loop") || name.eq_ignore_ascii_case("while"))
-                && args.len() >= 2 =>
-        {
+        Expr::Call(name, args) if is_loop_or_while(name, args) => {
             let temp = format!("_hoist_{}", *counter);
             *counter += 1;
             out.push(format!("var {temp}: f32 = 0.0;"));
@@ -1853,6 +2044,11 @@ fn render_expr_discard_local(
             }
             Ok(())
         }
+        Expr::MegabufWrite {
+            buffer,
+            index,
+            value,
+        } => render_megabuf_write_local(buffer, index, value, true, out, counter),
         // Nested control flow keeps its semantics inside loop/branch bodies.
         Expr::Call(name, args) if name.eq_ignore_ascii_case("if") && args.len() >= 2 => {
             let else_items = args.get(2).map(branch_items);
@@ -1865,11 +2061,14 @@ fn render_expr_discard_local(
                 counter,
             )
         }
-        Expr::Call(name, args)
-            if (name.eq_ignore_ascii_case("loop") || name.eq_ignore_ascii_case("while"))
-                && args.len() >= 2 =>
-        {
+        Expr::Call(name, args) if is_loop_or_while(name, args) => {
             render_loop_call_local(name, args, None, out, counter)
+        }
+        Expr::Call(name, args) if is_exec_name(name) && !args.is_empty() => {
+            for a in args {
+                render_expr_discard_local(a, out, counter)?;
+            }
+            Ok(())
         }
         // Store builtins keep their stores mid-body.
         Expr::Call(name, args)
@@ -1933,10 +2132,7 @@ fn render_stmt_list_local(
             }
             // Statement-level loop/while: REAL bounded WGSL loops (CPU
             // `Interpreter` iteration parity).
-            Stmt::Expr(Expr::Call(name, args))
-                if (name.eq_ignore_ascii_case("loop") || name.eq_ignore_ascii_case("while"))
-                    && args.len() >= 2 =>
-            {
+            Stmt::Expr(Expr::Call(name, args)) if is_loop_or_while(name, args) => {
                 render_loop_call_local(name, args, None, out, counter)?;
             }
             // Statement-level `assign(target, value)` stores for real.
@@ -1945,21 +2141,11 @@ fn render_stmt_list_local(
             {
                 render_assign_call_local(&args[0], &args[1], megabuf_buffers, out, counter)?;
             }
-            // exec2..5 evaluate every argument and yield the last: emit the
-            // earlier arguments as statements so their stores take effect.
-            Stmt::Expr(Expr::Call(name, args))
-                if matches!(
-                    name.to_ascii_lowercase().as_str(),
-                    "exec2" | "exec3" | "exec4" | "exec5"
-                ) && args.len() >= 2 =>
-            {
-                for a in &args[..args.len() - 1] {
+            // exec2..5: evaluate every argument as a statement so stores take effect.
+            Stmt::Expr(Expr::Call(name, args)) if is_exec_name(name) && !args.is_empty() => {
+                for a in args {
                     render_expr_discard_local(a, out, counter)?;
                 }
-                let v = expr_hoisted_local(&args[args.len() - 1], out, counter)?;
-                let k = *counter;
-                *counter += 1;
-                out.push(format!("let _t{k} = {v};"));
             }
             Stmt::Expr(other) => {
                 let v = expr_hoisted_local(other, out, counter)?;
@@ -2122,23 +2308,41 @@ pub fn render_per_pixel_contract_wgsl(program: &Program) -> Result<String, GenEr
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(25) var<storage, read_write> q_vars: array<f32, 44>;
 
-// RNG + megabuffer helpers. The per-pixel pass declares no buffer bindings,
-// so its reads are zero-stubs; writes degrade to value discards.
+// Megabuffer bindings (contract 27/28, fragment-stage read-only view of
+// the same buffers the compute passes share). Hosts bind the per-frame
+// compute pass's `_mb`/`_gm` buffers here so per-pixel reads observe
+// post-per-frame values instead of the historical zero-stubs.
+@group(0) @binding(27) var<storage, read> _mb: array<f32>;
+@group(0) @binding(28) var<storage, read> _gm: array<f32>;
+
+// RNG state. Per-pixel megabuf WRITES degrade to value discards
+// (thousands of fragment invocations race with no defined order —
+// matching MilkDrop reference behavior); READS below are live.
 var<private> _rng_state: u32 = 0u;
 fn _rand_next() -> f32 {
     _rng_state = _rng_state * 747796405u + 2891336453u;
     let w = ((_rng_state >> ((_rng_state >> 28u) + 4u)) ^ _rng_state);
     return f32(w & 0xffffffu) / 16777216.0;
 }
-fn _mb_read(_i: f32) -> f32 {
-    return 0.0;
-}
-fn _gm_read(_i: f32) -> f32 {
-    return 0.0;
-}
 "#,
     );
-    out.push_str(EEL_POW_FN);
+    out.push_str(&format!(
+        r#"fn _mb_idx(i: f32) -> u32 {{
+    // {slots} slots — must match nseel2::MEGABUF_SLOTS so CPU and GPU megabuf
+    // accesses clamp identically.
+    return u32(clamp(i32(floor(i + 0.5)), 0, {max_idx}));
+}}
+fn _mb_read(i: f32) -> f32 {{
+    return _mb[_mb_idx(i)];
+}}
+fn _gm_read(i: f32) -> f32 {{
+    return _gm[_mb_idx(i)];
+}}
+"#,
+        slots = nseel2::MEGABUF_SLOTS,
+        max_idx = nseel2::MEGABUF_SLOTS - 1,
+    ));
+    out.push_str(EEL_MATH_PRELUDE);
     out.push('\n');
 
     out.push_str(
@@ -2234,13 +2438,22 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         }
         let sanitized = sanitize(var_name);
         if declared_locals.insert(sanitized.clone()) {
-            let _ = writeln!(out, "    var {sanitized}: f32 = 0.0;");
+            if let Some(r) = nseel2::reg_index(var_name) {
+                let _ = writeln!(
+                    out,
+                    "    var {sanitized}: f32 = _gm[{}u];",
+                    nseel2::MEGABUF_SLOTS + r
+                );
+            } else {
+                let _ = writeln!(out, "    var {sanitized}: f32 = 0.0;");
+            }
         }
     }
 
     let mut stmts = Vec::new();
     let mut counter = 0usize;
-    // Per-pixel module: no megabuffer bindings, so writes degrade.
+    // Per-pixel megabuf WRITES degrade to value discards (fragment invocations
+    // race); reads are live through bindings 27/28 (see the prelude).
     render_stmt_list_local(&program.0, &mut stmts, &mut counter, false)?;
     out.push('\n');
     for s in stmts {
@@ -2286,8 +2499,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 /// 4. writes `q1..q32` + `dx,dy,cx,cy,sx,sy,warp,zoom,rot` back.
 ///
 /// Megabuffers are live here: bindings 27 (`megabuf`, per-instance) and 28
-/// (`gmegabuf`, global) expose 16384-slot storage each, with the same
-/// round/clamp indexing as the engine. `rand()` draws from a PCG-style hash
+/// (`gmegabuf`, global) expose `nseel2::MEGABUF_SLOTS` slots of storage each,
+/// with the same round/clamp indexing as the engine. `rand()` draws from a PCG-style hash
 /// seeded from `rand_frame` — the SAME algorithm and seeding convention as
 /// `nseel2::PcgRand` on the CPU, so hosts that seed the engine with the
 /// packed `rand_frame` words (`MathEngine::reseed_rand`) get bit-identical
@@ -2300,7 +2513,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 /// only deep-expression loop forms still evaluate their body once.
 /// Names re-seeded by the environment every dispatch in the per-frame
 /// module (timing/audio/aspect/warp params). Never persistent state.
-const PER_FRAME_PREDEF: &[&str] = &[
+/// Environment-seeded names inside the per-frame module: live host inputs
+/// plus the nine warp params. The emitter reads these from uniforms/Q, never
+/// from baked seeds — the l-viz facade must therefore NOT overwrite their
+/// seed values with per-frame-init results (the CPU engine re-seeds them
+/// every dispatch too).
+pub const PER_FRAME_PREDEF: &[&str] = &[
     "time",
     "fps",
     "frame",
@@ -2336,7 +2554,8 @@ const PER_FRAME_PREDEF: &[&str] = &[
 ];
 
 /// Additional environment names inside the folded per-vertex exec.
-const PER_VERTEX_PREDEF: &[&str] = &["x", "y", "rad", "ang"];
+/// Same contract as [`PER_FRAME_PREDEF`]: never baked from init results.
+pub const PER_VERTEX_PREDEF: &[&str] = &["x", "y", "rad", "ang"];
 
 /// Derive the persistent per-frame state variables: user names that the
 /// per-frame or per-vertex program ASSIGNS and that are not standard
@@ -2358,7 +2577,7 @@ pub fn derive_frame_state_vars(
         let lower = name.to_ascii_lowercase();
         let std = PER_FRAME_PREDEF.contains(&lower.as_str())
             || PER_VERTEX_PREDEF.contains(&lower.as_str());
-        if std || qvar_index(&name).is_some() {
+        if std || qvar_index(&name).is_some() || nseel2::reg_index(&name).is_some() {
             continue;
         }
         let sanitized = sanitize(&lower);
@@ -2434,8 +2653,15 @@ pub fn render_per_frame_and_vertex_contract_wgsl(
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(25) var<storage, read_write> q_vars: array<f32, 44>;
 // Megabuffer storage (contract extension): per-instance @27, global @28.
-@group(0) @binding(27) var<storage, read_write> _mb: array<f32, 16384>;
-@group(0) @binding(28) var<storage, read_write> _gm: array<f32, 16384>;
+"#,
+    );
+    out.push_str(&format!(
+        "@group(0) @binding(27) var<storage, read_write> _mb: array<f32, {slots}>;\n@group(0) @binding(28) var<storage, read_write> _gm: array<f32, {gm_slots}>;\n",
+        slots = nseel2::MEGABUF_SLOTS,
+        gm_slots = nseel2::GMEGABUF_TOTAL_SLOTS,
+    ));
+    out.push_str(
+        r#"
 
 var<private> _rng_state: u32 = 0u;
 fn _rand_next() -> f32 {
@@ -2449,13 +2675,18 @@ fn _mb_read(i: f32) -> f32 {
 fn _gm_read(i: f32) -> f32 {
     return _gm[_mb_idx(i)];
 }
-fn _mb_idx(i: f32) -> u32 {
-    // 16384 slots — must match nseel2::MEGABUF_SLOTS so CPU and GPU megabuf
-    // accesses clamp identically.
-    return u32(clamp(i32(floor(i + 0.5)), 0, 16383));
-}
 "#,
     );
+    out.push_str(&format!(
+        r#"fn _mb_idx(i: f32) -> u32 {{
+    // {slots} slots — must match nseel2::MEGABUF_SLOTS so CPU and GPU megabuf
+    // accesses clamp identically.
+    return u32(clamp(i32(floor(i + 0.5)), 0, {max_idx}));
+}}
+"#,
+        slots = nseel2::MEGABUF_SLOTS,
+        max_idx = nseel2::MEGABUF_SLOTS - 1,
+    ));
     if !frame_state.is_empty() {
         out.push_str(
             "// Persistent per-frame user state (contract extension): loaded\n// before the program and stored back after it, mirroring the CPU\n// engine's context scope across frames.\n@group(0) @binding(34) var<storage, read_write> frame_state: array<f32>;\n",
@@ -2468,7 +2699,7 @@ fn _mb_idx(i: f32) -> u32 {
         // at byte offset 256 (= float 64) so indices start at zero.
         out.push_str("@group(0) @binding(35) var<storage, read_write> warp_field: array<f32>;\n");
     }
-    out.push_str(EEL_POW_FN);
+    out.push_str(EEL_MATH_PRELUDE);
 
     // Per-vertex exec (center-vertex semantics), defined before cs_main and
     // invoked after the per-frame results are stored below.
@@ -2556,7 +2787,10 @@ fn cs_main() {
     let mut declared_locals = BTreeSet::new();
     for var_name in &all_vars {
         let lower = var_name.to_ascii_lowercase();
-        if predefined.contains(lower.as_str()) || qvar_index(var_name).is_some() {
+        if predefined.contains(lower.as_str())
+            || qvar_index(var_name).is_some()
+            || nseel2::reg_index(var_name).is_some()
+        {
             continue;
         }
         let sanitized = sanitize(var_name);
@@ -2572,8 +2806,10 @@ fn cs_main() {
 
     let mut stmts = Vec::new();
     let mut counter = 0usize;
-    // Per-frame module: megabuffer bindings are live.
-    render_stmt_list_local(&per_frame.0, &mut stmts, &mut counter, true)?;
+    // Per-frame module: megabuffer & reg00..reg99 bindings are live.
+    with_live_regs(true, || {
+        render_stmt_list_local(&per_frame.0, &mut stmts, &mut counter, true)
+    })?;
     out.push('\n');
     for s in stmts {
         let _ = writeln!(out, "    {s}");
@@ -2645,7 +2881,9 @@ fn render_per_vertex_exec_fn(
     f.push_str(
         r#"var<private> _pv_nine: array<f32, 9>;
 
-fn _per_vertex_run(x: f32, y: f32) {
+fn _per_vertex_run(_pv_x: f32, _pv_y: f32) {
+    var x = _pv_x;
+    var y = _pv_y;
     let w_pv = max(uniforms.resolution.x, 1.0);
     let h_pv = max(uniforms.resolution.y, 1.0);
     var aspectx = min(h_pv / w_pv, 1.0);
@@ -2699,7 +2937,10 @@ fn _per_vertex_run(x: f32, y: f32) {
     pv_predefined.extend(PER_VERTEX_PREDEF.iter().copied());
     let mut pv_declared = BTreeSet::new();
     for var_name in referenced_variables(pv_prog) {
-        if qvar_index(&var_name).is_some() || pv_predefined.contains(var_name.as_str()) {
+        if qvar_index(&var_name).is_some()
+            || nseel2::reg_index(&var_name).is_some()
+            || pv_predefined.contains(var_name.as_str())
+        {
             continue;
         }
         let sanitized = sanitize(&var_name);
@@ -2714,8 +2955,10 @@ fn _per_vertex_run(x: f32, y: f32) {
 
     let mut stmts = Vec::new();
     let mut counter = 0usize;
-    // Megabuffer bindings are live in this module.
-    render_stmt_list_local(&pv_prog.0, &mut stmts, &mut counter, true)?;
+    // Megabuffer & reg00..reg99 bindings are live in this module.
+    with_live_regs(true, || {
+        render_stmt_list_local(&pv_prog.0, &mut stmts, &mut counter, true)
+    })?;
     for st in &stmts {
         let _ = writeln!(f, "    {st}");
     }
@@ -2750,12 +2993,21 @@ fn _per_vertex_field_fill() {
         for (var i: u32 = 0u; i < 32u; i++) {
             let fxn = f32(i) / 31.0;
             _per_vertex_run(fxn, fy);
-            let fl_x = _pv_nine[0]
-                + (fxn - _pv_nine[2]) * (_pv_nine[7] - 1.0)
-                - (fy - _pv_nine[3]) * _pv_nine[8];
-            let fl_y = _pv_nine[1]
-                + (fy - _pv_nine[3]) * (_pv_nine[7] - 1.0)
-                + (fxn - _pv_nine[2]) * _pv_nine[8];
+            let tw_x = fxn - _pv_nine[2];
+            let tw_y = fy - _pv_nine[3];
+            let tc = cos(_pv_nine[8]);
+            let ts = sin(_pv_nine[8]);
+            let trot_x = tw_x * tc - tw_y * ts;
+            let trot_y = tw_x * ts + tw_y * tc;
+            let z = max(_pv_nine[7], 0.001);
+            var tzoom_x = trot_x / z;
+            var tzoom_y = trot_y / z;
+            if (_pv_nine[4] != 0.0) { tzoom_x /= _pv_nine[4]; }
+            if (_pv_nine[5] != 0.0) { tzoom_y /= _pv_nine[5]; }
+            let uv_new_x = tzoom_x + _pv_nine[2] - _pv_nine[0];
+            let uv_new_y = tzoom_y + _pv_nine[3] + _pv_nine[1];
+            let fl_x = fxn - uv_new_x;
+            let fl_y = fy - uv_new_y;
             warp_field[(j * 32u + i) * 2u] = fl_x;
             warp_field[(j * 32u + i) * 2u + 1u] = fl_y;
         }
@@ -2786,7 +3038,9 @@ pub struct ShapeGpuSpec<'a> {
     /// is NOT persisted state. Must not intersect `state_vars`.
     pub seeds: &'a [(String, f64)],
     /// Variables persisted across frames, in a stable order. Layout in the
-    /// state buffer is `(shape block base) + instance * len + k`.
+    /// state buffer is `(shape block base) + k` — one block per slot,
+    /// shared across that slot's instances (they execute in plan order and
+    /// chain state, MilkDrop2/projectM parity).
     pub state_vars: &'a [String],
     /// Baked `textured` flag: selects UV emission and (host-side) the
     /// textured fill pipeline.
@@ -2821,10 +3075,17 @@ pub struct WaveGpuSpec<'a> {
 #[derive(Debug, Clone)]
 pub struct GeometryModuleInfo {
     pub wgsl: String,
-    /// Total f32 slots the state binding (@32) must provide — the persistent
-    /// per-(shape, instance) region followed by the per-wave region when
-    /// waves are emitted.
+    /// Total f32 slots the state binding (@32) must provide — one persistent
+    /// block per shape slot (shared across that slot's instances) followed
+    /// by the per-wave region when waves are emitted.
     pub state_slots: u32,
+    /// Buffer-indexed state variable layout, in emission order: shape blocks
+    /// first, then wave blocks. Hosts seed GPU state buffers from engine
+    /// init snapshots through this (`shape_init_value` / `wave_init_value`
+    /// with main-context-then-zero fallback, mirroring the engine's
+    /// chained-read rule). Indices with no entry (e.g. a wave's `.max(1)`
+    /// padding when it has no state vars) stay zero.
+    pub state_layout: Vec<GeomStateEntry>,
     /// Instances-per-shape stride reservation used for the state layout.
     pub max_instances_per_shape: u32,
     /// Whether any composed program assigns to a structure-bearing parameter
@@ -2839,6 +3100,24 @@ pub struct GeometryModuleInfo {
     pub custom_generators_covered: bool,
 }
 const GEOM_MAX_INSTANCES: u32 = 1024;
+
+/// One state-buffer slot's provenance: which engine init snapshot seeds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GeomStateOrigin {
+    /// Custom-shape user variable (`shape_init_value`).
+    Shape(u32),
+    /// Custom-wave user variable (`wave_init_value`).
+    Wave(u32),
+}
+
+/// A single state-buffer entry: absolute f32 index plus the variable it
+/// holds and where its init value comes from.
+#[derive(Debug, Clone)]
+pub struct GeomStateEntry {
+    pub index: u32,
+    pub origin: GeomStateOrigin,
+    pub var: String,
+}
 
 /// Render the P3 geometry compute module: per-shape execution functions
 /// driven by a CPU-authored draw plan.
@@ -2856,7 +3135,7 @@ const GEOM_MAX_INSTANCES: u32 = 1024;
 /// - 31 `geom_consts`: `array<f32>` — dynamic parameters the host uploads
 ///   post-per-frame. Layout:
 ///   `[0]=aspectx [1]=aspecty [2]=fwavescale [3]=resolution_w
-///   [4]=resolution_h [8..16)=t1..t8`; builtin wave block at
+///   [4]=resolution_h [5]=inv_aspectx [6]=inv_aspecty [8..16)=t1..t8`; builtin wave block at
 ///   `[16..40)`: nwavemode, wave_r/g/b/x/y, wave_a(fwavealpha),
 ///   mystery(fwavenwaveparam), bmaximizewavecolor, brighten(resolved),
 ///   badditive, bdots, bthick, bmodalpha, smoothing(clamped),
@@ -2868,7 +3147,7 @@ const GEOM_MAX_INSTANCES: u32 = 1024;
 ///   aliases this buffer as binding 35 at byte offset 256) and bilinearly
 ///   sampled by the motion-vector kernel — MilkDrop2 mesh propagation.
 /// - 32 `shape_state`: `array<f32>` — persistent variable storage laid out
-///   by this emitter (`state_slots`): per-(shape, instance) blocks first,
+///   by this emitter (`state_slots`): one shared block per shape slot,
 ///   then one block per wave.
 /// - 33 (waves or builtin wave): `wave_data: array<f32, 2048>` —
 ///   host-uploaded audio ([bins_l][bins_r][wave_l][wave_r]). Declared only
@@ -2936,9 +3215,15 @@ pub fn render_geometry_contract_wgsl(
     out.push_str(
         r#"@group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(25) var<storage, read_write> q_vars: array<f32, 44>;
-@group(0) @binding(27) var<storage, read_write> _mb: array<f32, 16384>;
-@group(0) @binding(28) var<storage, read_write> _gm: array<f32, 16384>;
-@group(0) @binding(29) var<storage, read_write> geom_vertices: array<f32>;
+"#,
+    );
+    out.push_str(&format!(
+        "@group(0) @binding(27) var<storage, read_write> _mb: array<f32, {slots}>;\n@group(0) @binding(28) var<storage, read_write> _gm: array<f32, {gm_slots}>;\n",
+        slots = nseel2::MEGABUF_SLOTS,
+        gm_slots = nseel2::GMEGABUF_TOTAL_SLOTS,
+    ));
+    out.push_str(
+        r#"@group(0) @binding(29) var<storage, read_write> geom_vertices: array<f32>;
 @group(0) @binding(30) var<storage, read_write> geom_plan: array<u32>;
 @group(0) @binding(31) var<storage, read_write> geom_consts: array<f32>;
 @group(0) @binding(32) var<storage, read_write> shape_state: array<f32>;
@@ -2970,14 +3255,31 @@ fn _mb_read(i: f32) -> f32 {
 fn _gm_read(i: f32) -> f32 {
     return _gm[_mb_idx(i)];
 }
-fn _mb_idx(i: f32) -> u32 {
-    // 16384 slots — must match nseel2::MEGABUF_SLOTS so CPU and GPU megabuf
+"#,
+    );
+    out.push_str(&format!(
+        r#"fn _mb_idx(i: f32) -> u32 {{
+    // {slots} slots — must match nseel2::MEGABUF_SLOTS so CPU and GPU megabuf
     // accesses clamp identically.
-    return u32(clamp(i32(floor(i + 0.5)), 0, 16383));
+    return u32(clamp(i32(floor(i + 0.5)), 0, {max_idx}));
+}}
+"#,
+        slots = nseel2::MEGABUF_SLOTS,
+        max_idx = nseel2::MEGABUF_SLOTS - 1,
+    ));
+    out.push_str(EEL_MATH_PRELUDE);
+    // NaN-vertex guard: the CPU engine scrubs non-finite assignment/div
+    // results to 0.0 while kernels emit raw arithmetic, so EEL q-divisions
+    // can land NaN positions in the vertex stream (mixed NaN/finite
+    // triangles rasterize as streaks). EEL-driven position sources are
+    // wrapped below; finite values pass through bit-identical (select keeps
+    // the golden-diff ≤1e-3 intact).
+    out.push_str(
+        r#"fn _finite_or(v: f32, fb: f32) -> f32 {
+    return select(fb, v, v == v && abs(v) <= 3.4028235e38);
 }
 "#,
     );
-    out.push_str(EEL_POW_FN);
 
     // Shared read-only inputs every exec function can see (the readonly set).
     const READONLY: &[(&str, &str)] = &[
@@ -2999,16 +3301,32 @@ fn _mb_idx(i: f32) -> u32 {
     ];
 
     let mut state_slots = 0u32;
+    let mut state_layout: Vec<GeomStateEntry> = Vec::new();
     let mut exec_fns = String::new();
     // Dispatch table body pieces
     let mut cases = String::new();
 
     for spec in shapes {
         let s = spec.slot;
-        // State layout for this shape
+        // State layout for this shape: ONE block shared across all instances
+        // of the slot (MilkDrop2/projectM parity — instances execute in plan
+        // order inside the single cs_main invocation, so each sees the
+        // previous instance's writes, exactly like the CPU engine's shared
+        // slot scope). Waves already use this layout; shapes were
+        // over-partitioned per instance, which pinned accumulators like
+        // 0002's mx/my instead of roaming/smearing them.
         let stride = spec.state_vars.len() as u32;
         let st_base = state_slots;
-        state_slots += stride * GEOM_MAX_INSTANCES;
+        // No `.max(1)`: a stateless shape reserves nothing (its base is
+        // never referenced — no load/store lines are emitted).
+        state_slots += stride;
+        for (k, sv) in spec.state_vars.iter().enumerate() {
+            state_layout.push(GeomStateEntry {
+                index: st_base + k as u32,
+                origin: GeomStateOrigin::Shape(s),
+                var: sv.clone(),
+            });
+        }
 
         let mut f = String::new();
         let _ = writeln!(
@@ -3022,15 +3340,15 @@ fn _mb_idx(i: f32) -> u32 {
         for (name, val) in spec.seeds {
             let _ = writeln!(f, "    var {} = {};", sanitize(name), fmt_f32(*val));
         }
-        // State vars declared + loaded
+        // State vars declared + loaded from the slot-shared block (see
+        // layout note above; `inst` only feeds the `instance` EEL var).
         for (k, sv) in spec.state_vars.iter().enumerate() {
             let _ = writeln!(f, "    var {} : f32;", sanitize(sv));
             let _ = writeln!(
                 f,
-                "    {n} = shape_state[{st_base}u + inst * {stride}u + {k}u];",
+                "    {n} = shape_state[{st_base}u + {k}u];",
                 n = sanitize(sv),
                 st_base = st_base,
-                stride = stride,
                 k = k,
             );
         }
@@ -3055,18 +3373,47 @@ fn _mb_idx(i: f32) -> u32 {
         // Program statements
         let mut stmts = Vec::new();
         let mut counter = 0usize;
-        render_stmt_list_local(&spec.program.0, &mut stmts, &mut counter, true)?;
+        with_live_regs(true, || {
+            render_stmt_list_local(&spec.program.0, &mut stmts, &mut counter, true)
+        })?;
         for st in &stmts {
             let _ = writeln!(f, "    {st}");
         }
+        // NaN-vertex guard (see prelude `_finite_or`): every shape position
+        // derives from x/y/rad/ang, so sanitizing the four sources covers
+        // the fan, border and thick-outline tails. Fallbacks mirror the CPU
+        // scrub-to-zero (x/y/rad collapse; ang is only a trig phase).
+        let _ = writeln!(
+            f,
+            "    {} = _finite_or({}, 0.0);",
+            sanitize("x"),
+            sanitize("x")
+        );
+        let _ = writeln!(
+            f,
+            "    {} = _finite_or({}, 0.0);",
+            sanitize("y"),
+            sanitize("y")
+        );
+        let _ = writeln!(
+            f,
+            "    {} = _finite_or({}, 0.0);",
+            sanitize("rad"),
+            sanitize("rad")
+        );
+        let _ = writeln!(
+            f,
+            "    {} = _finite_or({}, 0.0);",
+            sanitize("ang"),
+            sanitize("ang")
+        );
 
-        // Persist state vars
+        // Persist state vars to the slot-shared block.
         for (k, sv) in spec.state_vars.iter().enumerate() {
             let _ = writeln!(
                 f,
-                "    shape_state[{st_base}u + inst * {stride}u + {k}u] = {n};",
+                "    shape_state[{st_base}u + {k}u] = {n};",
                 st_base = st_base,
-                stride = stride,
                 k = k,
                 n = sanitize(sv),
             );
@@ -3080,7 +3427,7 @@ fn _mb_idx(i: f32) -> u32 {
             r#"    let aspectx_g = geom_consts[0];
     let aspecty_g = geom_consts[1];
     let cxg = x * 2.0 - 1.0;
-    let cyg = y * 2.0 - 1.0;
+    let cyg = y * -2.0 + 1.0;
     let fsides_i = clamp(i32(round(sides)), 3, 100);
     let fsides_u = u32(fsides_i);
     let phase = ang + 0.7853981633974483;
@@ -3114,7 +3461,7 @@ fn _mb_idx(i: f32) -> u32 {
         geom_vertices[tbase + 11u] = g2;
         geom_vertices[tbase + 12u] = b2;
         geom_vertices[tbase + 13u] = a2;
-        geom_vertices[tbase + 14u] = 0.5 + 0.5 * cos(uvj) / tex_zoom * aspecty_g;
+        geom_vertices[tbase + 14u] = 0.5 + 0.5 * cos(uvj) / tex_zoom * aspectx_g;
         geom_vertices[tbase + 15u] = 0.5 + 0.5 * sin(uvj) / tex_zoom;
         geom_vertices[tbase + 16u] = cxg + dxn;
         geom_vertices[tbase + 17u] = cyg + dyn;
@@ -3122,7 +3469,7 @@ fn _mb_idx(i: f32) -> u32 {
         geom_vertices[tbase + 19u] = g2;
         geom_vertices[tbase + 20u] = b2;
         geom_vertices[tbase + 21u] = a2;
-        geom_vertices[tbase + 22u] = 0.5 + 0.5 * cos(uvn) / tex_zoom * aspecty_g;
+        geom_vertices[tbase + 22u] = 0.5 + 0.5 * cos(uvn) / tex_zoom * aspectx_g;
         geom_vertices[tbase + 23u] = 0.5 + 0.5 * sin(uvn) / tex_zoom;
     }
 "#,
@@ -3235,6 +3582,13 @@ fn _mb_idx(i: f32) -> u32 {
         let stride = spec.state_vars.len() as u32;
         let wst_base = wst_cursor;
         wst_cursor += stride.max(1);
+        for (k, sv) in spec.state_vars.iter().enumerate() {
+            state_layout.push(GeomStateEntry {
+                index: wst_base + k as u32,
+                origin: GeomStateOrigin::Wave(ws),
+                var: sv.clone(),
+            });
+        }
 
         let mut wf = String::new();
         let _ = writeln!(wf, "fn wave_exec_{ws}(base: u32) {{");
@@ -3295,7 +3649,9 @@ fn _mb_idx(i: f32) -> u32 {
         // Per-frame program statements
         let mut stmts = Vec::new();
         let mut counter = 0usize;
-        render_stmt_list_local(&spec.per_frame.0, &mut stmts, &mut counter, true)?;
+        with_live_regs(true, || {
+            render_stmt_list_local(&spec.per_frame.0, &mut stmts, &mut counter, true)
+        })?;
         for st in &stmts {
             let _ = writeln!(wf, "    {st}");
         }
@@ -3408,18 +3764,40 @@ fn _mb_idx(i: f32) -> u32 {
         // Per-point program statements
         let mut pp_stmts = Vec::new();
         let mut pp_counter = 0usize;
-        render_stmt_list_local(&spec.per_point.0, &mut pp_stmts, &mut pp_counter, true)?;
+        with_live_regs(true, || {
+            render_stmt_list_local(&spec.per_point.0, &mut pp_stmts, &mut pp_counter, true)
+        })?;
         for st in &pp_stmts {
             let _ = writeln!(wf, "        {st}");
         }
 
         // Store results (positions stay in [0..1] space; the Catmull-Rom mix
-        // is affine-invariant under the *2-1 transform).
-        let _ = writeln!(wf, "        pts_w[i] = vec2<f32>({s_x}, {s_y});");
+        // is affine-invariant under the *2-1 transform). NaN-vertex guard:
+        // per-point x/y are EEL-driven (q-divisions observed NaN here), so
+        // sanitize at the store — fallback 0.0 mirrors the CPU scrub.
+        let _ = writeln!(
+            wf,
+            "        pts_w[i] = vec2<f32>(_finite_or({s_x}, 0.0), _finite_or({s_y}, 0.0));"
+        );
         let _ = writeln!(wf, "        cols_w[i] = vec4<f32>(r, g, b, a);");
         let _ = writeln!(wf, "    }}");
 
+        // Store back wave state AFTER the per-point loop so per-point
+        // accumulators (e.g. random-walk mx/my/ma) persist across frames,
+        // matching CPU `custom_wave_states[w_idx] = point_vars`.
+        for (k, sv) in spec.state_vars.iter().enumerate() {
+            let _ = writeln!(
+                wf,
+                "    shape_state[{wst_base}u + {k}u] = {n};",
+                wst_base = wst_base,
+                k = k,
+                n = sanitize(sv),
+            );
+        }
+
         // Emission: tessellated for lines, straight for dots.
+        let _ = writeln!(wf, "    let inv_aspect_x = geom_consts[5];");
+        let _ = writeln!(wf, "    let inv_aspect_y = geom_consts[6];");
         let _ = writeln!(wf, "    var vi_w = base * 8u;");
         let _ = writeln!(wf, "    if (!busedots && sc >= 2u) {{");
         let _ = writeln!(wf, "        let c1w = -0.15;");
@@ -3434,11 +3812,11 @@ fn _mb_idx(i: f32) -> u32 {
         let _ = writeln!(wf, "            abovew2 = min(sc - 1u, i + 2u);");
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = pts_w[i].x * 2.0 - 1.0; vi_w += 1u;"
+            "            geom_vertices[vi_w] = (pts_w[i].x * 2.0 - 1.0) * inv_aspect_x; vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = pts_w[i].y * 2.0 - 1.0; vi_w += 1u;"
+            "            geom_vertices[vi_w] = (pts_w[i].y * -2.0 + 1.0) * inv_aspect_y; vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
@@ -3468,11 +3846,11 @@ fn _mb_idx(i: f32) -> u32 {
         );
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = mxw * 2.0 - 1.0; vi_w += 1u;"
+            "            geom_vertices[vi_w] = (mxw * 2.0 - 1.0) * inv_aspect_x; vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = myw * 2.0 - 1.0; vi_w += 1u;"
+            "            geom_vertices[vi_w] = (myw * -2.0 + 1.0) * inv_aspect_y; vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
@@ -3496,11 +3874,11 @@ fn _mb_idx(i: f32) -> u32 {
         let _ = writeln!(wf, "        }}");
         let _ = writeln!(
             wf,
-            "        geom_vertices[vi_w] = pts_w[sc - 1u].x * 2.0 - 1.0; vi_w += 1u;"
+            "        geom_vertices[vi_w] = (pts_w[sc - 1u].x * 2.0 - 1.0) * inv_aspect_x; vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "        geom_vertices[vi_w] = pts_w[sc - 1u].y * 2.0 - 1.0; vi_w += 1u;"
+            "        geom_vertices[vi_w] = (pts_w[sc - 1u].y * -2.0 + 1.0) * inv_aspect_y; vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
@@ -3524,11 +3902,11 @@ fn _mb_idx(i: f32) -> u32 {
         let _ = writeln!(wf, "        for (var i: u32 = 0u; i < sc; i++) {{");
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = pts_w[i].x * 2.0 - 1.0; vi_w += 1u;"
+            "            geom_vertices[vi_w] = (pts_w[i].x * 2.0 - 1.0) * inv_aspect_x; vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = pts_w[i].y * 2.0 - 1.0; vi_w += 1u;"
+            "            geom_vertices[vi_w] = (pts_w[i].y * -2.0 + 1.0) * inv_aspect_y; vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
@@ -3610,10 +3988,6 @@ fn _mb_idx(i: f32) -> u32 {
         "    _rng_state = _rng_state * 747796405u + 2891336453u;"
     );
     let _ = writeln!(out, "    let n_entries = min(geom_plan[0], 4095u);");
-    let _ = writeln!(
-        out,
-        "    for (var m: u32 = 0u; m < 6u; m++) {{ geom_vertices[m] = 7.0; }}"
-    );
     let _ = writeln!(out, "    for (var e: u32 = 0u; e < n_entries; e++) {{");
     let _ = writeln!(out, "        let b = 1u + e * 4u;");
     let _ = writeln!(out, "        switch geom_plan[b] {{");
@@ -3626,6 +4000,7 @@ fn _mb_idx(i: f32) -> u32 {
     Ok(GeometryModuleInfo {
         wgsl: out,
         state_slots: wst_cursor,
+        state_layout,
         max_instances_per_shape: GEOM_MAX_INSTANCES,
         structure_static: true,
         custom_generators_covered: true,
@@ -3723,7 +4098,6 @@ fn builtin_wave_exec(base_vtx: u32) {
     let aspectx = geom_consts[0];
     let aspecty = geom_consts[1];
     let time = uniforms.time;
-    if (geom_consts[39] >= 1.0) { return; } // fshader disables it
     let wave_a_in = geom_consts[22];
     if (wave_a_in <= 0.0) { return; }
 
@@ -4162,6 +4536,11 @@ fn motion_vectors_exec(base_vtx: u32) {
             }
             var d_x = -flow_x * mv_l;
             var d_y = -flow_y * mv_l;
+            // NaN-vertex guard: flow derives from Q storage (raw EEL divs can
+            // be NaN where the CPU scrubs to 0.0). Zero-length trail keeps
+            // the pair degenerate, matching the collapsed-segment convention.
+            d_x = _finite_or(d_x, 0.0);
+            d_y = _finite_or(d_y, 0.0);
             let len = sqrt(d_x * d_x + d_y * d_y);
             if (len <= min_len) {
                 if (len > 1e-8) {
