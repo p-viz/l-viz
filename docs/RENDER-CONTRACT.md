@@ -1712,3 +1712,76 @@ diagonal-line sets; (4) the 6 non-flat; (5) spot-check the 96 black
 2,181-preset dual-path census (§8.2) and §10.1 open items
 (uncovered generator slots, structure-mutating flip bucket) to plan the
 next fix wave.
+
+---
+
+## 13. A/B Parity & Visual Classification Recovery (2026-11-20)
+
+Cross-referencing the v3 full-pack classification (`preset-review/milkdrop-visual-classification.json`), user review (`milkdrop-visual-classification-user.json`), and A/B screenshots vs projectM (`preset-review/milkdrop/ab-testing/{flat,static}`) isolated **11 systemic MilkDrop fidelity defects** spanning shader transpilation, sampler/texture bindings, render-graph execution, NS-EEL2 math/control-flow parity, and border rendering.
+
+### 13.1 Systemic Fixes Landed (Waves 1–4 + Borders)
+
+1. **Sampler address modes & `fw_`/`fc_` prefix overrides** (`hlsl-to-wgsl`, `t-viz`, `g-viz`):
+   - Added `create_repeat_sampler` (`AddressMode::Repeat`, linear); bound `bTexWrap`-gated main sampler to binding 24 + `geom_tex_bind_group`, `Repeat` to `iChannel1..4` (noise) and `iChannel8..9` (`sampler_rand`, `sampler_texpack`), `ClampToEdge` to `iChannel5..7` (blur1..3).
+   - Added `sampler_uv_override` (`fw_`/`pw_`/`bw_` → `fract(uv)`; `fc_`/`pc_`/`bc_` → `clamp(uv, 0, 1)`), honored in contract `tex2D` and `GetPixel`.
+2. **Static 4-channel RGBA noise textures, `sampler_rand`, and `tex3D` atlas** (`hlsl-to-wgsl`, `t-viz`, `g-viz`):
+   - Replaced grayscale spectrum-scaled noise (re-uploaded every 4 frames) with MilkDrop2-faithful static periodic 4-channel RGBA textures uploaded once (`noise_lq` 256×256, `noise_mq` 32×32 upscaled, `noise_hq` 8×8 upscaled, `noisevol_hq` 32×32×32 atlas).
+   - Populated `rand_textures[0..16]` once with colorful tileable multi-octave RGBA (previously all-zero `dummy` / uninitialized black).
+   - Replaced broken `tex3D` 2D-atlas formula with `_tex3d_atlas(t, s, p)` wrapping X/Y/Z via `fract()` and interpolating adjacent Z slices without inter-slice bleed.
+   - Added `computed_source` entries for non-zero `rand_preset`/`rand_start` (prevents `normalize(rand_preset)` NaN), `fps`, and fallback `texsize_*`.
+   - Fixed `TextureRegistry` key/stem normalization (`trim_end_matches('.')`) so `OIchess1..jpg` resolves as `oichess1`.
+3. **Removed bogus `fShader >= 1.0` builtin-wave kill switch** (`milkdrop-engine`, `nseel2-to-wgsl`, `l-viz`, `t-viz`, `g-viz`):
+   - MilkDrop 1.x `fShader = 1.0` enables composite hue-shifting; it never disables the builtin wave. Also fixed `fwavenwaveparam` → `fwaveparam` typo.
+4. **Gated `decay_node` and `echo_node` on `!has_custom_warp`** (`t-viz`, `g-viz`):
+   - Custom MilkDrop2 warp shaders manage their own decay; previously `decay_node` applied `fDecay` a second time (breaking presets with `fDecay = 0.5` + custom warp).
+5. **Routed `per_pixel_*` into the 32×24 warp field & retired racing fragment pass** (`l-viz`, `milkdrop-engine`, `nseel2-to-wgsl`, `hlsl-to-wgsl`, `t-viz`, `g-viz`):
+   - Joined `per_pixel_*` equations into `per_vertex_eqs` so the per-frame compute pass writes the exact nonlinear MilkDrop2 UV warp (`zoom`, `rot`, `sx`, `sy`, `cx`, `cy`, `dx`, `dy`) into `geom_consts[64..1600)` (eliminating the racing fullscreen `Per-Pixel Pass` that overwrote global `q_vars[34..40]`).
+6. **MilkDrop 1.x default composite shader** (`l-viz/src/contract.rs`):
+   - When `comp_*` is absent, synthesizes `default_composite_hlsl(&ir.params)` implementing `bDarkenCenter`, `fShader` (`hue_shader` blend), `fGammaAdj`, `bBrighten`, `bDarken`, `bSolarize`, and `bInvert`.
+7. **Shared `reg00..reg99` global registers across all stages** (`nseel2`, `milkdrop-engine`, `nseel2-to-wgsl`, `l-viz`, `t-viz`, `g-viz`):
+   - Packed `REG_SLOTS = 100` immediately after `MEGABUF_SLOTS` in the existing `gmegabuf` binding 28 (`GMEGABUF_TOTAL_SLOTS = MEGABUF_SLOTS + REG_SLOTS`, zero new bindings; user `gmegabuf(i)` still clamps to `0..MEGABUF_SLOTS`). Seeded `reg00..reg99` from `per_frame_init` on CPU and uploaded to `gm_buf` before first dispatch. Also passed `&mut interpreter` into `per_frame_init` so CPU init `megabuf`/`gmegabuf` writes persist.
+8. **NS-EEL2 `div`/`mod` zero-guard (`projectm-eval` parity)** (`nseel2`, `nseel2-to-wgsl`):
+   - Supersedes §12.5 item 1: `projectm-eval` (`TreeFunctions.c`) guards division by zero to `0.0`. Both CPU `Interpreter` (`BinOp::Div`/`BinOp::Mod` when `|r| < 1e-30`) and WGSL (`_eel_div` / `_eel_mod` in `EEL_MATH_PRELUDE`) now return `0.0` instead of `Inf`/`NaN`, preventing permanent frame-0 state poisoning in presets dividing by uninitialized variables (e.g. `0.2/cal`, `sin(i*s)/i` at `i=0`, `/dist` at particle spawn).
+9. **1-arg `while(body)` & nested branch/tail control-flow lowering** (`nseel2`, `nseel2-to-wgsl`):
+   - Implemented NS-EEL2 1-arg `while(body)` (`while(exec2(stmts, cond))`, used by 74 corpus presets) on both CPU and GPU.
+   - Fixed `render_branch_body*` and `render_expr_discard_local` / `render_discard_global` to lower nested `if`, `loop`, `while`, `exec2..5`, `Block`, and `MegabufWrite` in both mid-body and tail positions (previously silently dropped or degraded to value-only `select()`).
+10. **Inner border draw range** (`t-viz`, `g-viz` `MilkDropBorderDraw`):
+    - Fixed `pass.draw(0..24, 0..1)` → `pass.draw(0..48, 0..1)` so vertices `24..48` (the inner border `ib_*`) are actually rendered alongside outer border `ob_*`.
+
+### 13.2 Systemic Fixes Landed (Waves 5–6, Post-Sweep Triage)
+
+Full 9,802-preset × 300-frame sweep triage isolated **8 additional systemic defects**:
+
+11. **Clear stale `border_vertex_buffer` when borders turn off** (`t-viz`, `g-viz` `milkdrop_effect.rs`):
+    - Tracked `border_active: bool`; when `ob_a <= 0.001 && ib_a <= 0.001 && border_active`, uploads `[0.0f32; 288]` so one-frame black fullscreen borders (e.g. `Flexi - wolfram's rule 90/110`) do not stay stuck across frames 2..N.
+12. **Mutable `x`/`y` locals in `_per_vertex_run`** (`nseel2-to-wgsl`):
+    - Changed `fn _per_vertex_run(_pv_x: f32, _pv_y: f32)` to bind `var x = _pv_x; var y = _pv_y;` so `per_pixel_*` programs assigning `x` or `y` pass Naga validation.
+13. **Missing HLSL builtins, MilkDrop2 `M_PI_2`, and D3D9-safe `pow`/`div`** (`hlsl-to-wgsl`):
+    - Lowered `smoothstep` (arbitrary edge order including `e0 >= e1` via `_md_smoothstep1..4`), `fmod`/`mod`, `distance`, `reflect`, `refract`, `all`, and `any`.
+    - Fixed MilkDrop2 `M_PI_2 = 2π` and `M_INV_PI_2 = 1/(2π)` (`milkdropfs.cpp` parity).
+    - Added contract-mode `_md_nz1..4` (divisor zero-guard) and `_md_pow1..4` (`pow(0, <=0)` guard without lifting `pow(0, +pos)`) to eliminate D3D9-incompatible `Inf * 0.0` / `sin(Inf)` NaN poisoning.
+14. **Custom-wave full-viewport NDC mapping** (`milkdrop-engine`, `t-viz`, `g-viz`):
+    - Supersedes §12.7 item 4: pass-through geometry vertex shader has no aspect projection, so `inv_aspect_x`/`inv_aspect_y` (`geom_consts[5..7]`) are `1.0` (matching `custom_shapes` and MilkDrop2 `DrawCustomWaves`) instead of clipping edge-seeded waves (`y < 0.17` / `y > 0.83`).
+15. **NS-EEL2 `sqrt(abs(x))` parity** (`nseel2`, `nseel2-to-wgsl`):
+    - Matched `projectm-eval` `sqrt(fabs(x))` on both CPU and GPU so negative radicands do not poison wave/shape alpha with `NaN`.
+16. **Persist wave `state_vars` after the per-point loop** (`nseel2-to-wgsl`):
+    - Emitted `shape_state` writeback after the per-point loop in `wave_exec_N`, matching CPU `custom_wave_states[w_idx] = point_vars` so per-point accumulators (`ma`, `mx`, `my`) persist across frames.
+17. **Peak-normalized MilkDrop2 `hue_shader`** (`t-viz`, `g-viz` `milkdrop_effect.rs`):
+    - Replaced raw `[-1, 1]` trig `hue_buffer` uploads with positive channels normalized to `max(r, g, b) == 1.0`, preventing negative tinting on `fShader = 1.0` presets and black crush on `pow(hue_shader, 8)` shaders.
+18. **Decouple GPU geometry dispatch from `per_frame_bind_group`** (`t-viz`, `g-viz` `milkdrop_effect.rs`):
+    - Presets with custom waves/shapes and no `per_frame_*` equations previously had `flipped = true` (skipping CPU geometry) while `per_frame_bind_group == None` skipped the entire GPU compute encoder — dispatching neither path. The compute encoder now opens whenever either per-frame or geometry compute is active.
+
+### 13.3 Full-Pack Visual Classification Results (9,802 Presets × 300 Frames, 480×320, Harness v3)
+
+Baseline: `preset-review/milkdrop-visual-classification.json` (v3); final report: `preset-review/milkdrop-visual-classification-v4.json`.
+
+| Stage | `animated` | `black` | `dim` | `static` | `flat` | `errors` |
+|---|---:|---:|---:|---:|---:|---:|
+| v3 baseline | 8,271 (84.38%) | 571 (5.83%) | 912 (9.30%) | 22 | 26 | 0 |
+| Waves 1–4 + borders | 9,062 (92.45%) | 213 (2.17%) | 515 (5.25%) | 4 | 8 | 0 |
+| + Wave 5 | 9,144 (93.29%) | 155 (1.58%) | 491 (5.01%) | 4 | 8 | 0 |
+| **+ Wave 6 (final)** | **9,234 (94.21%)** | **102 (1.04%)** | **456 (4.65%)** | **3** | **7** | **0** |
+
+- **Net recovery vs v3 baseline:** **+963 `animated`**, **-469 `black` (-82.1%)**, **-456 `dim` (-50.0%)**, **-19 `static` (-86.4%)**, **-19 `flat` (-73.1%)**, **0 errors**.
+- **Regressions (v3 `animated` → final non-animated):** `0` → `static`, `0` → `flat`, `2` → `black` (both `shifter - dark tides` variants whose `wave_3` length gates on `int(vav * 5) > 0`, below the synthetic harness mean energy once frame-0 `1/0` NaN is eliminated).
+- **Hardware parity & workspace gates:** `l-viz` (`cargo test --workspace`, `clippy -D warnings`, `fmt`), `t-viz` (217 lib tests, `milkdrop_init_upload`, `milkdrop_p1_gate`, `milkdrop_per_pixel_megabuf`, `milkdrop_gpu_per_frame`, `milkdrop_geometry_golden`, `clippy -D warnings`, `fmt`), and `g-viz` (240 workspace tests, `clippy -D warnings`, `fmt`) all pass.

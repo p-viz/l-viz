@@ -256,18 +256,12 @@ pub fn evaluate_waves(
 
         let mut wave_vertices = Vec::with_capacity(sample_count);
 
-        let w = scope_get_or(context, "resolution_w", 0.0);
-        let h = scope_get_or(context, "resolution_h", 0.0);
-        let inv_aspect_x = if w > 0.0 && h > 0.0 {
-            (h / w).max(1.0)
-        } else {
-            1.0
-        };
-        let inv_aspect_y = if w > 0.0 && h > 0.0 {
-            (w / h).max(1.0)
-        } else {
-            1.0
-        };
+        // MilkDrop2 DrawCustomWaves maps wave coordinates `[0, 1] × [0, 1]`
+        // directly to viewport NDC `[-1, 1] × [+1, -1]` (matching `custom_shapes`).
+        // The pass-through geometry vertex shader applies no aspect projection,
+        // so `inv_aspect_x/y` stay 1.0 (avoiding clipping edge-seeded waves).
+        let inv_aspect_x = 1.0f64;
+        let inv_aspect_y = 1.0f64;
 
         for i in 0..sample_count {
             let sample_val = i as f64 / (sample_count.max(2) - 1) as f64;
@@ -487,7 +481,8 @@ mod tests {
             &empty,
             initial,
         );
-        // Set resolution to 800x600 (landscape: inv_aspect_x = 1.0, inv_aspect_y = 800/600 = 1.3333334)
+        // Set resolution to 800x600 (landscape): custom wave `[0, 1]` must still
+        // map directly to viewport NDC `[-1, 1] × [+1, -1]` without clipping.
         engine.run_per_frame(&AudioFeatures::default(), 0.0, 60.0, (800, 600));
 
         let features = AudioFeatures::default();
@@ -518,13 +513,13 @@ mod tests {
             &mut Vec::new(),
         );
 
-        // x = 0.5 -> (0.5 * 2.0 - 1.0) * inv_aspect_x = 0.0 * 1.0 = 0.0
-        // y = 0.2 -> (0.2 * -2.0 + 1.0) * inv_aspect_y = 0.6 * (800.0 / 600.0) = 0.8
+        // x = 0.5 -> (0.5 * 2.0 - 1.0) = 0.0
+        // y = 0.2 -> (0.2 * -2.0 + 1.0) = 0.6
         assert!(!vertices.is_empty());
         assert!((vertices[0].position[0] - 0.0).abs() < 1e-5);
         assert!(
-            (vertices[0].position[1] - 0.8).abs() < 1e-5,
-            "wave y should be (y * -2.0 + 1.0) * inv_aspect_y = 0.8, got {}",
+            (vertices[0].position[1] - 0.6).abs() < 1e-5,
+            "wave y should be y * -2.0 + 1.0 = 0.6, got {}",
             vertices[0].position[1]
         );
     }

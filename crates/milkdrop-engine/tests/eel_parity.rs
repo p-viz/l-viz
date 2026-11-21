@@ -186,6 +186,7 @@ fn parity_constants() {
     eprintln!("step e");
     assert_parity("x=e;", "x", std::f64::consts::E);
     eprintln!("step phi");
+    #[allow(clippy::approx_constant)]
     assert_parity("x=phi;", "x", 1.618033988749895);
     eprintln!("step dollar-pi");
     assert_parity("x=$pi*2;", "x", std::f64::consts::TAU);

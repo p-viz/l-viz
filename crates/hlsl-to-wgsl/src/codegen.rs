@@ -1033,22 +1033,51 @@ fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), 
                 Mod => "%",
                 _ => unreachable!(),
             };
+            let rs = if env.contract && matches!(op, Div | Mod) && !is_nonzero_literal(&rs) {
+                wrap_md_nz(&rs, to)
+            } else {
+                rs
+            };
             Ok((format!("({ls} {sym} {rs})"), to))
         }
     }
 }
 
+fn is_nonzero_literal(s: &str) -> bool {
+    let t = s.trim().trim_start_matches('(').trim_end_matches(')');
+    let inner = t
+        .strip_prefix("vec2f(")
+        .or_else(|| t.strip_prefix("vec3f("))
+        .or_else(|| t.strip_prefix("vec4f("))
+        .and_then(|r| r.strip_suffix(')'))
+        .unwrap_or(t);
+    inner
+        .trim()
+        .parse::<f64>()
+        .is_ok_and(|v| v.is_finite() && v.abs() >= 1e-6)
+}
+
+fn wrap_md_nz(expr: &str, sh: Shape) -> String {
+    match sh {
+        Shape::S => format!("_md_nz1({expr})"),
+        Shape::V2 => format!("_md_nz2({expr})"),
+        Shape::V3 => format!("_md_nz3({expr})"),
+        Shape::V4 => format!("_md_nz4({expr})"),
+        _ => expr.to_string(),
+    }
+}
+
 /// Math constants MilkDrop exposes (inlined as literals).
+/// MilkDrop2's HLSL preamble (`milkdropfs.cpp`) defines `M_PI_2 = 2*PI` and
+/// `M_INV_PI_2 = 1/(2*PI)` (unlike C `<math.h>`'s `PI/2`).
 fn math_const(name: &str) -> Option<&'static str> {
     let v = match name {
         "M_PI" => "3.141592653589793",
-        "M_PI_2" => "1.5707963267948966",
+        "M_PI_2" | "M_PI2" | "M_TWOPI" | "M_2PI" => "6.283185307179586",
         "M_PI_4" => "0.7853981633974483",
-        "M_PI2" | "M_TWOPI" | "M_2PI" => "6.283185307179586",
-        "M_INV_PI" => "0.3183098861837907",
-        "M_INV_PI_2" | "M_2_PI" => "0.6366197723675814",
-        "M_INV_PI2" | "M_2_INV_PI" => "0.6366197723675814",
-        "M_1_PI" => "0.3183098861837907",
+        "M_INV_PI" | "M_1_PI" => "0.3183098861837907",
+        "M_INV_PI_2" => "0.15915494309189535",
+        "M_2_PI" | "M_INV_PI2" | "M_2_INV_PI" => "0.6366197723675814",
         "M_SQRTPI" => "1.772453850905516",
         "M_E" => "2.718281828459045",
         "M_LOG2E" => "1.4426950408889634",
@@ -2097,11 +2126,17 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
         let (uv, uvsh) = texpr(arg_expr(args, 1)?, env)?;
         let uv = coerce(uv, uvsh, if need3d { Shape::V3 } else { Shape::V2 });
         let sample = if env.contract && need3d {
-            // t-viz stores the noise volume as a 2D atlas: 32 tiles of 32x32 in
-            // one 1024x32 row. Mirror its `tex3D` macro.
-            format!(
-                "textureSampleLevel({tex}, {samp}, vec2f(((({uv}).x) * 32.0 + floor((({uv}).z) * 32.0) * 32.0) / 1024.0, ({uv}).y), 0.0)"
-            )
+            // t-viz stores the 32x32x32 noise volume as a 2D atlas (32 tiles
+            // of 32x32 in one 1024x32 row). Wrap all three axes and linearly
+            // blend adjacent Z slices so out-of-range uvw tiles seamlessly.
+            format!("_tex3d_atlas({tex}, {samp}, {uv})")
+        } else if env.contract {
+            let uv_addr = match contract::sampler_uv_override(sampler) {
+                Some("wrap") => format!("fract({uv})"),
+                Some("clamp") => format!("clamp({uv}, vec2f(0.0), vec2f(1.0))"),
+                _ => uv,
+            };
+            format!("textureSampleLevel({tex}, {samp}, {uv_addr}, 0.0)")
         } else {
             format!("textureSampleLevel({tex}, {samp}, {uv}, 0.0)")
         };
@@ -2135,8 +2170,17 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             let (u, ush) = texpr(tx, env)?;
             coerce(u, ush, Shape::V2)
         };
+        let uv_addr = if env.contract {
+            match contract::sampler_uv_override(sampler) {
+                Some("wrap") => format!("fract({uv})"),
+                Some("clamp") => format!("clamp({uv}, vec2f(0.0), vec2f(1.0))"),
+                _ => uv,
+            }
+        } else {
+            uv
+        };
         return Ok((
-            format!("textureSampleLevel({tex}, {samp}, {uv}, 0.0)"),
+            format!("textureSampleLevel({tex}, {samp}, {uv_addr}, 0.0)"),
             Shape::V4,
         ));
     }
@@ -2170,8 +2214,23 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             };
             Some(body)
         }
-        "rcp" => Some(format!("(1.0 / ({a}))")),
-        "rsqrt" => Some(format!("(1.0 / sqrt({a}))")),
+        "rcp" => {
+            let denom = if env.contract && !is_nonzero_literal(&a) {
+                wrap_md_nz(&a, ash)
+            } else {
+                a.clone()
+            };
+            Some(format!("(1.0 / ({denom}))"))
+        }
+        "rsqrt" => {
+            let arg = if env.contract {
+                let eps = coerce("1e-6".to_string(), Shape::S, ash);
+                format!("max(abs({a}), {eps})")
+            } else {
+                a.clone()
+            };
+            Some(format!("(1.0 / sqrt({arg}))"))
+        }
         "round" => Some(format!("round({a})")),
         "trunc" => Some(format!("trunc({a})")),
         "degrees" => Some(format!("degrees({a})")),
@@ -2216,8 +2275,97 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             let to = max_shape(ash, bsh);
             let a = coerce(a, ash, to);
             let b = coerce(b, bsh, to);
-            let a_abs = format!("abs({a})");
-            Ok((format!("pow({a_abs}, {b})"), to))
+            if env.contract {
+                let fn_name = match to {
+                    Shape::S => "_md_pow1",
+                    Shape::V2 => "_md_pow2",
+                    Shape::V3 => "_md_pow3",
+                    Shape::V4 => "_md_pow4",
+                    _ => "pow",
+                };
+                Ok((format!("{fn_name}({a}, {b})"), to))
+            } else {
+                let a_abs = format!("abs({a})");
+                Ok((format!("pow({a_abs}, {b})"), to))
+            }
+        }
+        "fmod" | "mod" => {
+            let (b, bsh) = texpr(arg_expr(args, 1)?, env)?;
+            let to = max_shape(ash, bsh);
+            let a = coerce(a, ash, to);
+            let b = coerce(b, bsh, to);
+            let b = if env.contract && !is_nonzero_literal(&b) {
+                wrap_md_nz(&b, to)
+            } else {
+                b
+            };
+            Ok((format!("({a} % {b})"), to))
+        }
+        "smoothstep" => {
+            let (b, bsh) = texpr(arg_expr(args, 1)?, env)?;
+            let (c, csh) = texpr(arg_expr(args, 2)?, env)?;
+            let to = max_shape(max_shape(ash, bsh), csh);
+            let a = coerce(a, ash, to);
+            let b = coerce(b, bsh, to);
+            let c = coerce(c, csh, to);
+            if env.contract {
+                let fn_name = match to {
+                    Shape::S => "_md_smoothstep1",
+                    Shape::V2 => "_md_smoothstep2",
+                    Shape::V3 => "_md_smoothstep3",
+                    Shape::V4 => "_md_smoothstep4",
+                    _ => "smoothstep",
+                };
+                Ok((format!("{fn_name}({a}, {b}, {c})"), to))
+            } else {
+                Ok((format!("smoothstep({a}, {b}, {c})"), to))
+            }
+        }
+        "distance" => {
+            let (b, bsh) = texpr(arg_expr(args, 1)?, env)?;
+            let to = max_shape(ash, bsh);
+            if to == Shape::S {
+                Ok((format!("abs({a} - {b})"), Shape::S))
+            } else {
+                let a = coerce(a, ash, to);
+                let b = coerce(b, bsh, to);
+                Ok((format!("distance({a}, {b})"), Shape::S))
+            }
+        }
+        "reflect" => {
+            let (b, bsh) = texpr(arg_expr(args, 1)?, env)?;
+            let to = max_shape(ash, bsh);
+            if to == Shape::S {
+                Ok((format!("({a} - 2.0 * ({b}) * ({a}) * ({b}))"), Shape::S))
+            } else {
+                let a = coerce(a, ash, to);
+                let b = coerce(b, bsh, to);
+                Ok((format!("reflect({a}, {b})"), to))
+            }
+        }
+        "refract" => {
+            let (b, bsh) = texpr(arg_expr(args, 1)?, env)?;
+            let (eta, esh) = texpr(arg_expr(args, 2)?, env)?;
+            let to = max_shape(ash, bsh);
+            let eta = coerce(eta, esh, Shape::S);
+            if to == Shape::S {
+                let a2 = coerce(a, ash, Shape::V2);
+                let b2 = coerce(b, bsh, Shape::V2);
+                Ok((format!("refract({a2}, {b2}, {eta}).x"), Shape::S))
+            } else {
+                let a = coerce(a, ash, to);
+                let b = coerce(b, bsh, to);
+                Ok((format!("refract({a}, {b}, {eta})"), to))
+            }
+        }
+        "all" | "any" => {
+            let cond = if ash == Shape::S {
+                format!("(({a}) != 0.0)")
+            } else {
+                let z = coerce("0.0".to_string(), Shape::S, ash);
+                format!("{name}(({a}) != {z})")
+            };
+            Ok((format!("select(0.0, 1.0, {cond})"), Shape::S))
         }
         "max" | "min" => {
             let (b, bsh) = texpr(arg_expr(args, 1)?, env)?;
@@ -2727,6 +2875,38 @@ pub fn render_contract_wgsl(
     wgsl.push('\n');
 
     // Helper functions precede the entry points (WGSL declaration order).
+    // D3D9-safe math guards: keep zero denominators and pow(0, <=0) finite so
+    // `Inf * 0.0` / `sin(Inf)` / `fract(Inf)` never NaN-poison feedback frames,
+    // and support HLSL smoothstep with arbitrary edge ordering (including e0 >= e1).
+    wgsl.push_str(
+        "fn _md_nz1(x: f32) -> f32 { return select(x, 1e-6, abs(x) < 1e-6); }\n\
+         fn _md_nz2(x: vec2f) -> vec2f { return select(x, vec2f(1e-6), abs(x) < vec2f(1e-6)); }\n\
+         fn _md_nz3(x: vec3f) -> vec3f { return select(x, vec3f(1e-6), abs(x) < vec3f(1e-6)); }\n\
+         fn _md_nz4(x: vec4f) -> vec4f { return select(x, vec4f(1e-6), abs(x) < vec4f(1e-6)); }\n\
+         fn _md_pow1(a: f32, b: f32) -> f32 { return pow(max(abs(a), select(0.0, 1e-6, b <= 0.0)), b); }\n\
+         fn _md_pow2(a: vec2f, b: vec2f) -> vec2f { return pow(max(abs(a), select(vec2f(0.0), vec2f(1e-6), b <= vec2f(0.0))), b); }\n\
+         fn _md_pow3(a: vec3f, b: vec3f) -> vec3f { return pow(max(abs(a), select(vec3f(0.0), vec3f(1e-6), b <= vec3f(0.0))), b); }\n\
+         fn _md_pow4(a: vec4f, b: vec4f) -> vec4f { return pow(max(abs(a), select(vec4f(0.0), vec4f(1e-6), b <= vec4f(0.0))), b); }\n\
+         fn _md_smoothstep1(e0: f32, e1: f32, x: f32) -> f32 { let t = clamp((x - e0) / _md_nz1(e1 - e0), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }\n\
+         fn _md_smoothstep2(e0: vec2f, e1: vec2f, x: vec2f) -> vec2f { let t = clamp((x - e0) / _md_nz2(e1 - e0), vec2f(0.0), vec2f(1.0)); return t * t * (vec2f(3.0) - 2.0 * t); }\n\
+         fn _md_smoothstep3(e0: vec3f, e1: vec3f, x: vec3f) -> vec3f { let t = clamp((x - e0) / _md_nz3(e1 - e0), vec3f(0.0), vec3f(1.0)); return t * t * (vec3f(3.0) - 2.0 * t); }\n\
+         fn _md_smoothstep4(e0: vec4f, e1: vec4f, x: vec4f) -> vec4f { let t = clamp((x - e0) / _md_nz4(e1 - e0), vec4f(0.0), vec4f(1.0)); return t * t * (vec4f(3.0) - 2.0 * t); }\n\n",
+    );
+    if samplers.values().any(|&is3d| is3d) {
+        wgsl.push_str(
+            "fn _tex3d_atlas(t: texture_2d<f32>, s: sampler, p: vec3f) -> vec4f {\n\
+             \x20   let u = clamp(fract(p.x), 0.5 / 32.0, 31.5 / 32.0);\n\
+             \x20   let v = fract(p.y);\n\
+             \x20   let wz = fract(p.z) * 32.0;\n\
+             \x20   let z0 = floor(wz);\n\
+             \x20   let z1 = (z0 + 1.0) % 32.0;\n\
+             \x20   let fz = wz - z0;\n\
+             \x20   let c0 = textureSampleLevel(t, s, vec2f((z0 + u) / 32.0, v), 0.0);\n\
+             \x20   let c1 = textureSampleLevel(t, s, vec2f((z1 + u) / 32.0, v), 0.0);\n\
+             \x20   return mix(c0, c1, fz);\n\
+             }\n\n",
+        );
+    }
     {
         let fenv = env.clone();
         for f in topo_order(&program.functions, &env) {
@@ -2813,8 +2993,6 @@ pub fn render_contract_wgsl(
                 uv.x += sin((uv.x * 30.0 + uv.y * 25.0)) * 0.002 * q_vars[38];
                 uv.y += cos((uv.x * 25.0 + uv.y * 30.0)) * 0.002 * q_vars[38];
             }
-            if (q_vars[36] != 0.0) { uv.x = (uv.x - q_vars[34]) / q_vars[36] + q_vars[34]; }
-            if (q_vars[37] != 0.0) { uv.y = (uv.y - q_vars[35]) / q_vars[37] + q_vars[35]; }
         } else {
             let tw = uv - vec2f(q_vars[34], q_vars[35]);
             let tc = cos(q_vars[40]);
@@ -2951,8 +3129,32 @@ mod tests {
 
     #[test]
     fn inlines_math_constants() {
-        let wgsl = render("shader_body { float a = M_PI_2 * 2.0; ret = float3(a); }");
-        assert!(wgsl.contains("1.5707963267948966 * 2.0"));
+        let wgsl = render("shader_body { float a = M_PI_2 * M_INV_PI_2; ret = float3(a); }");
+        assert!(wgsl.contains("6.283185307179586 * 0.15915494309189535"));
+    }
+
+    #[test]
+    fn lowers_smoothstep_fmod_distance_reflect_and_safe_div_pow() {
+        let program = parse(
+            "shader_body {
+                float s = smoothstep(1.0, 0.0, uv.x);
+                float m = fmod(uv.x, uv.y);
+                float d = distance(uv, float2(0.5, 0.5));
+                float2 rf = reflect(uv, float2(0.0, 1.0));
+                float p = pow(uv.x, -0.5);
+                float q = 0.4 / uv.y;
+                float f = all(uv) + any(uv);
+                ret = float3(s + m + d + p + q + f, rf.x, rf.y);
+            }",
+        )
+        .unwrap();
+        let wgsl = render_contract_wgsl(&program, FragmentKind::Warp).unwrap();
+        assert!(wgsl.contains("_md_smoothstep1("));
+        assert!(wgsl.contains("_md_nz1(uv.y)"));
+        assert!(wgsl.contains("distance("));
+        assert!(wgsl.contains("reflect("));
+        assert!(wgsl.contains("_md_pow1("));
+        assert!(naga_ok(&wgsl), "contract WGSL must be naga-valid:\n{wgsl}");
     }
 
     #[test]

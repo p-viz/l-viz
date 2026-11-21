@@ -43,6 +43,16 @@ fn _eel_pow(a: f32, b: f32) -> f32 {
 fn _eel_round(v: f32) -> f32 {
     return select(floor(v + 0.5), ceil(v - 0.5), v < 0.0);
 }
+// MilkDrop2 / projectM (`projectm-eval`) division & modulo by zero return 0.0
+// so uninitialized frame-0 denominators never poison persistent state with NaN.
+fn _eel_div(a: f32, b: f32) -> f32 {
+    if (abs(b) < 1e-30) { return 0.0; }
+    return a / b;
+}
+fn _eel_mod(a: f32, b: f32) -> f32 {
+    if (abs(b) < 1e-30) { return 0.0; }
+    return a % b;
+}
 
 fn pass_0_shape0_frame() {
     vars.sounds = (((vars.bass + vars.treb) + vars.mid) / 3.0);

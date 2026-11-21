@@ -152,11 +152,8 @@ pub fn evaluate_builtin_wave(
     out_draw_calls: &mut Vec<DynamicDrawCall>,
     sources: &mut Vec<crate::math_engine::GeomDrawSource>,
 ) {
-    let fshader = scope_get_or(context, "fshader", 0.0);
-    if fshader >= 1.0 {
-        return;
-    }
-
+    // MilkDrop parity: `fShader` controls MilkDrop 1.x composite hue-shader
+    // tinting, NOT builtin-wave visibility — only `wave_a <= 0` hides the wave.
     let wave_a = scope_get_or(context, "wave_a", scope_get_or(context, "fwavealpha", 0.8));
     if wave_a <= 0.0 {
         return;
@@ -176,7 +173,7 @@ pub fn evaluate_builtin_wave(
     let mut wave_mystery = scope_get_or(
         context,
         "wave_mystery",
-        scope_get_or(context, "fwavenwaveparam", 0.0),
+        scope_get_or(context, "fwaveparam", 0.0),
     );
     let b_maximize = flag_of(context, &["wave_brighten", "bmaximizewavecolor"]);
     // Additive/dots/thick have per-frame spellings (`wave_additive`,

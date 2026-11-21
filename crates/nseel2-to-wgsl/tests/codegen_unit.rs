@@ -117,11 +117,45 @@ fn loop_lowers_to_real_bounded_loop() {
 fn while_lowers_to_condition_checked_loop() {
     let joined = stmts("i=0; while(i<4, i=i+1;);").join("\n");
     // Condition re-evaluated per iteration with `> 0` truthiness...
-    assert!(joined.contains("<= 0.0) { break; }"));
+    assert!(joined.contains("> 0.0)) { break; }"));
     assert!(joined.contains("vars.i"));
     // ...under the hard iteration cap.
     assert!(joined.contains(">= 500000u) { break; }"));
     assert!(joined.contains("vars.i = (vars.i + 1.0);"));
+}
+
+#[test]
+fn while_one_arg_exec2_and_nested_tail_if_lower_for_real() {
+    let program = nseel2::parse(
+        "if (a > 0, if (b > 0, x = 1; y = 2, x = 0), x = -1); \
+         while (exec2(n = n - 1; gmegabuf(n) = n;, n > 0)); \
+         z = 1 / cal;",
+    )
+    .unwrap();
+    let wgsl =
+        nseel2_to_wgsl::render_per_frame_contract_wgsl(&program, &Default::default()).unwrap();
+    // Nested tail `if` keeps real branch assignments instead of select().
+    assert!(
+        wgsl.contains("x = 1.0;"),
+        "missing nested tail assign: {wgsl}"
+    );
+    assert!(
+        wgsl.contains("y = 2.0;"),
+        "missing nested tail assign: {wgsl}"
+    );
+    // 1-arg while(exec2(...)) lowers to a real bounded loop with gmegabuf store.
+    assert!(wgsl.contains("loop {"), "missing 1-arg while loop: {wgsl}");
+    assert!(
+        wgsl.contains("_gm[_mb_idx("),
+        "missing gmegabuf store in while(exec2): {wgsl}"
+    );
+    // Runtime division routes through zero-safe _eel_div.
+    assert!(
+        wgsl.contains("_eel_div(1.0, cal)"),
+        "missing _eel_div: {wgsl}"
+    );
+    // Full module must naga-validate cleanly.
+    naga::front::wgsl::parse_str(&wgsl).expect("WGSL must parse in naga");
 }
 
 #[test]
@@ -423,5 +457,66 @@ fn wave_exec_uses_inv_aspect_and_y_flip() {
             .contains("(pts_w[i].y * -2.0 + 1.0) * inv_aspect_y"),
         "wave_exec must apply y-flip and inv_aspect_y:\n{}",
         info.wgsl
+    );
+}
+
+#[test]
+fn per_vertex_run_allows_mutating_x_and_y_and_sqrt_uses_abs() {
+    let pf = nseel2::parse("q1 = sqrt(-4);").unwrap();
+    let pv = nseel2::parse("x = x - 0.5; y = y - 0.5; dx = x * 0.01; dy = y * 0.01;").unwrap();
+    let wgsl = nseel2_to_wgsl::render_per_frame_and_vertex_contract_wgsl(
+        &pf,
+        &std::collections::BTreeMap::new(),
+        Some(&pv),
+        &[],
+    )
+    .unwrap();
+    assert!(wgsl.contains("sqrt(abs("));
+    assert!(wgsl.contains("fn _per_vertex_run(_pv_x: f32, _pv_y: f32)"));
+    let module = naga::front::wgsl::parse_str(&wgsl).expect("WGSL parses");
+    let mut v = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    );
+    v.validate(&module)
+        .unwrap_or_else(|e| panic!("naga validation failed: {e}\n{wgsl}"));
+}
+
+#[test]
+fn wave_exec_persists_per_point_state_after_loop() {
+    let empty_prog = nseel2::parse("").unwrap();
+    let pp = nseel2::parse("mx = mx + 0.01; x = mx;").unwrap();
+    let seeds = vec![
+        ("r".to_string(), 1.0),
+        ("g".to_string(), 1.0),
+        ("b".to_string(), 1.0),
+        ("a".to_string(), 1.0),
+        ("x".to_string(), 0.5),
+        ("y".to_string(), 0.5),
+        ("samples".to_string(), 64.0),
+        ("sep".to_string(), 0.0),
+        ("scaling".to_string(), 1.0),
+        ("smoothing".to_string(), 0.5),
+    ];
+    let state_vars = vec!["mx".to_string()];
+    let wave_spec = nseel2_to_wgsl::WaveGpuSpec {
+        slot: 0,
+        bspectrum: false,
+        busedots: false,
+        seeds: &seeds,
+        state_vars: &state_vars,
+        per_frame: &empty_prog,
+        per_point: &pp,
+    };
+    let info =
+        nseel2_to_wgsl::render_geometry_contract_wgsl(&[], &[wave_spec], false, false).unwrap();
+    let last_loop_end = info
+        .wgsl
+        .rfind("cols_w[i] = vec4<f32>(r, g, b, a);")
+        .expect("per-point loop present");
+    let after_loop = &info.wgsl[last_loop_end..];
+    assert!(
+        after_loop.contains("shape_state[0u + 0u] = mx;"),
+        "wave_exec must persist per-point state vars after the per-point loop:\n{after_loop}"
     );
 }
