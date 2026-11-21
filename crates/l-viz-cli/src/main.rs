@@ -463,10 +463,13 @@ fn read_shader_text(path: &Path, ext: &str) -> Result<(String, String)> {
             let mut entry = archive
                 .by_index(i)
                 .with_context(|| format!("reading entry of {}", path.display()))?;
-            if entry.is_dir() || !entry.name().ends_with(ext) {
+            let name = entry
+                .name()
+                .with_context(|| format!("reading entry name of {}", path.display()))?
+                .into_owned();
+            if entry.is_dir() || !name.ends_with(ext) {
                 continue;
             }
-            let name = entry.name().to_string();
             let mut buf = Vec::new();
             std::io::Read::read_to_end(&mut entry, &mut buf)
                 .with_context(|| format!("reading {name} from {}", path.display()))?;
