@@ -454,9 +454,13 @@ fn wave_exec_uses_inv_aspect_and_y_flip() {
     );
     assert!(
         info.wgsl
-            .contains("(pts_w[i].y * -2.0 + 1.0) * inv_aspect_y"),
+            .contains("(wave_data[3072u + i * 2u + 1u] * -2.0 + 1.0) * inv_aspect_y"),
         "wave_exec must apply y-flip and inv_aspect_y:\n{}",
         info.wgsl
+    );
+    assert!(
+        !info.wgsl.contains("var raw_l") && !info.wgsl.contains("var pts_w"),
+        "wave_exec must use wave_data scratch storage instead of large function-local arrays"
     );
 }
 
@@ -512,7 +516,7 @@ fn wave_exec_persists_per_point_state_after_loop() {
         nseel2_to_wgsl::render_geometry_contract_wgsl(&[], &[wave_spec], false, false).unwrap();
     let last_loop_end = info
         .wgsl
-        .rfind("cols_w[i] = vec4<f32>(r, g, b, a);")
+        .rfind("wave_data[4096u + i * 4u + 3u] = a;")
         .expect("per-point loop present");
     let after_loop = &info.wgsl[last_loop_end..];
     assert!(
