@@ -3725,12 +3725,13 @@ fn _gm_read(i: f32) -> f32 {
         let _ = writeln!(wf, "        }}");
         let _ = writeln!(wf, "    }}");
 
-        // Normalization: mult = scaling * fwavescale, times the source
-        // factor — spectrum bins get 0.15, PCM gets 0.004*128 = 0.512
-        // (projectM range compensation; CPU parity).
+        // Normalization: mult = scaling times the source factor — spectrum
+        // bins get 0.15, PCM gets 0.004*128 = 0.512 (projectM range
+        // compensation; CPU parity). MilkDrop2 DrawCustomWaves does NOT
+        // multiply custom waves by global `fwavescale`.
         let _ = writeln!(
             wf,
-            "    let mult_v = scaling * fwavescale * select(0.512, 0.15, bspectrum);"
+            "    let mult_v = scaling * select(0.512, 0.15, bspectrum);"
         );
         let _ = writeln!(wf, "    for (var i: u32 = 0u; i < sc; i++) {{");
         let _ = writeln!(wf, "        raw_l[i] *= mult_v;");
@@ -3743,6 +3744,13 @@ fn _gm_read(i: f32) -> f32 {
         // emitter's SmoothWave (2n-1 points, midpoints carry the left color).
         let _ = writeln!(wf, "    var pts_w: array<vec2<f32>, 512>;");
         let _ = writeln!(wf, "    var cols_w: array<vec4<f32>, 512>;");
+        // Snapshot post-per-frame color/alpha so each point resets r/g/b/a
+        // before running per-point code (MilkDrop2/CPU parity: `a = a * sample`
+        // at sample=0 must not leave a=0 for all subsequent points).
+        let _ = writeln!(wf, "    let _wf_r = r;");
+        let _ = writeln!(wf, "    let _wf_g = g;");
+        let _ = writeln!(wf, "    let _wf_b = b;");
+        let _ = writeln!(wf, "    let _wf_a = a;");
         let _ = writeln!(wf, "    for (var i: u32 = 0u; i < sc; i++) {{");
         // Per-point readonly inputs, declared with the same sanitizer the
         // statement renderer uses (`sample` is a WGSL reserved word).
@@ -3759,6 +3767,10 @@ fn _gm_read(i: f32) -> f32 {
         );
         let _ = writeln!(wf, "        {s_x} = 0.5 + {s_value1};");
         let _ = writeln!(wf, "        {s_y} = 0.5 + {s_value2};");
+        let _ = writeln!(wf, "        r = _wf_r;");
+        let _ = writeln!(wf, "        g = _wf_g;");
+        let _ = writeln!(wf, "        b = _wf_b;");
+        let _ = writeln!(wf, "        a = _wf_a;");
         let _ = writeln!(wf, "        var {} = f32(i);", sanitize("instance"));
 
         // Per-point program statements
