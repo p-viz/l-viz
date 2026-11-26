@@ -123,16 +123,17 @@ Current status:
 | AST → WGSL codegen | 100% (157/157) |
 | naga-valid WGSL | 100% (157/157) |
 
-## Status against the 321 full-shader-suite-plus corpus:
+## Status against the 322 full-shader-suite-plus corpus:
 
 Run with `l-viz-cli isf-report ../p-viz-preset-pack/isf` (zip archives;
 previously run over `shaders/isf/full-shader-suite-plus` loose files).
-Current status:
+Curated CI gate (`shaders/isf/test-shaders`): **54/54 (100%)**.
+Current full-pack status:
 
 | Stage | Coverage |
 |-------|----------|
-| Parse GLSL body + header | 100% (321/321) |
-| AST → WGSL codegen | 100% (321/321) |
-| naga-valid WGSL | 100% (321/321) |
+| Parse GLSL body + header | 100% (322/322) |
+| AST → WGSL codegen | 100% (322/322) |
+| naga-valid WGSL | 100% (322/322) |
 
 Each triage adds a new minimal fixture above rather than ad hoc fixes.

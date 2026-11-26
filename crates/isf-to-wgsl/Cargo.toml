@@ -1,9 +1,12 @@
 [package]
-name = "isf-to-wgsl"
+name = "l-viz-isf-to-wgsl"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "ISF metadata mapping and WGSL code generation adapter targeting the frozen render contract."
 
 [dependencies]
@@ -13,3 +16,6 @@ glsl-to-wgsl.workspace = true
 
 [dev-dependencies]
 naga.workspace = true
+
+[lints]
+workspace = true

@@ -28,7 +28,7 @@ fn main() {
             std::process::exit(1);
         }
     };
-    match isf_to_wgsl::render_wgsl(&program) {
+    match l_viz_isf_to_wgsl::render_wgsl(&program) {
         Ok(wgsl) => println!("{wgsl}"),
         Err(e) => {
             eprintln!("codegen error: {e}");

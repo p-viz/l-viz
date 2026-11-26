@@ -1,52 +1,26 @@
 use l_viz::transpile_isf;
+use std::path::Path;
 
 #[test]
 fn test_all_10_shaders_transpile() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/isf/test-shaders");
     let shaders = [
-        (
-            "BitStreamer",
-            include_str!("../../../shaders/isf/test-shaders/BitStreamer.fs"),
-        ),
-        (
-            "Cubes",
-            include_str!("../../../shaders/isf/test-shaders/Cubes.fs"),
-        ),
-        (
-            "Cubes+Spheres",
-            include_str!("../../../shaders/isf/test-shaders/Cubes+Spheres.fs"),
-        ),
-        (
-            "DotWorld",
-            include_str!("../../../shaders/isf/test-shaders/DotWorld.fs"),
-        ),
-        (
-            "FluidDynamics",
-            include_str!("../../../shaders/isf/test-shaders/FluidDynamics.fs"),
-        ),
-        (
-            "HoleWorld1",
-            include_str!("../../../shaders/isf/test-shaders/HoleWorld1.fs"),
-        ),
-        (
-            "Jazz Universe",
-            include_str!("../../../shaders/isf/test-shaders/Jazz Universe.fs"),
-        ),
-        (
-            "VoxelEngine",
-            include_str!("../../../shaders/isf/test-shaders/VoxelEngine.fs"),
-        ),
-        (
-            "PhiPiSpiral",
-            include_str!("../../../shaders/isf/test-shaders/PhiPiSpiral.fs"),
-        ),
-        (
-            "RepeatedObjects",
-            include_str!("../../../shaders/isf/test-shaders/RepeatedObjects.fs"),
-        ),
+        ("BitStreamer", "BitStreamer.fs"),
+        ("Cubes", "Cubes.fs"),
+        ("Cubes+Spheres", "Cubes+Spheres.fs"),
+        ("DotWorld", "DotWorld.fs"),
+        ("FluidDynamics", "FluidDynamics.fs"),
+        ("HoleWorld1", "HoleWorld1.fs"),
+        ("Jazz Universe", "Jazz Universe.fs"),
+        ("VoxelEngine", "VoxelEngine.fs"),
+        ("PhiPiSpiral", "PhiPiSpiral.fs"),
+        ("RepeatedObjects", "RepeatedObjects.fs"),
     ];
 
-    for (name, src) in shaders {
-        let outcome = transpile_isf(src).unwrap_or_else(|e| panic!("{name} transpile error: {e}"));
+    for (name, file) in shaders {
+        let src = std::fs::read_to_string(dir.join(file))
+            .unwrap_or_else(|e| panic!("failed to read {file}: {e}"));
+        let outcome = transpile_isf(&src).unwrap_or_else(|e| panic!("{name} transpile error: {e}"));
         println!("=== {name} (validated={}) ===", outcome.validated);
         assert!(
             outcome.validated,

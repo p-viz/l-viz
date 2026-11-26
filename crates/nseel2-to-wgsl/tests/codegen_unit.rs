@@ -1,6 +1,6 @@
 //! Unit-level checks of the NS-EEL2 -> WGSL lowering (public API).
 
-use nseel2_to_wgsl::{fmt_f32, render_statements};
+use l_viz_nseel2_to_wgsl::{fmt_f32, render_statements};
 
 fn stmts(src: &str) -> Vec<String> {
     let program = nseel2::parse(src).unwrap();
@@ -132,8 +132,8 @@ fn while_one_arg_exec2_and_nested_tail_if_lower_for_real() {
          z = 1 / cal;",
     )
     .unwrap();
-    let wgsl =
-        nseel2_to_wgsl::render_per_frame_contract_wgsl(&program, &Default::default()).unwrap();
+    let wgsl = l_viz_nseel2_to_wgsl::render_per_frame_contract_wgsl(&program, &Default::default())
+        .unwrap();
     // Nested tail `if` keeps real branch assignments instead of select().
     assert!(
         wgsl.contains("x = 1.0;"),
@@ -174,8 +174,8 @@ fn megabuf_store_inside_loop_body_survives() {
     // Through the per-frame contract emitter (the local family with live
     // megabuf buffers): the store builtin must keep its effect in-body.
     let program = nseel2::parse("loop(4, megabuf(3)=megabuf(3)+1;);").unwrap();
-    let wgsl =
-        nseel2_to_wgsl::render_per_frame_contract_wgsl(&program, &Default::default()).unwrap();
+    let wgsl = l_viz_nseel2_to_wgsl::render_per_frame_contract_wgsl(&program, &Default::default())
+        .unwrap();
     assert!(wgsl.contains("loop {"));
     assert!(wgsl.contains("_mb[_mb_idx("));
 }
@@ -262,7 +262,7 @@ fn deep_loop_with_rand_hoisted_once() {
 
 #[test]
 fn geometry_wave_per_frame_time_is_naga_valid() {
-    use nseel2_to_wgsl::{WaveGpuSpec, render_geometry_contract_wgsl};
+    use l_viz_nseel2_to_wgsl::{WaveGpuSpec, render_geometry_contract_wgsl};
     let per_frame = nseel2::parse("q1 = time + bass + frame + bass_att + treble;").unwrap();
     let per_point = nseel2::parse("q1 = q1 + sample + value1 + instance + time;").unwrap();
     let spec = WaveGpuSpec {
@@ -297,7 +297,7 @@ fn geometry_wave_per_frame_time_is_naga_valid() {
 
 #[test]
 fn geometry_shape_instance_is_defined() {
-    use nseel2_to_wgsl::{ShapeGpuSpec, render_geometry_contract_wgsl};
+    use l_viz_nseel2_to_wgsl::{ShapeGpuSpec, render_geometry_contract_wgsl};
     let prog = nseel2::parse("q1 = instance + time + bass_att;").unwrap();
     let spec = ShapeGpuSpec {
         slot: 0,
@@ -325,7 +325,7 @@ fn per_pixel_declares_live_megabuf_bindings() {
     // (contract 27/28) instead of the historical zero-stubs, so per-pixel
     // equations observe post-per-frame values like every other stage.
     let program = nseel2::parse("zoom = 0.99 + abs(megabuf(10));").unwrap();
-    let wgsl = nseel2_to_wgsl::render_per_pixel_contract_wgsl(&program).unwrap();
+    let wgsl = l_viz_nseel2_to_wgsl::render_per_pixel_contract_wgsl(&program).unwrap();
     assert!(
         wgsl.contains("@group(0) @binding(27)"),
         "per-pixel must declare megabuf binding"
@@ -367,8 +367,8 @@ fn mod_lowering_guards_divisor_in_select_order() {
     // falling back to 1 only when round(b) == 0. The inverted order divided
     // everything by 1 and broke mod()-driven beat detectors on GPU.
     let program = nseel2::parse("q10 = mod(7, 3);").unwrap();
-    let wgsl =
-        nseel2_to_wgsl::render_per_frame_contract_wgsl(&program, &Default::default()).unwrap();
+    let wgsl = l_viz_nseel2_to_wgsl::render_per_frame_contract_wgsl(&program, &Default::default())
+        .unwrap();
     assert!(
         wgsl.contains("select(i32(_eel_round(3.0)), 1, i32(_eel_round(3.0)) == 0)"),
         "mod divisor guard order wrong:\n{wgsl}"
@@ -385,8 +385,8 @@ fn mod_lowering_uses_half_away_rounding() {
     // half-away; mod() operands must go through _eel_round or exact-.5
     // inputs desync accumulators between paths.
     let program = nseel2::parse("q10 = mod(7, 3);").unwrap();
-    let wgsl =
-        nseel2_to_wgsl::render_per_frame_contract_wgsl(&program, &Default::default()).unwrap();
+    let wgsl = l_viz_nseel2_to_wgsl::render_per_frame_contract_wgsl(&program, &Default::default())
+        .unwrap();
     assert!(
         wgsl.contains("_eel_round(7.0)"),
         "mod operands must use _eel_round:\n{wgsl}"
@@ -400,7 +400,7 @@ fn mod_lowering_uses_half_away_rounding() {
 #[test]
 fn shape_exec_uses_center_y_flip() {
     let prog = nseel2::Program(vec![]);
-    let shape_spec = nseel2_to_wgsl::ShapeGpuSpec {
+    let shape_spec = l_viz_nseel2_to_wgsl::ShapeGpuSpec {
         slot: 0,
         textured: false,
         seeds: &[],
@@ -408,7 +408,8 @@ fn shape_exec_uses_center_y_flip() {
         program: &prog,
     };
     let info =
-        nseel2_to_wgsl::render_geometry_contract_wgsl(&[shape_spec], &[], false, false).unwrap();
+        l_viz_nseel2_to_wgsl::render_geometry_contract_wgsl(&[shape_spec], &[], false, false)
+            .unwrap();
     assert!(
         info.wgsl.contains("let cyg = y * -2.0 + 1.0;"),
         "shape_exec must use y-flip: let cyg = y * -2.0 + 1.0;\n{}",
@@ -431,7 +432,7 @@ fn wave_exec_uses_inv_aspect_and_y_flip() {
         ("scaling".to_string(), 1.0),
         ("smoothing".to_string(), 0.5),
     ];
-    let wave_spec = nseel2_to_wgsl::WaveGpuSpec {
+    let wave_spec = l_viz_nseel2_to_wgsl::WaveGpuSpec {
         slot: 0,
         bspectrum: false,
         busedots: false,
@@ -440,8 +441,8 @@ fn wave_exec_uses_inv_aspect_and_y_flip() {
         per_frame: &empty_prog,
         per_point: &empty_prog,
     };
-    let info =
-        nseel2_to_wgsl::render_geometry_contract_wgsl(&[], &[wave_spec], false, false).unwrap();
+    let info = l_viz_nseel2_to_wgsl::render_geometry_contract_wgsl(&[], &[wave_spec], false, false)
+        .unwrap();
     assert!(
         info.wgsl.contains("let inv_aspect_x = geom_consts[5];"),
         "wave_exec must load inv_aspect_x from geom_consts[5]:\n{}",
@@ -468,7 +469,7 @@ fn wave_exec_uses_inv_aspect_and_y_flip() {
 fn per_vertex_run_allows_mutating_x_and_y_and_sqrt_uses_abs() {
     let pf = nseel2::parse("q1 = sqrt(-4);").unwrap();
     let pv = nseel2::parse("x = x - 0.5; y = y - 0.5; dx = x * 0.01; dy = y * 0.01;").unwrap();
-    let wgsl = nseel2_to_wgsl::render_per_frame_and_vertex_contract_wgsl(
+    let wgsl = l_viz_nseel2_to_wgsl::render_per_frame_and_vertex_contract_wgsl(
         &pf,
         &std::collections::BTreeMap::new(),
         Some(&pv),
@@ -503,7 +504,7 @@ fn wave_exec_persists_per_point_state_after_loop() {
         ("smoothing".to_string(), 0.5),
     ];
     let state_vars = vec!["mx".to_string()];
-    let wave_spec = nseel2_to_wgsl::WaveGpuSpec {
+    let wave_spec = l_viz_nseel2_to_wgsl::WaveGpuSpec {
         slot: 0,
         bspectrum: false,
         busedots: false,
@@ -512,8 +513,8 @@ fn wave_exec_persists_per_point_state_after_loop() {
         per_frame: &empty_prog,
         per_point: &pp,
     };
-    let info =
-        nseel2_to_wgsl::render_geometry_contract_wgsl(&[], &[wave_spec], false, false).unwrap();
+    let info = l_viz_nseel2_to_wgsl::render_geometry_contract_wgsl(&[], &[wave_spec], false, false)
+        .unwrap();
     let last_loop_end = info
         .wgsl
         .rfind("wave_data[4096u + i * 4u + 3u] = a;")

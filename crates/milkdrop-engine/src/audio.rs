@@ -1,4 +1,4 @@
-/// Host-agnostic audio snapshot consumed by [`MathEngine`].
+/// Host-agnostic audio snapshot consumed by [`crate::MathEngine`].
 ///
 /// Mirrors the subset of t-viz's `AudioFeatures` the equations actually
 /// read. Hosts convert their own FFT feature struct into this at the call

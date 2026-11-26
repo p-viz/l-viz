@@ -57,7 +57,7 @@ fn main() {
                 continue;
             }
         };
-        let wgsl = match isf_to_wgsl::render_wgsl(&program) {
+        let wgsl = match l_viz_isf_to_wgsl::render_wgsl(&program) {
             Ok(w) => {
                 generated += 1;
                 w

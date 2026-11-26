@@ -1,9 +1,12 @@
 [package]
-name = "shadertoy-frontend"
+name = "l-viz-shadertoy-frontend"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "Lexer, parser, AST and JSON metadata for Shadertoy GLSL shaders (Image/Buffer/Common passes)."
 
 [dependencies]
@@ -15,3 +18,6 @@ regex.workspace = true
 
 [dev-dependencies]
 naga.workspace = true
+
+[lints]
+workspace = true

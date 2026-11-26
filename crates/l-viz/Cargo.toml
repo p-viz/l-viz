@@ -4,7 +4,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Core shader transpilation and audio visualization processing library."
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../../README.md"
+description = "Core shader transpilation (MilkDrop, ISF, Shadertoy) and audio visualization processing library."
 
 [dependencies]
 thiserror.workspace = true
@@ -22,3 +26,6 @@ isf-to-wgsl.workspace = true
 shadertoy-frontend.workspace = true
 shadertoy-to-wgsl.workspace = true
 naga.workspace = true
+
+[lints]
+workspace = true

@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use nseel2_to_wgsl::render_per_frame_contract_wgsl;
+use l_viz_nseel2_to_wgsl::render_per_frame_contract_wgsl;
 
 fn naga_validate(wgsl: &str) {
     let module = naga::front::wgsl::parse_str(wgsl)

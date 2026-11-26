@@ -1,9 +1,12 @@
 [package]
-name = "glsl-frontend"
+name = "l-viz-glsl-frontend"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "GLSL lexer/parser/AST for fragment shaders targeting WGSL transpilation."
 
 [dependencies]
@@ -11,3 +14,6 @@ thiserror.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+
+[lints]
+workspace = true

@@ -333,23 +333,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "glsl-frontend"
-version = "0.1.0"
-dependencies = [
- "insta",
- "thiserror",
-]
-
-[[package]]
-name = "glsl-to-wgsl"
-version = "0.1.0"
-dependencies = [
- "glsl-frontend",
- "naga",
- "thiserror",
-]
-
-[[package]]
 name = "half"
 version = "2.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -375,25 +358,6 @@ name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
-
-[[package]]
-name = "hlsl-frontend"
-version = "0.1.0"
-dependencies = [
- "thiserror",
-]
-
-[[package]]
-name = "hlsl-to-wgsl"
-version = "0.1.0"
-dependencies = [
- "hlsl-frontend",
- "insta",
- "milk-ir",
- "milk-parser",
- "naga",
- "thiserror",
-]
 
 [[package]]
 name = "indexmap"
@@ -424,27 +388,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
-name = "isf-frontend"
-version = "0.1.0"
-dependencies = [
- "glsl-frontend",
- "naga",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "isf-to-wgsl"
-version = "0.1.0"
-dependencies = [
- "glsl-to-wgsl",
- "isf-frontend",
- "naga",
- "thiserror",
-]
-
-[[package]]
 name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -464,20 +407,20 @@ dependencies = [
 name = "l-viz"
 version = "0.1.0"
 dependencies = [
- "glsl-frontend",
- "glsl-to-wgsl",
- "hlsl-frontend",
- "hlsl-to-wgsl",
- "isf-frontend",
- "isf-to-wgsl",
- "milk-ir",
- "milk-parser",
- "milkdrop-engine",
+ "l-viz-glsl-frontend",
+ "l-viz-glsl-to-wgsl",
+ "l-viz-hlsl-frontend",
+ "l-viz-hlsl-to-wgsl",
+ "l-viz-isf-frontend",
+ "l-viz-isf-to-wgsl",
+ "l-viz-milk-ir",
+ "l-viz-milk-parser",
+ "l-viz-milkdrop-engine",
+ "l-viz-nseel2",
+ "l-viz-nseel2-to-wgsl",
+ "l-viz-shadertoy-frontend",
+ "l-viz-shadertoy-to-wgsl",
  "naga",
- "nseel2",
- "nseel2-to-wgsl",
- "shadertoy-frontend",
- "shadertoy-to-wgsl",
  "thiserror",
 ]
 
@@ -487,19 +430,151 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "hlsl-frontend",
- "isf-frontend",
- "isf-to-wgsl",
  "l-viz",
- "milk-ir",
- "milk-parser",
+ "l-viz-hlsl-frontend",
+ "l-viz-isf-frontend",
+ "l-viz-isf-to-wgsl",
+ "l-viz-milk-ir",
+ "l-viz-milk-parser",
+ "l-viz-shadertoy-frontend",
+ "l-viz-shadertoy-to-wgsl",
  "naga",
  "rayon",
  "serde",
  "serde_json",
- "shadertoy-frontend",
- "shadertoy-to-wgsl",
  "zip",
+]
+
+[[package]]
+name = "l-viz-glsl-frontend"
+version = "0.1.0"
+dependencies = [
+ "insta",
+ "thiserror",
+]
+
+[[package]]
+name = "l-viz-glsl-to-wgsl"
+version = "0.1.0"
+dependencies = [
+ "l-viz-glsl-frontend",
+ "naga",
+ "thiserror",
+]
+
+[[package]]
+name = "l-viz-hlsl-frontend"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
+name = "l-viz-hlsl-to-wgsl"
+version = "0.1.0"
+dependencies = [
+ "insta",
+ "l-viz-hlsl-frontend",
+ "l-viz-milk-ir",
+ "l-viz-milk-parser",
+ "naga",
+ "thiserror",
+]
+
+[[package]]
+name = "l-viz-isf-frontend"
+version = "0.1.0"
+dependencies = [
+ "l-viz-glsl-frontend",
+ "naga",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "l-viz-isf-to-wgsl"
+version = "0.1.0"
+dependencies = [
+ "l-viz-glsl-to-wgsl",
+ "l-viz-isf-frontend",
+ "naga",
+ "thiserror",
+]
+
+[[package]]
+name = "l-viz-milk-ir"
+version = "0.1.0"
+dependencies = [
+ "insta",
+ "l-viz-milk-parser",
+ "l-viz-nseel2",
+ "l-viz-nseel2-to-wgsl",
+ "naga",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "l-viz-milk-parser"
+version = "0.1.0"
+dependencies = [
+ "insta",
+ "thiserror",
+]
+
+[[package]]
+name = "l-viz-milkdrop-engine"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "evalexpr",
+ "l-viz-nseel2",
+ "rand",
+ "regex",
+ "tracing",
+]
+
+[[package]]
+name = "l-viz-nseel2"
+version = "0.1.0"
+dependencies = [
+ "insta",
+ "l-viz-milk-parser",
+]
+
+[[package]]
+name = "l-viz-nseel2-to-wgsl"
+version = "0.1.0"
+dependencies = [
+ "insta",
+ "l-viz-milk-parser",
+ "l-viz-nseel2",
+ "naga",
+]
+
+[[package]]
+name = "l-viz-shadertoy-frontend"
+version = "0.1.0"
+dependencies = [
+ "l-viz-glsl-frontend",
+ "naga",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "l-viz-shadertoy-to-wgsl"
+version = "0.1.0"
+dependencies = [
+ "l-viz-glsl-frontend",
+ "l-viz-glsl-to-wgsl",
+ "l-viz-shadertoy-frontend",
+ "naga",
+ "thiserror",
 ]
 
 [[package]]
@@ -531,40 +606,6 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
-
-[[package]]
-name = "milk-ir"
-version = "0.1.0"
-dependencies = [
- "insta",
- "milk-parser",
- "naga",
- "nseel2",
- "nseel2-to-wgsl",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "milk-parser"
-version = "0.1.0"
-dependencies = [
- "insta",
- "thiserror",
-]
-
-[[package]]
-name = "milkdrop-engine"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "evalexpr",
- "nseel2",
- "rand",
- "regex",
- "tracing",
-]
 
 [[package]]
 name = "naga"
@@ -613,26 +654,6 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
-]
-
-[[package]]
-name = "nseel2"
-version = "0.1.0"
-dependencies = [
- "insta",
- "milk-parser",
- "thiserror",
-]
-
-[[package]]
-name = "nseel2-to-wgsl"
-version = "0.1.0"
-dependencies = [
- "insta",
- "milk-parser",
- "naga",
- "nseel2",
- "thiserror",
 ]
 
 [[package]]
@@ -841,29 +862,6 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
-]
-
-[[package]]
-name = "shadertoy-frontend"
-version = "0.1.0"
-dependencies = [
- "glsl-frontend",
- "naga",
- "regex",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "shadertoy-to-wgsl"
-version = "0.1.0"
-dependencies = [
- "glsl-frontend",
- "glsl-to-wgsl",
- "naga",
- "shadertoy-frontend",
- "thiserror",
 ]
 
 [[package]]

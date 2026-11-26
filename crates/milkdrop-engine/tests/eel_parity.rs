@@ -10,8 +10,8 @@
 
 use std::collections::HashMap;
 
-use milkdrop_engine::math_context::{create_math_context_with_seed, eval_node_with_fallback};
-use milkdrop_engine::math_expr::parse_equations;
+use l_viz_milkdrop_engine::math_context::{create_math_context_with_seed, eval_node_with_fallback};
+use l_viz_milkdrop_engine::math_expr::parse_equations;
 use nseel2::Interpreter;
 
 /// Evaluate a statement list through the PRODUCTION engine (MathEngine,
@@ -36,7 +36,7 @@ fn both(src: &str, probe: &str, seed_vars: &[(&str, f64)]) -> (f64, f64) {
         .collect();
     let _ = &mut params;
     let empty: [Vec<String>; 4] = [vec![], vec![], vec![], vec![]];
-    let mut engine = milkdrop_engine::math_engine::MathEngine::new(
+    let mut engine = l_viz_milkdrop_engine::math_engine::MathEngine::new(
         &init,
         &lines,
         &[],
@@ -49,7 +49,7 @@ fn both(src: &str, probe: &str, seed_vars: &[(&str, f64)]) -> (f64, f64) {
     );
     // Audio/timing inputs are re-seeded by run_per_frame from the feature
     // snapshot — mirror any seeded vars into it.
-    let mut feats = milkdrop_engine::EngineAudio::default();
+    let mut feats = l_viz_milkdrop_engine::EngineAudio::default();
     for (k, v) in seed_vars {
         match *k {
             "bass" | "bass_rel" => feats.bass_rel = *v as f32,

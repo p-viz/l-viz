@@ -1,14 +1,19 @@
 [package]
-name = "nseel2"
+name = "l-viz-nseel2"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "NS-EEL2 lexer/parser/AST and reference interpreter for MilkDrop equations."
 
 [dependencies]
-thiserror.workspace = true
 
 [dev-dependencies]
 milk-parser.workspace = true
 insta.workspace = true
+
+[lints]
+workspace = true

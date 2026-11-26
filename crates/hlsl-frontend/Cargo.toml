@@ -1,10 +1,16 @@
 [package]
-name = "hlsl-frontend"
+name = "l-viz-hlsl-frontend"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "Lexer/parser/AST for the MilkDrop subset of HLSL shader bodies."
 
 [dependencies]
 thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -647,21 +647,26 @@ Single bind group for one render target. Indexes are global constants
 > now also visible to the fragment warp stage for D-02(A) field sampling
 > (flag at `[49]`, field at `[64..1600)`); the flag-gated compute path
 > extends the same group with **27 `megabuf: array<f32, MEGABUF_SLOTS>`** (per-instance),
-> **28 `gmegabuf: array<f32, MEGABUF_SLOTS>`** (global; both 1,048,576 slots
-> post 2026-09-04, sized from `nseel2::MEGABUF_SLOTS`), **29 vertex stream
+> **28 `gmegabuf: array<f32, GMEGABUF_TOTAL_SLOTS>`** (global; `1,048,576`
+> `MEGABUF_SLOTS` + `100` `REG_SLOTS` for `reg00..reg99` = `1,048,676` floats,
+> sized from `nseel2::GMEGABUF_TOTAL_SLOTS`), **29 vertex stream
 > `array<f32>` (8 floats/vertex `[x,y,r,g,b,a,u,v]`, `VERTEX|STORAGE`,
 > shared with the draw buffer)**, **30 draw plan `array<u32>`**,
 > **31 dynamic consts `array<f32,1600>`** (`[0..2)` aspect, `[2]` fwavescale,
 > `[3..5)` resolution, `[5..7)` inv_aspect, `[8..16)` t-vars, `[16..40)` builtin-wave block,
 > `[40..49)` motion-vector block, `[49]` warp-field valid flag,
 > `[64..1600)` warp displacement field `32×24×2`), **32 `shape_state /
-> wave_state`**, **33 `wave_data: array<f32,2048>`** (`[bins_l][bins_r]
-> [wave_l][wave_r]`), **34 `frame_state`** (persistent user vars, only
+> wave_state`**, **33 `wave_data: array<f32,12288>`** (`[0..2048)` host-uploaded
+> audio `[bins_l][bins_r][wave_l][wave_r]`, `[2048..10752)` compute scratch
+> space for custom-wave and builtin-wave smoothing arrays — expanded from 2048
+> on 2026-11-26 to eliminate per-thread local-memory VRAM blowup on NVIDIA GPUs),
+> **34 `frame_state`** (persistent user vars, only
 > when needed), and **35 `warp_field` alias** (per-frame stage alias of
 > binding 31 at byte offset 256, i.e. `consts[64]`; see warp-field
 > amendment above). Geometry-stage modules keep ≤8 storage buffers by
 > sharing binding 31/35 and by appending wave state after shape state in
-> binding 32. Hosts size megabuf from `MEGABUF_SLOTS` on both sides.
+> binding 32. Hosts size megabuf from `MEGABUF_SLOTS` / `GMEGABUF_TOTAL_SLOTS`
+> and `wave_data` to `12288 * 4` bytes on both sides.
 
 Channel mapping (MilkDrop, mirrors t-viz preamble):
 - `sampler_main` / feedback → binding 3 (+ 24 sampler)
@@ -1785,3 +1790,12 @@ Baseline: `preset-review/milkdrop-visual-classification.json` (v3); final report
 - **Net recovery vs v3 baseline:** **+963 `animated`**, **-469 `black` (-82.1%)**, **-456 `dim` (-50.0%)**, **-19 `static` (-86.4%)**, **-19 `flat` (-73.1%)**, **0 errors**.
 - **Regressions (v3 `animated` → final non-animated):** `0` → `static`, `0` → `flat`, `2` → `black` (both `shifter - dark tides` variants whose `wave_3` length gates on `int(vav * 5) > 0`, below the synthetic harness mean energy once frame-0 `1/0` NaN is eliminated).
 - **Hardware parity & workspace gates:** `l-viz` (`cargo test --workspace`, `clippy -D warnings`, `fmt`), `t-viz` (217 lib tests, `milkdrop_init_upload`, `milkdrop_p1_gate`, `milkdrop_per_pixel_megabuf`, `milkdrop_gpu_per_frame`, `milkdrop_geometry_golden`, `clippy -D warnings`, `fmt`), and `g-viz` (240 workspace tests, `clippy -D warnings`, `fmt`) all pass.
+
+### 13.4 Post-Review Wave 7 & Compute Local-Memory VRAM Fix (2026-11-26)
+
+19. **Custom wave `fWaveScale` parity & per-point `r/g/b/a` reset** (`l-viz` `34b1a62`):
+    - Applied `fWaveScale` consistently to custom wave audio samples and reset per-point `r/g/b/a` to wave per-frame values at the start of each sample iteration, matching CPU/projectM parity.
+    - Following user visual review across all remaining `black`/`dim`/`flat`/`static` presets, the verified working corpus in `p-viz-preset-pack/milkdrop` reached **9,721 / 9,802 (99.2%)** presets (81 remaining outliers cataloged under `shaders/milkdrop/debugging/`).
+20. **Eliminated 5.75 GB NVIDIA per-thread local-memory (`lmem`) VRAM reservation** (`l-viz` `907050e`):
+    - Moved all 10 large function-local wave/smoothing scratch arrays (`raw_l/r`, `pts_w`, `cols_w`, `pcm_l/r`, `w1/w2`, `sm1/sm2`) out of `@compute @workgroup_size(1)` stack memory into storage binding 33 `wave_data[2048..10752)` (`array<f32, 12288>` = 48 KB).
+    - Live RTX 3070 peak VRAM across 25 MilkDrop presets dropped from **+5,748 MiB to +194 MiB (-96.6%)** with bit-identical GPU/CPU geometry parity (`milkdrop_geometry_golden`).
