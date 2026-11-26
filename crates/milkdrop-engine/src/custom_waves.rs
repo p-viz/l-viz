@@ -200,33 +200,14 @@ pub fn evaluate_waves(
             }
         }
 
-        let wave_scale = scope_get_or(context, "fwavescale", 1.0);
-        if std::env::var("L_VIZ_DEBUG_WAVE").is_ok() {
-            eprintln!(
-                "[wave-debug] sc={sample_count} sep={sep} scaling={scaling} smoothing={smoothing} fwavescale={wave_scale} off1={offset1} off2={offset2} spectrum={b_spectrum}"
-            );
-            eprintln!(
-                "[wave-debug] raw_l[0..4]={:?}",
-                &raw_audio_l[..raw_audio_l.len().min(4)]
-            );
-            eprintln!(
-                "[wave-debug] smoothed[0..4]={:?}",
-                &smoothed_val_l[..smoothed_val_l.len().min(4)]
-            );
-            eprintln!(
-                "[wave-debug] mult={}",
-                0.004f64 * 128.0 * scaling * wave_scale
-            );
-        }
-        // In projectM, PCM data is in [-128, 128] range and spectrum data is
-        // FFT magnitude * equalization. The base multipliers (0.004 for PCM,
-        // 0.15 for spectrum) are designed for projectM's ranges. Since our PCM
-        // data is in [-1, 1], we multiply by 128.0 to normalize. Spectrum data
-        // already has its own scaling (gain * 32.0 + equalization) and should
-        // not receive the 128.0 factor.
+        // MilkDrop2 DrawCustomWaves scales custom-wave audio by the wave's own
+        // `wavecode_N_scaling` (NOT global `fWaveScale`, which only applies to
+        // the built-in waveform). Presets commonly set `fWaveScale=0.01` to
+        // suppress the built-in wave while setting `wavecode_0_scaling=100`.
+        // In projectM, PCM data is in [-128, 128] and spectrum data is FFT
+        // magnitude * equalization; our PCM is in [-1, 1], so multiply by 128.
         let pcm_normalization = 128.0;
         let mult = scaling
-            * wave_scale
             * (if b_spectrum {
                 0.15
             } else {
@@ -272,6 +253,14 @@ pub fn evaluate_waves(
 
             point_vars.set("x", 0.5 + smoothed_val_l[i]);
             point_vars.set("y", 0.5 + smoothed_val_r[i]);
+            // MilkDrop2 / projectM DrawCustomWaves resets r/g/b/a to the wave's
+            // post-per-frame values before every point so per-point equations
+            // like `a = a * sample` don't permanently zero out subsequent points
+            // after `sample = 0.0`.
+            point_vars.set("r", f_r);
+            point_vars.set("g", f_g);
+            point_vars.set("b", f_b);
+            point_vars.set("a", f_a);
 
             let errs = interp.eval_program_chained_tolerant(
                 &custom_wave_per_point_prog[w_idx],

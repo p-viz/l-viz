@@ -909,6 +909,85 @@ mod tests {
     }
 
     #[test]
+    fn test_custom_wave_ignores_fwavescale() {
+        // MilkDrop2 DrawCustomWaves scales custom-wave audio only by
+        // `wavecode_N_scaling`, never by global `fWaveScale` (presets like
+        // PieturP - stripes set fWaveScale=0.01 + wavecode_0_scaling=100).
+        let mut initial = HashMap::new();
+        initial.insert("fwavescale".to_string(), 0.01);
+        initial.insert("wavecode_0_enabled".to_string(), 1.0);
+        initial.insert("wavecode_0_scaling".to_string(), 100.0);
+
+        let custom_wave_per_point = [
+            vec!["x = 0; y = sample; r = value1 * 0.03;".to_string()],
+            vec![],
+            vec![],
+            vec![],
+        ];
+        let mut engine = MathEngine::new(
+            &[],
+            &[],
+            &[],
+            &[vec![], vec![], vec![], vec![]],
+            &[vec![], vec![], vec![], vec![]],
+            &custom_wave_per_point,
+            &[vec![], vec![], vec![], vec![]],
+            &[vec![], vec![], vec![], vec![]],
+            initial,
+        );
+        let features = crate::EngineAudio {
+            waveform_l: [0.5f32; 512],
+            waveform_r: [0.5f32; 512],
+            ..Default::default()
+        };
+        let mut vertices = Vec::new();
+        let mut draw_calls = Vec::new();
+        engine.evaluate_custom_geometry(&features, &mut vertices, &mut draw_calls);
+        assert!(!vertices.is_empty());
+        // value1 = 0.5 * 100.0 * 0.512 = 25.6 -> r = 0.768 (not 0.00768).
+        assert!(
+            (vertices[0].color[0] - 0.768).abs() < 1e-4,
+            "expected r≈0.768 independent of fWaveScale=0.01, got {}",
+            vertices[0].color[0]
+        );
+    }
+
+    #[test]
+    fn test_custom_wave_resets_rgba_per_point() {
+        // MilkDrop2 resets r/g/b/a to post-per-frame values before every point
+        // so `a = a * sample` at sample=0 does not leave a=0 for all other points.
+        let mut initial = HashMap::new();
+        initial.insert("wavecode_0_enabled".to_string(), 1.0);
+        initial.insert("wavecode_0_samples".to_string(), 8.0);
+        initial.insert("wavecode_0_busedots".to_string(), 1.0);
+        initial.insert("wavecode_0_a".to_string(), 1.0);
+
+        let custom_wave_per_point = [vec!["a = a * sample;".to_string()], vec![], vec![], vec![]];
+        let mut engine = MathEngine::new(
+            &[],
+            &[],
+            &[],
+            &[vec![], vec![], vec![], vec![]],
+            &[vec![], vec![], vec![], vec![]],
+            &custom_wave_per_point,
+            &[vec![], vec![], vec![], vec![]],
+            &[vec![], vec![], vec![], vec![]],
+            initial,
+        );
+        let features = crate::EngineAudio::default();
+        let mut vertices = Vec::new();
+        let mut draw_calls = Vec::new();
+        engine.evaluate_custom_geometry(&features, &mut vertices, &mut draw_calls);
+        assert_eq!(draw_calls[0].vertex_count, 8);
+        assert_eq!(vertices[0].color[3], 0.0);
+        assert!(
+            (vertices[7].color[3] - 1.0).abs() < 1e-5,
+            "last point (sample=1.0) must have a=1.0, got {}",
+            vertices[7].color[3]
+        );
+    }
+
+    #[test]
     fn test_case_insensitive_and_buffers_and_persistence() {
         // 1. Test case-insensitivity: equation has uppercase characters
         let per_frame = vec![
