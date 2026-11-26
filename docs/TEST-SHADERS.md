@@ -73,3 +73,7 @@ cargo run -p l-viz-cli -- report shaders/milkdrop/test-shaders --json report.jso
 | `323-nseel-loop-megabuf.milk` | NS-EEL2 `loop (count, ...)` statement and `megabuf`/`gmegabuf` read+write (stubbed) | `WGSL emit + naga PASS` |
 
 These mine the largest failure classes found across the 9,802-preset corpus (see `PRD.md` §28): `rand()` in equations, HLSL `#if/#else/#endif` preprocessing, and the pre-`shader_body` declaration preamble.
+
+### Attribution
+
+Fixtures `000`–`261` and `300` are adapted from the [projectM](https://github.com/projectM-visualizer/projectm) test preset suite (LGPL-2.1) and are used strictly as repository regression fixtures (excluded from published `crates.io` crates). Fixtures `270`–`275` and `320`–`323` are original to `l-viz`.

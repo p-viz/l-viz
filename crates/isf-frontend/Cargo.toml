@@ -1,9 +1,12 @@
 [package]
-name = "isf-frontend"
+name = "l-viz-isf-frontend"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "AST, metadata parser, and GLSL frontend integration for ISF (Interactive Shader Format 2.x)."
 
 [dependencies]
@@ -14,3 +17,6 @@ glsl-frontend.workspace = true
 
 [dev-dependencies]
 naga.workspace = true
+
+[lints]
+workspace = true

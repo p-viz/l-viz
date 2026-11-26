@@ -545,15 +545,22 @@ fn contract_dump(preset: &Path, out_dir: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-fn run_report(dir: &Path, json: Option<&Path>, limit: Option<usize>, verbose: bool) -> Result<()> {
-    let mut files: Vec<PathBuf> = Vec::new();
+fn collect_milk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
         let entry = entry?;
         let path = entry.path();
-        if path.extension().is_some_and(|x| x == "milk") {
-            files.push(path);
+        if path.is_dir() {
+            collect_milk(&path, out)?;
+        } else if path.extension().is_some_and(|x| x == "milk") {
+            out.push(path);
         }
     }
+    Ok(())
+}
+
+fn run_report(dir: &Path, json: Option<&Path>, limit: Option<usize>, verbose: bool) -> Result<()> {
+    let mut files: Vec<PathBuf> = Vec::new();
+    collect_milk(dir, &mut files)?;
     files.sort();
     if let Some(n) = limit {
         files.truncate(n);

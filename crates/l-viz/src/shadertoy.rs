@@ -46,11 +46,17 @@ pub fn transpile_shadertoy(src: &str) -> Result<ShadertoyOutcome, String> {
         .or(passes.first())
         .map(|(_, w)| w.clone())
         .unwrap_or_default();
-    let validated = naga_validate(&wgsl);
-    let (validated, error) = match validated {
-        Ok(()) => (true, None),
-        Err(e) => (false, Some(e)),
-    };
+    // Validate every emitted pass (Image + all Buffer passes) so `validated == true`
+    // guarantees the full multipass effect is naga-valid.
+    let mut validated = true;
+    let mut error = None;
+    for (pass_name, pass_wgsl) in &passes {
+        if let Err(e) = naga_validate(pass_wgsl) {
+            validated = false;
+            error = Some(format!("pass '{pass_name}': {e}"));
+            break;
+        }
+    }
     Ok(ShadertoyOutcome {
         program: Some(program),
         wgsl,

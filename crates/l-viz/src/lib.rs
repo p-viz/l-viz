@@ -1,5 +1,5 @@
-//! Top-level library tying the `.milk` -> WGSL and ISF `.fs` -> WGSL pipelines
-//! together.
+//! Top-level library unifying the MilkDrop `.milk`, ISF `.fs`, and Shadertoy
+//! GLSL/JSON -> WGSL transpilation pipelines against the frozen render contract.
 
 pub mod contract;
 pub mod isf;

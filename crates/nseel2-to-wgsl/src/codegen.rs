@@ -3123,10 +3123,10 @@ pub struct GeomStateEntry {
 /// driven by a CPU-authored draw plan.
 ///
 /// Binding layout (contract extension on top of the per-frame module):
-/// - 29 `geom_vertices`: `array<f32>` — interleaved [x,y,r,g,b,a,u,v] vertex
+/// - 29 `geom_vertices`: `array<f32>` — interleaved `[x,y,r,g,b,a,u,v]` vertex
 ///   stream (8 floats/vertex), identical ordering/striding to the CPU
 ///   generator. UVs are emitted for textured shape fills; every other
-///   generator writes [0,0].
+///   generator writes `[0,0]`.
 /// - 30 `geom_plan`: `array<u32>` — `[entry_count, (slot, instance,
 ///   base_vertex, reserved)*entry_count]`. The host derives entries from the
 ///   CPU engine's authoritative draw-call list, so GPU output lands at
@@ -3154,8 +3154,7 @@ pub struct GeomStateEntry {
 ///   `[2048..10752)` is scratch storage for per-wave / builtin-wave working
 ///   arrays (keeping function-local stack at 0 bytes so NVIDIA Vulkan drivers
 ///   don't reserve multi-GB per-thread `lmem` across all hardware threads).
-///   host-uploaded audio ([bins_l][bins_r][wave_l][wave_r]). Declared only
-///   when needed so shape-only modules keep the previous layout
+///   Declared only when needed so shape-only modules keep the previous layout
 ///   requirements; wave state reuses binding 32 to stay within the default
 ///   max-storage-buffers-per-stage limit.
 ///

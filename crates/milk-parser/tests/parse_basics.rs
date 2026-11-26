@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use milk_parser::Preset;
+use l_viz_milk_parser::Preset;
 
 /// Path to the repository's curated regression corpus.
 fn corpus_dir() -> PathBuf {
@@ -14,7 +14,8 @@ fn parse_fixture(name: &str) -> Preset {
     let path = corpus_dir().join(name);
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("failed to read fixture {name}: {e}"));
-    milk_parser::parse(&text).unwrap_or_else(|e| panic!("failed to parse fixture {name}: {e}"))
+    l_viz_milk_parser::parse(&text)
+        .unwrap_or_else(|e| panic!("failed to parse fixture {name}: {e}"))
 }
 
 #[test]

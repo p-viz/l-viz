@@ -1,8 +1,8 @@
 //! Lexer/parser/AST for the MilkDrop subset of HLSL shader bodies.
 //!
 //! This stage parses the bodies MilkDrop stores under `warp_*`/`comp_*` keys
-//! (see [`milk_parser::BlockKind::Warp`] / `Composite`). It is split so that a
-//! later stage ([`hlsl_to_wgsl`]) lowers the produced AST to WGSL.
+//! (see `l-viz-milk-parser`'s `BlockKind::Warp` / `Composite`). It is split so
+//! that a later stage (`l-viz-hlsl-to-wgsl`) lowers the produced AST to WGSL.
 
 pub mod ast;
 pub mod parser;

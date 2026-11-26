@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use milk_ir::{PresetIR, Shape, from_preset};
+use l_viz_milk_ir::{PresetIR, Shape, from_preset};
 use milk_parser::Preset;
 
 fn corpus_dir() -> PathBuf {

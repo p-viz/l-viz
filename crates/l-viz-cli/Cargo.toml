@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+publish = false
 description = "Command-line interface for l-viz shader transpilation and validation."
 
 [dependencies]
@@ -24,3 +26,6 @@ rayon = "1"
 milk-parser.workspace = true
 milk-ir.workspace = true
 hlsl-frontend.workspace = true
+
+[lints]
+workspace = true

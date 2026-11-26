@@ -1,9 +1,12 @@
 [package]
-name = "milk-ir"
+name = "l-viz-milk-ir"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "Unified preset IR plus the serializable render contract for host renderers."
 
 [dependencies]
@@ -17,3 +20,6 @@ nseel2.workspace = true
 nseel2-to-wgsl.workspace = true
 naga.workspace = true
 insta.workspace = true
+
+[lints]
+workspace = true

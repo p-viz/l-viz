@@ -1,6 +1,6 @@
 //! # milk-ir
 //!
-//! Unified preset IR and serde render contract (see [`model`]). Build a
+//! Unified preset IR and serde render contract. Build a
 //! [`PresetIR`] from a parsed [`milk_parser::Preset`] via [`from_preset`].
 
 mod build;

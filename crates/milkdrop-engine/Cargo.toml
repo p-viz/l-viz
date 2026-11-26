@@ -1,18 +1,24 @@
 [package]
-name = "milkdrop-engine"
+name = "l-viz-milkdrop-engine"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "MilkDrop per-frame/per-vertex equation evaluation engine."
 
 [dependencies]
 evalexpr = "8.0"
 rand = "0.8"
-regex = "1"
+regex.workspace = true
 bytemuck = { version = "1.19", features = ["derive"] }
 tracing = "0.1"
-nseel2 = { path = "../nseel2" }
+nseel2.workspace = true
 
 [dev-dependencies]
-nseel2 = { path = "../nseel2" }
+nseel2.workspace = true
+
+[lints]
+workspace = true

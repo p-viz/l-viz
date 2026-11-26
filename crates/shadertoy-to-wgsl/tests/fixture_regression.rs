@@ -54,7 +54,7 @@ fn every_fixture_transpiles_and_naga_validates() {
         };
         // Validate each pass in the program
         for pass in &program.passes {
-            let wgsl = match shadertoy_to_wgsl::render_pass_wgsl(pass) {
+            let wgsl = match l_viz_shadertoy_to_wgsl::render_pass_wgsl(pass) {
                 Ok(w) => w,
                 Err(e) => {
                     failed.push(format!("{name} pass '{}': codegen: {e}", pass.name));
@@ -86,7 +86,7 @@ fn gate_exercises_non_trivial_shaders() {
             .unwrap_or_else(|e| panic!("read {name}: {e}"));
         let program = shadertoy_frontend::parse_shader(&text).expect("parse");
         for pass in &program.passes {
-            let wgsl = shadertoy_to_wgsl::render_pass_wgsl(pass).expect("codegen");
+            let wgsl = l_viz_shadertoy_to_wgsl::render_pass_wgsl(pass).expect("codegen");
             assert!(
                 validate(&wgsl).is_ok(),
                 "{name} pass '{}' must naga-validate",

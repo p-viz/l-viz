@@ -51,7 +51,7 @@ fn every_fixture_transpiles_and_naga_validates() {
                 continue;
             }
         };
-        let wgsl = match isf_to_wgsl::render_wgsl(&program) {
+        let wgsl = match l_viz_isf_to_wgsl::render_wgsl(&program) {
             Ok(w) => w,
             Err(e) => {
                 failed.push(format!("{name}: codegen: {e}"));
@@ -83,7 +83,7 @@ fn gate_exercises_non_trivial_shaders() {
         let text = std::fs::read_to_string(test_shaders_dir().join(name))
             .unwrap_or_else(|e| panic!("read {name}: {e}"));
         let program = isf_frontend::parse_shader(&text).expect("parse");
-        let wgsl = isf_to_wgsl::render_wgsl(&program).expect("codegen");
+        let wgsl = l_viz_isf_to_wgsl::render_wgsl(&program).expect("codegen");
         assert!(validate(&wgsl).is_ok(), "{name} must naga-validate");
     }
 }

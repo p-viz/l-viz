@@ -9,7 +9,7 @@
 //!
 //! ## Example
 //! ```no_run
-//! use nseel2::{parse, Interpreter, Scope};
+//! use l_viz_nseel2::{parse, Interpreter, Scope};
 //!
 //! let program = parse("zoom = zoom + 0.1 * sin(time);").unwrap();
 //! let mut scope = Scope::new();

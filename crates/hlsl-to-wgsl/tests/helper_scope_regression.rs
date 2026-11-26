@@ -12,7 +12,7 @@
 //!    `no definition in scope for identifier: ret7`).
 
 use hlsl_frontend::parse;
-use hlsl_to_wgsl::{FragmentKind, render_contract_wgsl, render_wgsl};
+use l_viz_hlsl_to_wgsl::{FragmentKind, render_contract_wgsl, render_wgsl};
 
 fn naga_ok(wgsl: &str) -> bool {
     let module = naga::front::wgsl::parse_str(wgsl).expect("wgsl parse");

@@ -1,16 +1,21 @@
 [package]
-name = "nseel2-to-wgsl"
+name = "l-viz-nseel2-to-wgsl"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 description = "Code generation from NS-EEL2 AST to WGSL expressions and statements."
 
 [dependencies]
 nseel2.workspace = true
-thiserror.workspace = true
 
 [dev-dependencies]
 milk-parser.workspace = true
 naga.workspace = true
 insta.workspace = true
+
+[lints]
+workspace = true

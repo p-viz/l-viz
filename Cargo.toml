@@ -24,24 +24,26 @@ edition = "2024"
 rust-version = "1.98"
 license = "MIT"
 repository = "https://github.com/p-viz/l-viz"
+keywords = ["shader", "wgsl", "milkdrop", "isf", "shadertoy"]
+categories = ["graphics", "rendering", "multimedia::audio"]
 
 [workspace.dependencies]
 # Shared across crates; each crate opts in with `X.workspace = true`.
 naga = { version = "30", features = ["wgsl-in"] }
-milk-parser = { path = "crates/milk-parser" }
-nseel2 = { path = "crates/nseel2" }
-nseel2-to-wgsl = { path = "crates/nseel2-to-wgsl" }
-hlsl-frontend = { path = "crates/hlsl-frontend" }
-hlsl-to-wgsl = { path = "crates/hlsl-to-wgsl" }
-milk-ir = { path = "crates/milk-ir" }
-milkdrop-engine = { path = "crates/milkdrop-engine" }
-glsl-frontend = { path = "crates/glsl-frontend" }
-glsl-to-wgsl = { path = "crates/glsl-to-wgsl" }
-isf-frontend = { path = "crates/isf-frontend" }
-isf-to-wgsl = { path = "crates/isf-to-wgsl" }
-shadertoy-frontend = { path = "crates/shadertoy-frontend" }
-shadertoy-to-wgsl = { path = "crates/shadertoy-to-wgsl" }
-l-viz = { path = "crates/l-viz" }
+milk-parser = { package = "l-viz-milk-parser", path = "crates/milk-parser", version = "0.1.0" }
+nseel2 = { package = "l-viz-nseel2", path = "crates/nseel2", version = "0.1.0" }
+nseel2-to-wgsl = { package = "l-viz-nseel2-to-wgsl", path = "crates/nseel2-to-wgsl", version = "0.1.0" }
+hlsl-frontend = { package = "l-viz-hlsl-frontend", path = "crates/hlsl-frontend", version = "0.1.0" }
+hlsl-to-wgsl = { package = "l-viz-hlsl-to-wgsl", path = "crates/hlsl-to-wgsl", version = "0.1.0" }
+milk-ir = { package = "l-viz-milk-ir", path = "crates/milk-ir", version = "0.1.0" }
+milkdrop-engine = { package = "l-viz-milkdrop-engine", path = "crates/milkdrop-engine", version = "0.1.0" }
+glsl-frontend = { package = "l-viz-glsl-frontend", path = "crates/glsl-frontend", version = "0.1.0" }
+glsl-to-wgsl = { package = "l-viz-glsl-to-wgsl", path = "crates/glsl-to-wgsl", version = "0.1.0" }
+isf-frontend = { package = "l-viz-isf-frontend", path = "crates/isf-frontend", version = "0.1.0" }
+isf-to-wgsl = { package = "l-viz-isf-to-wgsl", path = "crates/isf-to-wgsl", version = "0.1.0" }
+shadertoy-frontend = { package = "l-viz-shadertoy-frontend", path = "crates/shadertoy-frontend", version = "0.1.0" }
+shadertoy-to-wgsl = { package = "l-viz-shadertoy-to-wgsl", path = "crates/shadertoy-to-wgsl", version = "0.1.0" }
+l-viz = { path = "crates/l-viz", version = "0.1.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

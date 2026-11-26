@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use milk_ir::{PresetIR, from_preset};
+use l_viz_milk_ir::{PresetIR, from_preset};
 use milk_parser::Preset;
 use nseel2_to_wgsl::{Pass, render_module};
 
