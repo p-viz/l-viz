@@ -45,9 +45,11 @@ pub const AUDIO_FIELDS: &[(&str, &str)] = &[
     ("f32", "i_date_month"),
     ("f32", "i_date_day"),
     ("f32", "i_date_seconds"),
-    // 12-byte pad aligns i_channel_resolution (array<vec4>) to 16 bytes.
-    ("f32", "i_channel_pad0"),
-    ("f32", "i_channel_pad1"),
+    // Contract amendment (timeline): preset progress 0..1 (offset 84) +
+    // per-effect frame counter (offset 88) + 4-byte pad (offset 92), matching
+    // host `ShaderUniforms` and MilkDrop `Uniforms`. Total size & offsets unchanged.
+    ("f32", "progress"),
+    ("u32", "frame"),
     ("f32", "i_channel_pad2"),
     ("array<vec4<f32>, 10>", "i_channel_resolution"),
     ("vec4<f32>", "i_mouse"),
@@ -85,7 +87,7 @@ pub fn uniform_source(name: &str) -> Option<&'static str> {
         "u_treble" | "iTreble" => Some("audio.treble"),
         "u_energy" => Some("audio.total_energy"),
         "u_spectral_flux" => Some("audio.spectral_flux"),
-        "FRAMEINDEX" | "iFrame" => Some("i32(audio.time * 60.0)"),
+        "FRAMEINDEX" | "iFrame" => Some("i32(audio.frame)"),
         "iChannelResolution" => Some("audio.i_channel_resolution"),
         "iSampleRate" => Some("audio.i_sample_rate"),
         "iMouse_button" | "iMouseButton" => Some("f32(audio.i_mouse_button)"),
@@ -133,8 +135,8 @@ mod tests {
         assert_eq!(AUDIO_FIELDS[13], ("f32", "i_audio_level_l"));
         assert_eq!(AUDIO_FIELDS[14], ("f32", "i_audio_level_r"));
         assert_eq!(AUDIO_FIELDS[15], ("f32", "i_audio"));
-        assert_eq!(AUDIO_FIELDS[20], ("f32", "i_channel_pad0"));
-        assert_eq!(AUDIO_FIELDS[21], ("f32", "i_channel_pad1"));
+        assert_eq!(AUDIO_FIELDS[20], ("f32", "progress"));
+        assert_eq!(AUDIO_FIELDS[21], ("u32", "frame"));
         assert_eq!(AUDIO_FIELDS[22], ("f32", "i_channel_pad2"));
         assert_eq!(
             AUDIO_FIELDS[23],

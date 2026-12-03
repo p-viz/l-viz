@@ -1,6 +1,6 @@
 # `l-viz` (lib-viz)
 
-[![Crates.io](https://img.shields.io/badge/crates.io-v0.1.0-orange)](https://crates.io/crates/l-viz)
+[![Crates.io](https://img.shields.io/badge/crates.io-v0.8.5-orange)](https://crates.io/crates/l-viz)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-2024%20%2F%201.98%2B-purple)](Cargo.toml)
 [![Naga](https://img.shields.io/badge/naga-v30%20valid-success)](crates/hlsl-to-wgsl)
@@ -55,8 +55,8 @@ Downstream applications only need to depend on [`l-viz`](crates/l-viz); all inte
 | `l-viz-hlsl-to-wgsl` | [`crates/hlsl-to-wgsl`](crates/hlsl-to-wgsl) | Direct AST-level lowering from MilkDrop HLSL to Naga-validated WGSL (zero GLSL intermediary). |
 | `l-viz-glsl-frontend` | [`crates/glsl-frontend`](crates/glsl-frontend) | Shared GLSL lexer, preprocessor, parser, and AST for fragment shaders. |
 | `l-viz-glsl-to-wgsl` | [`crates/glsl-to-wgsl`](crates/glsl-to-wgsl) | Shared GLSL AST to Naga-validated WGSL lowerer targeting the frozen render contract. |
-| `l-viz-isf-frontend` | [`crates/isf-frontend`](crates/isf-frontend) | ISF 2.x JSON metadata header parser and GLSL frontend integration. |
-| `l-viz-isf-to-wgsl` | [`crates/isf-to-wgsl`](crates/isf-to-wgsl) | ISF metadata mapping and contract-bound WGSL code generation adapter. |
+| `l-viz-isf-frontend` | [`crates/isf-frontend`](crates/isf-frontend) | ISF 2.x JSON metadata header parser (including `PASSES` declarations) and GLSL frontend integration. |
+| `l-viz-isf-to-wgsl` | [`crates/isf-to-wgsl`](crates/isf-to-wgsl) | ISF 2.x single- and multi-pass metadata mapping, `sampler2D` parameter resolution, and contract-bound WGSL code generation. |
 | `l-viz-shadertoy-frontend` | [`crates/shadertoy-frontend`](crates/shadertoy-frontend) | Shadertoy JSON/GLSL frontend supporting `Common`, `Buffer A..D`, and `Image` passes. |
 | `l-viz-shadertoy-to-wgsl` | [`crates/shadertoy-to-wgsl`](crates/shadertoy-to-wgsl) | Shadertoy multipass lowering and `sampler2D` parameter resolution to contract WGSL. |
 | `l-viz-cli` *(unpublished)* | [`crates/l-viz-cli`](crates/l-viz-cli) | Workspace CLI for single-file transpilation, Naga validation, and corpus-wide batch reports. |
@@ -179,7 +179,7 @@ Add `l-viz` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-l-viz = "0.1"
+l-viz = "0.8.5"
 ```
 
 ### Transpiling a MilkDrop (`.milk`) Preset
@@ -212,7 +212,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(outcome.validated, "validation error: {:?}", outcome.error);
 
     let inputs = isf_inputs(&isf_source)?;
-    println!("{} ISF inputs declared", inputs.len());
+    println!("{} ISF inputs, {} pass(es)", inputs.len(), outcome.passes.len().max(1));
     println!("{}", outcome.wgsl);
     Ok(())
 }
@@ -251,8 +251,8 @@ cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/test-shaders
 ## Verification & Status
 
 - **MilkDrop:** **9,721 / 9,802 (99.2%)** visually verified working presets in `p-viz-preset-pack/milkdrop`; **47/47 (100%)** CI regression fixtures (`70/70` blocks) and **81/81 (100%)** debugging presets parse and pass Naga validation. Direct HLSL/NS-EEL2 AST → WGSL compilation with GPU compute per-frame, per-vertex warp field, custom waves, custom shapes, builtin waves, and motion vectors.
-- **ISF 2.x:** **322/322 (100%)** full preset pack and **54/54 (100%)** CI regression fixtures parse and pass Naga validation (see [`docs/ISF-TEST-SHADERS.md`](docs/ISF-TEST-SHADERS.md)).
-- **Shadertoy:** **321/321 (100%)** full preset pack and **24/24 (100%)** CI regression fixtures parse and pass Naga validation, including multipass buffers, `Common`, cubemaps, volume textures, and `sampler2D` helper parameters (see [`docs/SHADERTOY-TEST-SHADERS.md`](docs/SHADERTOY-TEST-SHADERS.md)).
+- **ISF 2.x:** **363/363 (100%)** full preset pack and **54/54 (100%)** CI regression fixtures parse and pass Naga validation, including full multi-pass ISF 2.0 (`PASSES`, `PASSINDEX`, `FLOAT` buffers, custom `WIDTH`/`HEIGHT`, persistent ping-pong targets, and `sampler2D` helper specialization; see [`docs/ISF-TEST-SHADERS.md`](docs/ISF-TEST-SHADERS.md)).
+- **Shadertoy:** **321/321 (100%)** full preset pack and **24/24 (100%)** CI regression fixtures parse and pass Naga validation, including linear float multipass buffers (`Buffer A..D`), `Common`, cubemaps, volume textures, `iFrame` / `FRAMEINDEX` contract binding, and `sampler2D` helper parameters (see [`docs/SHADERTOY-TEST-SHADERS.md`](docs/SHADERTOY-TEST-SHADERS.md)).
 - **Zero GLSL Intermediary:** Direct AST → WGSL lowering validated via Naga `v30`.
 
 ---

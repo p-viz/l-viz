@@ -836,7 +836,7 @@ mod tests {
         assert!(info.wgsl.contains("var bspectrum = true;"));
         assert!(
             info.wgsl
-                .contains("let base_l = select(1024u, 0u, bspectrum);")
+                .contains("let _lv_base_l = select(1024u, 0u, bspectrum);")
         );
     }
 }

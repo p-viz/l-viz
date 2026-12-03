@@ -2321,8 +2321,8 @@ pub fn render_per_pixel_contract_wgsl(program: &Program) -> Result<String, GenEr
 var<private> _rng_state: u32 = 0u;
 fn _rand_next() -> f32 {
     _rng_state = _rng_state * 747796405u + 2891336453u;
-    let w = ((_rng_state >> ((_rng_state >> 28u) + 4u)) ^ _rng_state);
-    return f32(w & 0xffffffu) / 16777216.0;
+    let _rng_w = ((_rng_state >> ((_rng_state >> 28u) + 4u)) ^ _rng_state);
+    return f32(_rng_w & 0xffffffu) / 16777216.0;
 }
 "#,
     );
@@ -2666,8 +2666,8 @@ pub fn render_per_frame_and_vertex_contract_wgsl(
 var<private> _rng_state: u32 = 0u;
 fn _rand_next() -> f32 {
     _rng_state = _rng_state * 747796405u + 2891336453u;
-    let w = ((_rng_state >> ((_rng_state >> 28u) + 4u)) ^ _rng_state);
-    return f32(w & 0xffffffu) / 16777216.0;
+    let _rng_w = ((_rng_state >> ((_rng_state >> 28u) + 4u)) ^ _rng_state);
+    return f32(_rng_w & 0xffffffu) / 16777216.0;
 }
 fn _mb_read(i: f32) -> f32 {
     return _mb[_mb_idx(i)];
@@ -2715,9 +2715,9 @@ fn cs_main() {
     // one PCG step so an all-zero seed still advances.
     _rng_state = bitcast<u32>(uniforms.rand_frame.x) ^ bitcast<u32>(uniforms.rand_frame.y);
     _rng_state = _rng_state * 747796405u + 2891336453u;
-    let fps_i = select(60.0, 1.0 / max(uniforms.delta_time, 1e-4), uniforms.delta_time > 1e-6);
+    let _fps_i = select(60.0, 1.0 / max(uniforms.delta_time, 1e-4), uniforms.delta_time > 1e-6);
     var time = uniforms.time;
-    var fps = fps_i;
+    var fps = _fps_i;
     // Contract amendment (timeline): host-written values, no approximation.
     var frame = f32(uniforms.frame);
     var progress = uniforms.progress;
@@ -2732,15 +2732,15 @@ fn cs_main() {
     var total_energy = uniforms.total_energy;
     var total_energy_att = uniforms.total_energy_att;
     var spectral_flux = uniforms.spectral_flux;
-    let w = max(uniforms.resolution.x, 1.0);
-    let h = max(uniforms.resolution.y, 1.0);
-    var aspectx = min(h / w, 1.0);
-    var aspecty = min(w / h, 1.0);
-    let pixel_scale = 1080.0 / h;
-    var pixelsx = w * pixel_scale;
-    var pixelsy = h * pixel_scale;
-    var resolution_w = w;
-    var resolution_h = h;
+    let _res_w = max(uniforms.resolution.x, 1.0);
+    let _res_h = max(uniforms.resolution.y, 1.0);
+    var aspectx = min(_res_h / _res_w, 1.0);
+    var aspecty = min(_res_w / _res_h, 1.0);
+    let _pixel_scale = 1080.0 / _res_h;
+    var pixelsx = _res_w * _pixel_scale;
+    var pixelsy = _res_h * _pixel_scale;
+    var resolution_w = _res_w;
+    var resolution_h = _res_h;
     var meshx = 32.0;
     var meshy = 24.0;
 
@@ -3249,8 +3249,8 @@ pub fn render_geometry_contract_wgsl(
 var<private> _rng_state: u32 = 0u;
 fn _rand_next() -> f32 {
     _rng_state = _rng_state * 747796405u + 2891336453u;
-    let w = ((_rng_state >> ((_rng_state >> 28u) + 4u)) ^ _rng_state);
-    return f32(w & 0xffffffu) / 16777216.0;
+    let _rng_w = ((_rng_state >> ((_rng_state >> 28u) + 4u)) ^ _rng_state);
+    return f32(_rng_w & 0xffffffu) / 16777216.0;
 }
 fn _mb_read(i: f32) -> f32 {
     return _mb[_mb_idx(i)];
@@ -3427,53 +3427,53 @@ fn _gm_read(i: f32) -> f32 {
         // used directly, textured UVs derived from each corner's own angle
         // (CPU `corner_theta`/`corner_uv` parity).
         f.push_str(
-            r#"    let aspectx_g = geom_consts[0];
-    let aspecty_g = geom_consts[1];
-    let cxg = x * 2.0 - 1.0;
-    let cyg = y * -2.0 + 1.0;
-    let fsides_i = clamp(i32(round(sides)), 3, 100);
-    let fsides_u = u32(fsides_i);
-    let phase = ang + 0.7853981633974483;
+            r#"    let _lv_ax = geom_consts[0];
+    let _lv_ay = geom_consts[1];
+    let _lv_cxg = x * 2.0 - 1.0;
+    let _lv_cyg = y * -2.0 + 1.0;
+    let _lv_fsides_i = clamp(i32(round(sides)), 3, 100);
+    let _lv_fsides_u = u32(_lv_fsides_i);
+    let _lv_phase = ang + 0.7853981633974483;
 "#,
         );
         if spec.textured {
             f.push_str(
-                r#"    let tex_base = tex_ang + 0.7853981633974483;
+                r#"    let _lv_tex_base = tex_ang + 0.7853981633974483;
     // Triangle fan: each triangle emits [center, P(j), P(j+1)] - matching
     // the CPU emitter exactly (center is repeated per triangle).
-    for (var j: u32 = 0u; j < fsides_u; j++) {
-        let theta_j = phase + f32(j) * 6.283185307179586 / f32(fsides_u);
-        let theta_n = phase + f32((j + 1u) % fsides_u) * 6.283185307179586 / f32(fsides_u);
-        let uvj = tex_base + f32(j) * 6.283185307179586 / f32(fsides_u);
-        let uvn = tex_base + f32((j + 1u) % fsides_u) * 6.283185307179586 / f32(fsides_u);
-        let dxj = rad * cos(theta_j) * aspectx_g;
-        let dyj = rad * sin(theta_j) * aspecty_g;
-        let dxn = rad * cos(theta_n) * aspectx_g;
-        let dyn = rad * sin(theta_n) * aspecty_g;
-        let tbase = base + j * 24u;
-        geom_vertices[tbase] = cxg;
-        geom_vertices[tbase + 1u] = cyg;
-        geom_vertices[tbase + 2u] = r;
-        geom_vertices[tbase + 3u] = g;
-        geom_vertices[tbase + 4u] = b;
-        geom_vertices[tbase + 5u] = a;
-        geom_vertices[tbase + 6u] = 0.5; geom_vertices[tbase + 7u] = 0.5;
-        geom_vertices[tbase + 8u] = cxg + dxj;
-        geom_vertices[tbase + 9u] = cyg + dyj;
-        geom_vertices[tbase + 10u] = r2;
-        geom_vertices[tbase + 11u] = g2;
-        geom_vertices[tbase + 12u] = b2;
-        geom_vertices[tbase + 13u] = a2;
-        geom_vertices[tbase + 14u] = 0.5 + 0.5 * cos(uvj) / tex_zoom * aspectx_g;
-        geom_vertices[tbase + 15u] = 0.5 + 0.5 * sin(uvj) / tex_zoom;
-        geom_vertices[tbase + 16u] = cxg + dxn;
-        geom_vertices[tbase + 17u] = cyg + dyn;
-        geom_vertices[tbase + 18u] = r2;
-        geom_vertices[tbase + 19u] = g2;
-        geom_vertices[tbase + 20u] = b2;
-        geom_vertices[tbase + 21u] = a2;
-        geom_vertices[tbase + 22u] = 0.5 + 0.5 * cos(uvn) / tex_zoom * aspectx_g;
-        geom_vertices[tbase + 23u] = 0.5 + 0.5 * sin(uvn) / tex_zoom;
+    for (var _lv_j: u32 = 0u; _lv_j < _lv_fsides_u; _lv_j++) {
+        let _lv_theta_j = _lv_phase + f32(_lv_j) * 6.283185307179586 / f32(_lv_fsides_u);
+        let _lv_theta_n = _lv_phase + f32((_lv_j + 1u) % _lv_fsides_u) * 6.283185307179586 / f32(_lv_fsides_u);
+        let _lv_uvj = _lv_tex_base + f32(_lv_j) * 6.283185307179586 / f32(_lv_fsides_u);
+        let _lv_uvn = _lv_tex_base + f32((_lv_j + 1u) % _lv_fsides_u) * 6.283185307179586 / f32(_lv_fsides_u);
+        let _lv_dxj = rad * cos(_lv_theta_j) * _lv_ax;
+        let _lv_dyj = rad * sin(_lv_theta_j) * _lv_ay;
+        let _lv_dxn = rad * cos(_lv_theta_n) * _lv_ax;
+        let _lv_dyn = rad * sin(_lv_theta_n) * _lv_ay;
+        let _lv_tbase = base + _lv_j * 24u;
+        geom_vertices[_lv_tbase] = _lv_cxg;
+        geom_vertices[_lv_tbase + 1u] = _lv_cyg;
+        geom_vertices[_lv_tbase + 2u] = r;
+        geom_vertices[_lv_tbase + 3u] = g;
+        geom_vertices[_lv_tbase + 4u] = b;
+        geom_vertices[_lv_tbase + 5u] = a;
+        geom_vertices[_lv_tbase + 6u] = 0.5; geom_vertices[_lv_tbase + 7u] = 0.5;
+        geom_vertices[_lv_tbase + 8u] = _lv_cxg + _lv_dxj;
+        geom_vertices[_lv_tbase + 9u] = _lv_cyg + _lv_dyj;
+        geom_vertices[_lv_tbase + 10u] = r2;
+        geom_vertices[_lv_tbase + 11u] = g2;
+        geom_vertices[_lv_tbase + 12u] = b2;
+        geom_vertices[_lv_tbase + 13u] = a2;
+        geom_vertices[_lv_tbase + 14u] = 0.5 + 0.5 * cos(_lv_uvj) / tex_zoom * _lv_ax;
+        geom_vertices[_lv_tbase + 15u] = 0.5 + 0.5 * sin(_lv_uvj) / tex_zoom;
+        geom_vertices[_lv_tbase + 16u] = _lv_cxg + _lv_dxn;
+        geom_vertices[_lv_tbase + 17u] = _lv_cyg + _lv_dyn;
+        geom_vertices[_lv_tbase + 18u] = r2;
+        geom_vertices[_lv_tbase + 19u] = g2;
+        geom_vertices[_lv_tbase + 20u] = b2;
+        geom_vertices[_lv_tbase + 21u] = a2;
+        geom_vertices[_lv_tbase + 22u] = 0.5 + 0.5 * cos(_lv_uvn) / tex_zoom * _lv_ax;
+        geom_vertices[_lv_tbase + 23u] = 0.5 + 0.5 * sin(_lv_uvn) / tex_zoom;
     }
 "#,
             );
@@ -3481,31 +3481,31 @@ fn _gm_read(i: f32) -> f32 {
             f.push_str(
                 r#"    // Triangle fan: each triangle emits [center, P(j), P(j+1)] - matching
     // the CPU emitter exactly (center is repeated per triangle).
-    for (var j: u32 = 0u; j < fsides_u; j++) {
-        let theta_j = phase + f32(j) * 6.283185307179586 / f32(fsides_u);
-        let theta_n = phase + f32((j + 1u) % fsides_u) * 6.283185307179586 / f32(fsides_u);
-        let tbase = base + j * 24u;
-        geom_vertices[tbase] = cxg;
-        geom_vertices[tbase + 1u] = cyg;
-        geom_vertices[tbase + 2u] = r;
-        geom_vertices[tbase + 3u] = g;
-        geom_vertices[tbase + 4u] = b;
-        geom_vertices[tbase + 5u] = a;
-        geom_vertices[tbase + 6u] = 0.0; geom_vertices[tbase + 7u] = 0.0;
-        geom_vertices[tbase + 8u] = cxg + rad * cos(theta_j) * aspectx_g;
-        geom_vertices[tbase + 9u] = cyg + rad * sin(theta_j) * aspecty_g;
-        geom_vertices[tbase + 10u] = r2;
-        geom_vertices[tbase + 11u] = g2;
-        geom_vertices[tbase + 12u] = b2;
-        geom_vertices[tbase + 13u] = a2;
-        geom_vertices[tbase + 14u] = 0.0; geom_vertices[tbase + 15u] = 0.0;
-        geom_vertices[tbase + 16u] = cxg + rad * cos(theta_n) * aspectx_g;
-        geom_vertices[tbase + 17u] = cyg + rad * sin(theta_n) * aspecty_g;
-        geom_vertices[tbase + 18u] = r2;
-        geom_vertices[tbase + 19u] = g2;
-        geom_vertices[tbase + 20u] = b2;
-        geom_vertices[tbase + 21u] = a2;
-        geom_vertices[tbase + 22u] = 0.0; geom_vertices[tbase + 23u] = 0.0;
+    for (var _lv_j: u32 = 0u; _lv_j < _lv_fsides_u; _lv_j++) {
+        let _lv_theta_j = _lv_phase + f32(_lv_j) * 6.283185307179586 / f32(_lv_fsides_u);
+        let _lv_theta_n = _lv_phase + f32((_lv_j + 1u) % _lv_fsides_u) * 6.283185307179586 / f32(_lv_fsides_u);
+        let _lv_tbase = base + _lv_j * 24u;
+        geom_vertices[_lv_tbase] = _lv_cxg;
+        geom_vertices[_lv_tbase + 1u] = _lv_cyg;
+        geom_vertices[_lv_tbase + 2u] = r;
+        geom_vertices[_lv_tbase + 3u] = g;
+        geom_vertices[_lv_tbase + 4u] = b;
+        geom_vertices[_lv_tbase + 5u] = a;
+        geom_vertices[_lv_tbase + 6u] = 0.0; geom_vertices[_lv_tbase + 7u] = 0.0;
+        geom_vertices[_lv_tbase + 8u] = _lv_cxg + rad * cos(_lv_theta_j) * _lv_ax;
+        geom_vertices[_lv_tbase + 9u] = _lv_cyg + rad * sin(_lv_theta_j) * _lv_ay;
+        geom_vertices[_lv_tbase + 10u] = r2;
+        geom_vertices[_lv_tbase + 11u] = g2;
+        geom_vertices[_lv_tbase + 12u] = b2;
+        geom_vertices[_lv_tbase + 13u] = a2;
+        geom_vertices[_lv_tbase + 14u] = 0.0; geom_vertices[_lv_tbase + 15u] = 0.0;
+        geom_vertices[_lv_tbase + 16u] = _lv_cxg + rad * cos(_lv_theta_n) * _lv_ax;
+        geom_vertices[_lv_tbase + 17u] = _lv_cyg + rad * sin(_lv_theta_n) * _lv_ay;
+        geom_vertices[_lv_tbase + 18u] = r2;
+        geom_vertices[_lv_tbase + 19u] = g2;
+        geom_vertices[_lv_tbase + 20u] = b2;
+        geom_vertices[_lv_tbase + 21u] = a2;
+        geom_vertices[_lv_tbase + 22u] = 0.0; geom_vertices[_lv_tbase + 23u] = 0.0;
     }
 "#,
             );
@@ -3513,57 +3513,57 @@ fn _gm_read(i: f32) -> f32 {
         f.push_str(
             r#"    if (border_a > 0.0) {
         // Border strip starts after the fill triangles.
-        var vi = base + fsides_u * 24u;
-        let thickness = max(f32(rad * 0.05), 0.002);
-        for (var j: u32 = 0u; j <= fsides_u; j++) {
-            let idx = j % fsides_u;
-            let theta = phase + f32(idx) * 6.283185307179586 / f32(fsides_u);
-            let ix = cxg + rad * cos(theta) * aspectx_g;
-            let iy = cyg + rad * sin(theta) * aspecty_g;
-            let ox = f32(cos(theta)) * thickness * f32(aspectx_g);
-            let oy = f32(sin(theta)) * thickness * f32(aspecty_g);
-            geom_vertices[vi] = ix; vi += 1u;
-            geom_vertices[vi] = iy; vi += 1u;
-            geom_vertices[vi] = border_r; vi += 1u;
-            geom_vertices[vi] = border_g; vi += 1u;
-            geom_vertices[vi] = border_b; vi += 1u;
-            geom_vertices[vi] = border_a; vi += 1u;
-            geom_vertices[vi] = 0.0; vi += 1u;
-            geom_vertices[vi] = 0.0; vi += 1u;
-            geom_vertices[vi] = ix + ox; vi += 1u;
-            geom_vertices[vi] = iy + oy; vi += 1u;
-            geom_vertices[vi] = border_r; vi += 1u;
-            geom_vertices[vi] = border_g; vi += 1u;
-            geom_vertices[vi] = border_b; vi += 1u;
-            geom_vertices[vi] = border_a; vi += 1u;
-            geom_vertices[vi] = 0.0; vi += 1u;
-            geom_vertices[vi] = 0.0; vi += 1u;
+        var _lv_vi = base + _lv_fsides_u * 24u;
+        let _lv_thickness = max(f32(rad * 0.05), 0.002);
+        for (var _lv_j: u32 = 0u; _lv_j <= _lv_fsides_u; _lv_j++) {
+            let _lv_idx = _lv_j % _lv_fsides_u;
+            let _lv_theta = _lv_phase + f32(_lv_idx) * 6.283185307179586 / f32(_lv_fsides_u);
+            let _lv_ix = _lv_cxg + rad * cos(_lv_theta) * _lv_ax;
+            let _lv_iy = _lv_cyg + rad * sin(_lv_theta) * _lv_ay;
+            let _lv_ox = f32(cos(_lv_theta)) * _lv_thickness * f32(_lv_ax);
+            let _lv_oy = f32(sin(_lv_theta)) * _lv_thickness * f32(_lv_ay);
+            geom_vertices[_lv_vi] = _lv_ix; _lv_vi += 1u;
+            geom_vertices[_lv_vi] = _lv_iy; _lv_vi += 1u;
+            geom_vertices[_lv_vi] = border_r; _lv_vi += 1u;
+            geom_vertices[_lv_vi] = border_g; _lv_vi += 1u;
+            geom_vertices[_lv_vi] = border_b; _lv_vi += 1u;
+            geom_vertices[_lv_vi] = border_a; _lv_vi += 1u;
+            geom_vertices[_lv_vi] = 0.0; _lv_vi += 1u;
+            geom_vertices[_lv_vi] = 0.0; _lv_vi += 1u;
+            geom_vertices[_lv_vi] = _lv_ix + _lv_ox; _lv_vi += 1u;
+            geom_vertices[_lv_vi] = _lv_iy + _lv_oy; _lv_vi += 1u;
+            geom_vertices[_lv_vi] = border_r; _lv_vi += 1u;
+            geom_vertices[_lv_vi] = border_g; _lv_vi += 1u;
+            geom_vertices[_lv_vi] = border_b; _lv_vi += 1u;
+            geom_vertices[_lv_vi] = border_a; _lv_vi += 1u;
+            geom_vertices[_lv_vi] = 0.0; _lv_vi += 1u;
+            geom_vertices[_lv_vi] = 0.0; _lv_vi += 1u;
         }
         if (thickoutline == 1.0) {
-            let thick = thickness * 2.0;
-            for (var j: u32 = 0u; j <= fsides_u; j++) {
-                let idx = j % fsides_u;
-                let theta = phase + f32(idx) * 6.283185307179586 / f32(fsides_u);
-                let ix = cxg + rad * cos(theta) * aspectx_g;
-                let iy = cyg + rad * sin(theta) * aspecty_g;
-                let ox = f32(cos(theta)) * thick * f32(aspectx_g);
-                let oy = f32(sin(theta)) * thick * f32(aspecty_g);
-                geom_vertices[vi] = ix + ox; vi += 1u;
-                geom_vertices[vi] = iy + oy; vi += 1u;
-                geom_vertices[vi] = border_r; vi += 1u;
-                geom_vertices[vi] = border_g; vi += 1u;
-                geom_vertices[vi] = border_b; vi += 1u;
-                geom_vertices[vi] = border_a; vi += 1u;
-                geom_vertices[vi] = 0.0; vi += 1u;
-                geom_vertices[vi] = 0.0; vi += 1u;
-                geom_vertices[vi] = ix + ox * 1.5; vi += 1u;
-                geom_vertices[vi] = iy + oy * 1.5; vi += 1u;
-                geom_vertices[vi] = border_r; vi += 1u;
-                geom_vertices[vi] = border_g; vi += 1u;
-                geom_vertices[vi] = border_b; vi += 1u;
-                geom_vertices[vi] = border_a; vi += 1u;
-                geom_vertices[vi] = 0.0; vi += 1u;
-                geom_vertices[vi] = 0.0; vi += 1u;
+            let _lv_thick = _lv_thickness * 2.0;
+            for (var _lv_j: u32 = 0u; _lv_j <= _lv_fsides_u; _lv_j++) {
+                let _lv_idx = _lv_j % _lv_fsides_u;
+                let _lv_theta = _lv_phase + f32(_lv_idx) * 6.283185307179586 / f32(_lv_fsides_u);
+                let _lv_ix = _lv_cxg + rad * cos(_lv_theta) * _lv_ax;
+                let _lv_iy = _lv_cyg + rad * sin(_lv_theta) * _lv_ay;
+                let _lv_ox = f32(cos(_lv_theta)) * _lv_thick * f32(_lv_ax);
+                let _lv_oy = f32(sin(_lv_theta)) * _lv_thick * f32(_lv_ay);
+                geom_vertices[_lv_vi] = _lv_ix + _lv_ox; _lv_vi += 1u;
+                geom_vertices[_lv_vi] = _lv_iy + _lv_oy; _lv_vi += 1u;
+                geom_vertices[_lv_vi] = border_r; _lv_vi += 1u;
+                geom_vertices[_lv_vi] = border_g; _lv_vi += 1u;
+                geom_vertices[_lv_vi] = border_b; _lv_vi += 1u;
+                geom_vertices[_lv_vi] = border_a; _lv_vi += 1u;
+                geom_vertices[_lv_vi] = 0.0; _lv_vi += 1u;
+                geom_vertices[_lv_vi] = 0.0; _lv_vi += 1u;
+                geom_vertices[_lv_vi] = _lv_ix + _lv_ox * 1.5; _lv_vi += 1u;
+                geom_vertices[_lv_vi] = _lv_iy + _lv_oy * 1.5; _lv_vi += 1u;
+                geom_vertices[_lv_vi] = border_r; _lv_vi += 1u;
+                geom_vertices[_lv_vi] = border_g; _lv_vi += 1u;
+                geom_vertices[_lv_vi] = border_b; _lv_vi += 1u;
+                geom_vertices[_lv_vi] = border_a; _lv_vi += 1u;
+                geom_vertices[_lv_vi] = 0.0; _lv_vi += 1u;
+                geom_vertices[_lv_vi] = 0.0; _lv_vi += 1u;
             }
         }
     }
@@ -3675,59 +3675,62 @@ fn _gm_read(i: f32) -> f32 {
         // [1024..1536)=wave_l, [1536..2048)=wave_r. Spectrum waves sample
         // the bins regions, PCM waves the waveform regions (CPU parity).
         wf.push_str(
-            r#"    var sample_count = clamp(i32(round(samples)), 1i, 512i);
-    if (!busedots && sample_count < 2i) { return; }
-    let sc = u32(sample_count);
-    let sep_u = min(u32(max(round(sep), 0.0)), 511u);
-    let half_span = (512u - sc) / 2u;
-    let offset1 = max(half_span, sep_u / 2u) - (sep_u / 2u);
-    let offset2 = half_span + sep_u / 2u;
-    let t_val = select(1.0, f32(512u - sep_u) / f32(sc), bspectrum);
-    let base_l = select(1024u, 0u, bspectrum);
-    let base_r = select(1536u, 512u, bspectrum);
+            r#"    var _lv_sample_count = clamp(i32(round(samples)), 1i, 512i);
+    if (!busedots && _lv_sample_count < 2i) { return; }
+    let _lv_sc = u32(_lv_sample_count);
+    let _lv_sep_u = min(u32(max(round(sep), 0.0)), 511u);
+    let _lv_half_span = (512u - _lv_sc) / 2u;
+    let _lv_offset1 = max(_lv_half_span, _lv_sep_u / 2u) - (_lv_sep_u / 2u);
+    let _lv_offset2 = _lv_half_span + _lv_sep_u / 2u;
+    let _lv_t_val = select(1.0, f32(512u - _lv_sep_u) / f32(_lv_sc), bspectrum);
+    let _lv_base_l = select(1024u, 0u, bspectrum);
+    let _lv_base_r = select(1536u, 512u, bspectrum);
     // Scratch layout inside wave_data[2048..6144) (sequential @workgroup_size(1),
     // zero function-local arrays to avoid multi-GB NVIDIA per-thread lmem):
     //   [2048..2560) raw_l (512 f32)
     //   [2560..3072) raw_r (512 f32)
     //   [3072..4096) pts_w (512 vec2<f32>)
     //   [4096..6144) cols_w (512 vec4<f32>)
-    for (var i: u32 = 0u; i < sc; i++) {
-        let idx1 = min(select(i + offset1, u32(f32(i) * t_val) + offset1, bspectrum), 511u);
-        let idx2 = min(select(i + offset2, u32(f32(i) * t_val) + offset2, bspectrum), 511u);
-        wave_data[2048u + i] = wave_data[base_l + idx1];
-        wave_data[2560u + i] = wave_data[base_r + idx2];
+    for (var _lv_i: u32 = 0u; _lv_i < _lv_sc; _lv_i++) {
+        let _lv_idx1 = min(select(_lv_i + _lv_offset1, u32(f32(_lv_i) * _lv_t_val) + _lv_offset1, bspectrum), 511u);
+        let _lv_idx2 = min(select(_lv_i + _lv_offset2, u32(f32(_lv_i) * _lv_t_val) + _lv_offset2, bspectrum), 511u);
+        wave_data[2048u + _lv_i] = wave_data[_lv_base_l + _lv_idx1];
+        wave_data[2560u + _lv_i] = wave_data[_lv_base_r + _lv_idx2];
     }
     // Forward+backward smoothing, in place. CPU parity: mix1 =
     // sqrt(smoothing * 0.98), forward is cur*mix2 + prev*mix1, backward is
     // cur*mix2 + next*mix1; sample 0 keeps its raw value.
-    let mix1v = pow(smoothing * 0.98, 0.5);
-    let mix2v = 1.0 - mix1v;
+    let _lv_mix1v = pow(smoothing * 0.98, 0.5);
+    let _lv_mix2v = 1.0 - _lv_mix1v;
 "#,
         );
-        let _ = writeln!(wf, "    for (var i: u32 = 1u; i < sc; i++) {{");
         let _ = writeln!(
             wf,
-            "        wave_data[2048u + i] = wave_data[2048u + i] * mix2v + wave_data[2048u + i - 1u] * mix1v;"
+            "    for (var _lv_i: u32 = 1u; _lv_i < _lv_sc; _lv_i++) {{"
         );
         let _ = writeln!(
             wf,
-            "        wave_data[2560u + i] = wave_data[2560u + i] * mix2v + wave_data[2560u + i - 1u] * mix1v;"
+            "        wave_data[2048u + _lv_i] = wave_data[2048u + _lv_i] * _lv_mix2v + wave_data[2048u + _lv_i - 1u] * _lv_mix1v;"
+        );
+        let _ = writeln!(
+            wf,
+            "        wave_data[2560u + _lv_i] = wave_data[2560u + _lv_i] * _lv_mix2v + wave_data[2560u + _lv_i - 1u] * _lv_mix1v;"
         );
         let _ = writeln!(wf, "    }}");
         // Backward pass
-        let _ = writeln!(wf, "    if (sc >= 2u) {{");
+        let _ = writeln!(wf, "    if (_lv_sc >= 2u) {{");
         let _ = writeln!(
             wf,
-            "        for (var ii: i32 = i32(sc) - 2; ii >= 0; ii--) {{"
+            "        for (var _lv_ii: i32 = i32(_lv_sc) - 2; _lv_ii >= 0; _lv_ii--) {{"
         );
-        let _ = writeln!(wf, "            let u = u32(ii);");
+        let _ = writeln!(wf, "            let _lv_u = u32(_lv_ii);");
         let _ = writeln!(
             wf,
-            "            wave_data[2048u + u] = wave_data[2048u + u] * mix2v + wave_data[2048u + u + 1u] * mix1v;"
+            "            wave_data[2048u + _lv_u] = wave_data[2048u + _lv_u] * _lv_mix2v + wave_data[2048u + _lv_u + 1u] * _lv_mix1v;"
         );
         let _ = writeln!(
             wf,
-            "            wave_data[2560u + u] = wave_data[2560u + u] * mix2v + wave_data[2560u + u + 1u] * mix1v;"
+            "            wave_data[2560u + _lv_u] = wave_data[2560u + _lv_u] * _lv_mix2v + wave_data[2560u + _lv_u + 1u] * _lv_mix1v;"
         );
         let _ = writeln!(wf, "        }}");
         let _ = writeln!(wf, "    }}");
@@ -3738,11 +3741,14 @@ fn _gm_read(i: f32) -> f32 {
         // multiply custom waves by global `fwavescale`.
         let _ = writeln!(
             wf,
-            "    let mult_v = scaling * select(0.512, 0.15, bspectrum);"
+            "    let _lv_mult_v = scaling * select(0.512, 0.15, bspectrum);"
         );
-        let _ = writeln!(wf, "    for (var i: u32 = 0u; i < sc; i++) {{");
-        let _ = writeln!(wf, "        wave_data[2048u + i] *= mult_v;");
-        let _ = writeln!(wf, "        wave_data[2560u + i] *= mult_v;");
+        let _ = writeln!(
+            wf,
+            "    for (var _lv_i: u32 = 0u; _lv_i < _lv_sc; _lv_i++) {{"
+        );
+        let _ = writeln!(wf, "        wave_data[2048u + _lv_i] *= _lv_mult_v;");
+        let _ = writeln!(wf, "        wave_data[2560u + _lv_i] *= _lv_mult_v;");
         let _ = writeln!(wf, "    }}");
 
         // Plan entries carry a VERTEX offset (same convention as shapes);
@@ -3756,7 +3762,10 @@ fn _gm_read(i: f32) -> f32 {
         let _ = writeln!(wf, "    let _wf_g = g;");
         let _ = writeln!(wf, "    let _wf_b = b;");
         let _ = writeln!(wf, "    let _wf_a = a;");
-        let _ = writeln!(wf, "    for (var i: u32 = 0u; i < sc; i++) {{");
+        let _ = writeln!(
+            wf,
+            "    for (var _lv_i: u32 = 0u; _lv_i < _lv_sc; _lv_i++) {{"
+        );
         // Per-point readonly inputs, declared with the same sanitizer the
         // statement renderer uses (`sample` is a WGSL reserved word).
         let s_value1 = sanitize("value1");
@@ -3764,11 +3773,11 @@ fn _gm_read(i: f32) -> f32 {
         let s_sample = sanitize("sample");
         let s_x = sanitize("x");
         let s_y = sanitize("y");
-        let _ = writeln!(wf, "        var {s_value1} = wave_data[2048u + i];");
-        let _ = writeln!(wf, "        var {s_value2} = wave_data[2560u + i];");
+        let _ = writeln!(wf, "        var {s_value1} = wave_data[2048u + _lv_i];");
+        let _ = writeln!(wf, "        var {s_value2} = wave_data[2560u + _lv_i];");
         let _ = writeln!(
             wf,
-            "        var {s_sample} = f32(i) / f32(max(sc, 2u) - 1u);"
+            "        var {s_sample} = f32(_lv_i) / f32(max(_lv_sc, 2u) - 1u);"
         );
         let _ = writeln!(wf, "        {s_x} = 0.5 + {s_value1};");
         let _ = writeln!(wf, "        {s_y} = 0.5 + {s_value2};");
@@ -3776,7 +3785,7 @@ fn _gm_read(i: f32) -> f32 {
         let _ = writeln!(wf, "        g = _wf_g;");
         let _ = writeln!(wf, "        b = _wf_b;");
         let _ = writeln!(wf, "        a = _wf_a;");
-        let _ = writeln!(wf, "        var {} = f32(i);", sanitize("instance"));
+        let _ = writeln!(wf, "        var {} = f32(_lv_i);", sanitize("instance"));
 
         // Per-point program statements
         let mut pp_stmts = Vec::new();
@@ -3793,16 +3802,16 @@ fn _gm_read(i: f32) -> f32 {
         // NaN-vertex guard: sanitize x/y at the store — fallback 0.0 mirrors CPU.
         let _ = writeln!(
             wf,
-            "        wave_data[3072u + i * 2u] = _finite_or({s_x}, 0.0);"
+            "        wave_data[3072u + _lv_i * 2u] = _finite_or({s_x}, 0.0);"
         );
         let _ = writeln!(
             wf,
-            "        wave_data[3072u + i * 2u + 1u] = _finite_or({s_y}, 0.0);"
+            "        wave_data[3072u + _lv_i * 2u + 1u] = _finite_or({s_y}, 0.0);"
         );
-        let _ = writeln!(wf, "        wave_data[4096u + i * 4u] = r;");
-        let _ = writeln!(wf, "        wave_data[4096u + i * 4u + 1u] = g;");
-        let _ = writeln!(wf, "        wave_data[4096u + i * 4u + 2u] = b;");
-        let _ = writeln!(wf, "        wave_data[4096u + i * 4u + 3u] = a;");
+        let _ = writeln!(wf, "        wave_data[4096u + _lv_i * 4u] = r;");
+        let _ = writeln!(wf, "        wave_data[4096u + _lv_i * 4u + 1u] = g;");
+        let _ = writeln!(wf, "        wave_data[4096u + _lv_i * 4u + 2u] = b;");
+        let _ = writeln!(wf, "        wave_data[4096u + _lv_i * 4u + 3u] = a;");
         let _ = writeln!(wf, "    }}");
 
         // Store back wave state AFTER the per-point loop so per-point
@@ -3819,137 +3828,167 @@ fn _gm_read(i: f32) -> f32 {
         }
 
         // Emission: tessellated for lines, straight for dots.
-        let _ = writeln!(wf, "    let inv_aspect_x = geom_consts[5];");
-        let _ = writeln!(wf, "    let inv_aspect_y = geom_consts[6];");
-        let _ = writeln!(wf, "    var vi_w = base * 8u;");
-        let _ = writeln!(wf, "    if (!busedots && sc >= 2u) {{");
-        let _ = writeln!(wf, "        let c1w = -0.15;");
-        let _ = writeln!(wf, "        let c2w = 1.15;");
-        let _ = writeln!(wf, "        let c3w = 1.15;");
-        let _ = writeln!(wf, "        let c4w = -0.15;");
-        let _ = writeln!(wf, "        let invw = 1.0 / ((c1w + c2w + c3w + c4w));");
-        let _ = writeln!(wf, "        var beloww = 0u;");
-        let _ = writeln!(wf, "        var abovew2 = 1u;");
-        let _ = writeln!(wf, "        for (var i: u32 = 0u; i + 1u < sc; i++) {{");
-        let _ = writeln!(wf, "            let abovew = abovew2;");
-        let _ = writeln!(wf, "            abovew2 = min(sc - 1u, i + 2u);");
+        let _ = writeln!(wf, "    let _lv_inv_ax = geom_consts[5];");
+        let _ = writeln!(wf, "    let _lv_inv_ay = geom_consts[6];");
+        let _ = writeln!(wf, "    var _lv_vi_w = base * 8u;");
+        let _ = writeln!(wf, "    if (!busedots && _lv_sc >= 2u) {{");
+        let _ = writeln!(wf, "        let _lv_c1w = -0.15;");
+        let _ = writeln!(wf, "        let _lv_c2w = 1.15;");
+        let _ = writeln!(wf, "        let _lv_c3w = 1.15;");
+        let _ = writeln!(wf, "        let _lv_c4w = -0.15;");
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = (wave_data[3072u + i * 2u] * 2.0 - 1.0) * inv_aspect_x; vi_w += 1u;"
+            "        let _lv_invw = 1.0 / ((_lv_c1w + _lv_c2w + _lv_c3w + _lv_c4w));"
+        );
+        let _ = writeln!(wf, "        var _lv_beloww = 0u;");
+        let _ = writeln!(wf, "        var _lv_abovew2 = 1u;");
+        let _ = writeln!(
+            wf,
+            "        for (var _lv_i: u32 = 0u; _lv_i + 1u < _lv_sc; _lv_i++) {{"
+        );
+        let _ = writeln!(wf, "            let _lv_abovew = _lv_abovew2;");
+        let _ = writeln!(
+            wf,
+            "            _lv_abovew2 = min(_lv_sc - 1u, _lv_i + 2u);"
         );
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = (wave_data[3072u + i * 2u + 1u] * -2.0 + 1.0) * inv_aspect_y; vi_w += 1u;"
+            "            geom_vertices[_lv_vi_w] = (wave_data[3072u + _lv_i * 2u] * 2.0 - 1.0) * _lv_inv_ax; _lv_vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = wave_data[4096u + i * 4u]; vi_w += 1u;"
+            "            geom_vertices[_lv_vi_w] = (wave_data[3072u + _lv_i * 2u + 1u] * -2.0 + 1.0) * _lv_inv_ay; _lv_vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = wave_data[4096u + i * 4u + 1u]; vi_w += 1u;"
+            "            geom_vertices[_lv_vi_w] = wave_data[4096u + _lv_i * 4u]; _lv_vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = wave_data[4096u + i * 4u + 2u]; vi_w += 1u;"
+            "            geom_vertices[_lv_vi_w] = wave_data[4096u + _lv_i * 4u + 1u]; _lv_vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = wave_data[4096u + i * 4u + 3u]; vi_w += 1u;"
-        );
-        let _ = writeln!(wf, "            geom_vertices[vi_w] = 0.0; vi_w += 1u;");
-        let _ = writeln!(wf, "            geom_vertices[vi_w] = 0.0; vi_w += 1u;");
-        let _ = writeln!(
-            wf,
-            "            let mxw = (c1w * wave_data[3072u + beloww * 2u] + c2w * wave_data[3072u + i * 2u] + c3w * wave_data[3072u + abovew * 2u] + c4w * wave_data[3072u + abovew2 * 2u]) * invw;"
+            "            geom_vertices[_lv_vi_w] = wave_data[4096u + _lv_i * 4u + 2u]; _lv_vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "            let myw = (c1w * wave_data[3072u + beloww * 2u + 1u] + c2w * wave_data[3072u + i * 2u + 1u] + c3w * wave_data[3072u + abovew * 2u + 1u] + c4w * wave_data[3072u + abovew2 * 2u + 1u]) * invw;"
+            "            geom_vertices[_lv_vi_w] = wave_data[4096u + _lv_i * 4u + 3u]; _lv_vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = (mxw * 2.0 - 1.0) * inv_aspect_x; vi_w += 1u;"
+            "            geom_vertices[_lv_vi_w] = 0.0; _lv_vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = (myw * -2.0 + 1.0) * inv_aspect_y; vi_w += 1u;"
+            "            geom_vertices[_lv_vi_w] = 0.0; _lv_vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = wave_data[4096u + i * 4u]; vi_w += 1u;"
+            "            let _lv_mxw = (_lv_c1w * wave_data[3072u + _lv_beloww * 2u] + _lv_c2w * wave_data[3072u + _lv_i * 2u] + _lv_c3w * wave_data[3072u + _lv_abovew * 2u] + _lv_c4w * wave_data[3072u + _lv_abovew2 * 2u]) * _lv_invw;"
         );
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = wave_data[4096u + i * 4u + 1u]; vi_w += 1u;"
+            "            let _lv_myw = (_lv_c1w * wave_data[3072u + _lv_beloww * 2u + 1u] + _lv_c2w * wave_data[3072u + _lv_i * 2u + 1u] + _lv_c3w * wave_data[3072u + _lv_abovew * 2u + 1u] + _lv_c4w * wave_data[3072u + _lv_abovew2 * 2u + 1u]) * _lv_invw;"
         );
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = wave_data[4096u + i * 4u + 2u]; vi_w += 1u;"
+            "            geom_vertices[_lv_vi_w] = (_lv_mxw * 2.0 - 1.0) * _lv_inv_ax; _lv_vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = wave_data[4096u + i * 4u + 3u]; vi_w += 1u;"
+            "            geom_vertices[_lv_vi_w] = (_lv_myw * -2.0 + 1.0) * _lv_inv_ay; _lv_vi_w += 1u;"
         );
-        let _ = writeln!(wf, "            geom_vertices[vi_w] = 0.0; vi_w += 1u;");
-        let _ = writeln!(wf, "            geom_vertices[vi_w] = 0.0; vi_w += 1u;");
-        let _ = writeln!(wf, "            beloww = i;");
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[_lv_vi_w] = wave_data[4096u + _lv_i * 4u]; _lv_vi_w += 1u;"
+        );
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[_lv_vi_w] = wave_data[4096u + _lv_i * 4u + 1u]; _lv_vi_w += 1u;"
+        );
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[_lv_vi_w] = wave_data[4096u + _lv_i * 4u + 2u]; _lv_vi_w += 1u;"
+        );
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[_lv_vi_w] = wave_data[4096u + _lv_i * 4u + 3u]; _lv_vi_w += 1u;"
+        );
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[_lv_vi_w] = 0.0; _lv_vi_w += 1u;"
+        );
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[_lv_vi_w] = 0.0; _lv_vi_w += 1u;"
+        );
+        let _ = writeln!(wf, "            _lv_beloww = _lv_i;");
         let _ = writeln!(wf, "        }}");
-        let _ = writeln!(wf, "        let last = sc - 1u;");
+        let _ = writeln!(wf, "        let _lv_last = _lv_sc - 1u;");
         let _ = writeln!(
             wf,
-            "        geom_vertices[vi_w] = (wave_data[3072u + last * 2u] * 2.0 - 1.0) * inv_aspect_x; vi_w += 1u;"
+            "        geom_vertices[_lv_vi_w] = (wave_data[3072u + _lv_last * 2u] * 2.0 - 1.0) * _lv_inv_ax; _lv_vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "        geom_vertices[vi_w] = (wave_data[3072u + last * 2u + 1u] * -2.0 + 1.0) * inv_aspect_y; vi_w += 1u;"
+            "        geom_vertices[_lv_vi_w] = (wave_data[3072u + _lv_last * 2u + 1u] * -2.0 + 1.0) * _lv_inv_ay; _lv_vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "        geom_vertices[vi_w] = wave_data[4096u + last * 4u]; vi_w += 1u;"
+            "        geom_vertices[_lv_vi_w] = wave_data[4096u + _lv_last * 4u]; _lv_vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "        geom_vertices[vi_w] = wave_data[4096u + last * 4u + 1u]; vi_w += 1u;"
+            "        geom_vertices[_lv_vi_w] = wave_data[4096u + _lv_last * 4u + 1u]; _lv_vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "        geom_vertices[vi_w] = wave_data[4096u + last * 4u + 2u]; vi_w += 1u;"
+            "        geom_vertices[_lv_vi_w] = wave_data[4096u + _lv_last * 4u + 2u]; _lv_vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "        geom_vertices[vi_w] = wave_data[4096u + last * 4u + 3u]; vi_w += 1u;"
+            "        geom_vertices[_lv_vi_w] = wave_data[4096u + _lv_last * 4u + 3u]; _lv_vi_w += 1u;"
         );
-        let _ = writeln!(wf, "        geom_vertices[vi_w] = 0.0; vi_w += 1u;");
-        let _ = writeln!(wf, "        geom_vertices[vi_w] = 0.0; vi_w += 1u;");
+        let _ = writeln!(wf, "        geom_vertices[_lv_vi_w] = 0.0; _lv_vi_w += 1u;");
+        let _ = writeln!(wf, "        geom_vertices[_lv_vi_w] = 0.0; _lv_vi_w += 1u;");
         let _ = writeln!(wf, "    }} else {{");
-        let _ = writeln!(wf, "        for (var i: u32 = 0u; i < sc; i++) {{");
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = (wave_data[3072u + i * 2u] * 2.0 - 1.0) * inv_aspect_x; vi_w += 1u;"
+            "        for (var _lv_i: u32 = 0u; _lv_i < _lv_sc; _lv_i++) {{"
         );
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = (wave_data[3072u + i * 2u + 1u] * -2.0 + 1.0) * inv_aspect_y; vi_w += 1u;"
+            "            geom_vertices[_lv_vi_w] = (wave_data[3072u + _lv_i * 2u] * 2.0 - 1.0) * _lv_inv_ax; _lv_vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = wave_data[4096u + i * 4u]; vi_w += 1u;"
+            "            geom_vertices[_lv_vi_w] = (wave_data[3072u + _lv_i * 2u + 1u] * -2.0 + 1.0) * _lv_inv_ay; _lv_vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = wave_data[4096u + i * 4u + 1u]; vi_w += 1u;"
+            "            geom_vertices[_lv_vi_w] = wave_data[4096u + _lv_i * 4u]; _lv_vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = wave_data[4096u + i * 4u + 2u]; vi_w += 1u;"
+            "            geom_vertices[_lv_vi_w] = wave_data[4096u + _lv_i * 4u + 1u]; _lv_vi_w += 1u;"
         );
         let _ = writeln!(
             wf,
-            "            geom_vertices[vi_w] = wave_data[4096u + i * 4u + 3u]; vi_w += 1u;"
+            "            geom_vertices[_lv_vi_w] = wave_data[4096u + _lv_i * 4u + 2u]; _lv_vi_w += 1u;"
         );
-        let _ = writeln!(wf, "            geom_vertices[vi_w] = 0.0; vi_w += 1u;");
-        let _ = writeln!(wf, "            geom_vertices[vi_w] = 0.0; vi_w += 1u;");
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[_lv_vi_w] = wave_data[4096u + _lv_i * 4u + 3u]; _lv_vi_w += 1u;"
+        );
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[_lv_vi_w] = 0.0; _lv_vi_w += 1u;"
+        );
+        let _ = writeln!(
+            wf,
+            "            geom_vertices[_lv_vi_w] = 0.0; _lv_vi_w += 1u;"
+        );
         let _ = writeln!(wf, "        }}");
         let _ = writeln!(wf, "    }}");
 

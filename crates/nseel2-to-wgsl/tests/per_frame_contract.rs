@@ -58,8 +58,14 @@ fn per_frame_seeds_standard_params_from_map() {
 fn per_frame_seeds_audio_and_aspect_inputs() {
     let program = nseel2::parse("q5 = aspectx + pixelsy + treble_att;").unwrap();
     let wgsl = render_per_frame_contract_wgsl(&program, &BTreeMap::new()).unwrap();
-    assert!(wgsl.contains("var aspectx = min(h / w, 1.0);"), "{wgsl}");
-    assert!(wgsl.contains("var pixelsy = h * pixel_scale;"), "{wgsl}");
+    assert!(
+        wgsl.contains("var aspectx = min(_res_h / _res_w, 1.0);"),
+        "{wgsl}"
+    );
+    assert!(
+        wgsl.contains("var pixelsy = _res_h * _pixel_scale;"),
+        "{wgsl}"
+    );
     assert!(
         wgsl.contains("var treble_att = uniforms.treble_att;"),
         "{wgsl}"

@@ -605,6 +605,10 @@ struct Env {
     /// `a = b = c`) that must be emitted immediately before the statement
     /// consuming the value.
     hoist: RefCell<Vec<String>>,
+    /// Write-back statements emitted immediately after a statement (used when
+    /// a `var<private>` global such as `frag_color` is passed to an `out` /
+    /// `inout` `ptr<function, T>` parameter via a function-scope temporary).
+    post_hoist: RefCell<Vec<String>>,
     /// Monotonic counter for unique temporary swizzle variable names.
     swizzle_counter: RefCell<usize>,
     /// Whether the entry uses the ShaderToy `mainImage(fragColor, fragCoord)`
@@ -621,6 +625,8 @@ struct Env {
     /// Per-channel dimensionality (channel index -> kind). Channels absent
     /// from the map are plain 2D textures.
     channel_kinds: BTreeMap<u32, ChannelKind>,
+    /// 2D channels that need `1.0 - uv.y` when sampled (ISF pass targets).
+    flipped_y_channels: BTreeSet<u32>,
 }
 
 impl Env {
@@ -860,7 +866,7 @@ fn audio_builtin(name: &str, env: &Env) -> Option<(String, Shape)> {
         "i_audio_level_l" | "iAudioLevelL" => Some(("audio.i_audio_level_l".to_string(), Shape::S)),
         "i_audio_level_r" | "iAudioLevelR" => Some(("audio.i_audio_level_r".to_string(), Shape::S)),
         "i_audio" | "iAudio" => Some(("audio.i_audio".to_string(), Shape::S)),
-        "FRAMEINDEX" | "iFrame" => Some(("floor(audio.time * 60.0)".to_string(), Shape::S)),
+        "FRAMEINDEX" | "iFrame" => Some(("f32(audio.frame)".to_string(), Shape::S)),
         "PASSINDEX" => Some((format!("{:.1}", env.pass_index), Shape::S)),
         "iSampleRate" => Some(("f32(audio.i_sample_rate)".to_string(), Shape::S)),
         "iMouse" => Some(("audio.i_mouse".to_string(), Shape::V4)),
@@ -1055,10 +1061,12 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
                 }
             }
             let rv = coerce(rv, rsh, tsh.clone());
-            let sym = assign_sym(op);
             let line = if *op == AssignOp::Eq {
                 format!("{target} = {rv};")
+            } else if let Some(bw_rhs) = bitwise_assign_rhs(op, &target, &rv, &tsh) {
+                format!("{target} = {bw_rhs};")
             } else {
+                let sym = assign_sym(op);
                 format!("{target} {sym} {rv};")
             };
             env.hoist.borrow_mut().push(line);
@@ -1157,6 +1165,9 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
 }
 
 fn var_ref(name: &str, env: &Env) -> Result<(String, Shape), GenError> {
+    if env.ptrs.contains(name) {
+        return Ok((format!("(*p_{})", sanitize(name)), env.get(name)));
+    }
     match name {
         "gl_FragColor" | "fragColor" => return Ok(("frag_color".to_string(), Shape::V4)),
         "gl_FragCoord" => return Ok(("frag_coord".to_string(), Shape::V4)),
@@ -1168,9 +1179,6 @@ fn var_ref(name: &str, env: &Env) -> Result<(String, Shape), GenError> {
     }
     if env.entry_coord.as_deref() == Some(name) {
         return Ok(("frag_coord.xy".to_string(), Shape::V2));
-    }
-    if env.ptrs.contains(name) {
-        return Ok((format!("(*p_{})", sanitize(name)), env.get(name)));
     }
     if env.locals.contains(name) {
         if let Some((_, elem)) = env.arrays.get(name) {
@@ -1279,9 +1287,17 @@ fn channel_of_var(expr_name: &str, env: &Env) -> Option<u32> {
     }
 }
 
-fn img_uv(which: &str, args: &[Expr], env: &Env) -> Result<String, GenError> {
-    match which {
-        "this" => Ok("(frag_coord.xy / audio.resolution)".to_string()),
+fn maybe_flip_channel_uv(ch: u32, uv: String, env: &Env) -> String {
+    if env.flipped_y_channels.contains(&ch) && env.channel_kind(ch) == ChannelKind::D2 {
+        format!("vec2f(({uv}).x, 1.0 - ({uv}).y)")
+    } else {
+        uv
+    }
+}
+
+fn img_uv(which: &str, ch: u32, args: &[Expr], env: &Env) -> Result<String, GenError> {
+    let raw = match which {
+        "this" => "(frag_coord.xy / audio.resolution)".to_string(),
         _ => {
             let uv = args.get(1).ok_or_else(|| {
                 GenError::Internal("IMG_NORM_PIXEL/IMG_PIXEL needs a uv argument".into())
@@ -1289,12 +1305,13 @@ fn img_uv(which: &str, args: &[Expr], env: &Env) -> Result<String, GenError> {
             let (u, ush) = texpr(uv, env)?;
             let u = coerce(u, ush, Shape::V2);
             if which == "norm" {
-                Ok(u)
+                u
             } else {
-                Ok(format!("({u} / audio.resolution)"))
+                format!("({u} / vec2f(textureDimensions(tex_iChannel{ch}, 0u)))")
             }
         }
-    }
+    };
+    Ok(maybe_flip_channel_uv(ch, raw, env))
 }
 
 fn ctor_ty(name: &str) -> Option<Ty> {
@@ -1328,9 +1345,28 @@ fn split_array_ctor(name: &str) -> Option<(&str, Option<usize>, Option<&str>)> {
 }
 
 fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenError> {
-    // IMG_* ISF pixel-access macros.
+    // IMG_* ISF pixel-access & size macros.
+    if name == "IMG_SIZE" {
+        let img = match args.first().and_then(|a| match a {
+            Expr::Var(n) => Some(n.clone()),
+            _ => None,
+        }) {
+            Some(n) => n,
+            None => {
+                return Err(GenError::Internal(
+                    "IMG_SIZE first arg must be an image name".into(),
+                ));
+            }
+        };
+        let ch = channel_of_var(&img, env)
+            .ok_or_else(|| GenError::UnknownVariable(format!("{img} (not an image input)")))?;
+        return Ok((
+            format!("vec2f(textureDimensions(tex_iChannel{ch}, 0u))"),
+            Shape::V2,
+        ));
+    }
     if let Some(which) = match name {
-        "IMG_THIS_PIXEL" => Some("this"),
+        "IMG_THIS_PIXEL" | "IMG_THIS_NORM_PIXEL" => Some("this"),
         "IMG_NORM_PIXEL" => Some("norm"),
         "IMG_PIXEL" => Some("pixel"),
         _ => None,
@@ -1348,7 +1384,7 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
         };
         let ch = channel_of_var(&img, env)
             .ok_or_else(|| GenError::UnknownVariable(format!("{img} (not an image input)")))?;
-        let uv = img_uv(which, args, env)?;
+        let uv = img_uv(which, ch, args, env)?;
         return Ok((
             format!("textureSample(tex_iChannel{ch}, samp_iChannel{ch}, {uv})"),
             Shape::V4,
@@ -1445,8 +1481,9 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
             .ok_or_else(|| GenError::Internal(format!("{name} needs a coordinate argument")))?;
         let (u, ush) = texpr(uv, env)?;
         // Cube/volume channels sample with the vec3 direction/position as-is;
-        // 2D channels keep the historical vec2 coercion.
-        let u = coerce(u, ush, env.channel_kind(ch).coord_shape());
+        // 2D channels keep the historical vec2 coercion (and apply Y-flip for
+        // ISF pass-target channels so bottom-left render targets align).
+        let u = maybe_flip_channel_uv(ch, coerce(u, ush, env.channel_kind(ch).coord_shape()), env);
         if matches!(lower.as_str(), "texturelod" | "texture2dlod") && args.len() >= 3 {
             let (lod, lod_sh) = texpr(&args[2], env)?;
             let lod = scalarize(lod, lod_sh);
@@ -1759,7 +1796,38 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
                     if env.ptrs.contains(var_name) {
                         coerced.push(format!("p_{}", sanitize(var_name)));
                     } else {
-                        coerced.push(format!("&{}", sanitize(var_name)));
+                        let priv_target = if var_name == "gl_FragColor"
+                            || (env.shadertoy_params
+                                && env.entry_color.as_deref() == Some(var_name.as_str()))
+                        {
+                            Some("frag_color".to_string())
+                        } else if env.private_globals.contains(var_name)
+                            && !env.locals.contains(var_name)
+                        {
+                            Some(sanitize(var_name))
+                        } else {
+                            None
+                        };
+                        if let Some(priv_name) = priv_target {
+                            // `ptr<function, T>` cannot alias `var<private>` in WGSL;
+                            // stage through a function-scope temporary and copy back.
+                            let tmp = env.next_swizzle_tmp();
+                            let target_sh = sig
+                                .params
+                                .get(i)
+                                .map(|(_, ty, _, _)| shape_of_ty(ty))
+                                .unwrap_or(arg_shapes[i].clone());
+                            env.hoist.borrow_mut().push(format!(
+                                "var {tmp}: {} = {priv_name};",
+                                shape_wgsl(&target_sh)
+                            ));
+                            env.post_hoist
+                                .borrow_mut()
+                                .push(format!("{priv_name} = {tmp};"));
+                            coerced.push(format!("&{tmp}"));
+                        } else {
+                            coerced.push(format!("&{}", sanitize(var_name)));
+                        }
                     }
                 } else {
                     let tmp = env.next_swizzle_tmp();
@@ -2043,6 +2111,45 @@ fn intrinsic(name: &str, args: &[Expr], env: &Env) -> Result<Option<(String, Sha
             };
             Some(one(expr))
         }
+        "isnan" => Some((
+            bool_num_shape(format!("({} != {})", a[0], a[0]), common.clone()),
+            common,
+        )),
+        "isinf" => {
+            let max_f = coerce("3.4028234e38".to_string(), Shape::S, common.clone());
+            Some((
+                bool_num_shape(format!("(abs({}) > {max_f})", a[0]), common.clone()),
+                common,
+            ))
+        }
+        "floatbitstouint" | "floatbitstoint" => {
+            let int_ty = if name == "floatbitstouint" {
+                "u32"
+            } else {
+                "i32"
+            };
+            let expr = match common {
+                Shape::V2 => format!("vec2f(bitcast<vec2<{int_ty}>>({}))", a[0]),
+                Shape::V3 => format!("vec3f(bitcast<vec3<{int_ty}>>({}))", a[0]),
+                Shape::V4 => format!("vec4f(bitcast<vec4<{int_ty}>>({}))", a[0]),
+                _ => format!("f32(bitcast<{int_ty}>(f32({})))", a[0]),
+            };
+            Some(one(expr))
+        }
+        "uintbitstofloat" | "intbitstofloat" => {
+            let int_ty = if name == "uintbitstofloat" {
+                "u32"
+            } else {
+                "i32"
+            };
+            let expr = match common {
+                Shape::V2 => format!("bitcast<vec2<f32>>(vec2<{int_ty}>({}))", a[0]),
+                Shape::V3 => format!("bitcast<vec3<f32>>(vec3<{int_ty}>({}))", a[0]),
+                Shape::V4 => format!("bitcast<vec4<f32>>(vec4<{int_ty}>({}))", a[0]),
+                _ => format!("bitcast<f32>({int_ty}({}))", a[0]),
+            };
+            Some(one(expr))
+        }
         _ => None,
     };
     Ok(res)
@@ -2077,12 +2184,10 @@ fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), 
                 BitXor => "^",
                 _ => unreachable!(),
             };
-            let c = format!(
-                "f32(i32({}) {sym} i32({}))",
-                scalarize(ls, lsh),
-                scalarize(rs, rsh)
-            );
-            Ok((c, Shape::S))
+            let to = max_shape(lsh.clone(), rsh.clone());
+            let ls = coerce(ls, lsh, to.clone());
+            let rs = coerce(rs, rsh, to.clone());
+            Ok((emit_bitwise_bin(sym, &ls, &rs, &to, false), to))
         }
         ShiftL | ShiftR => {
             let (ls, lsh) = texpr(l, env)?;
@@ -2092,13 +2197,10 @@ fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), 
                 ShiftR => ">>",
                 _ => unreachable!(),
             };
-            // WGSL requires shift amount to be u32
-            let c = format!(
-                "f32(i32({}) {sym} u32({}))",
-                scalarize(ls, lsh),
-                scalarize(rs, rsh)
-            );
-            Ok((c, Shape::S))
+            let to = max_shape(lsh.clone(), rsh.clone());
+            let ls = coerce(ls, lsh, to.clone());
+            let rs = coerce(rs, rsh, to.clone());
+            Ok((emit_bitwise_bin(sym, &ls, &rs, &to, true), to))
         }
         And | Or => {
             let (ls, lsh) = texpr(l, env)?;
@@ -2189,7 +2291,9 @@ fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), 
 fn lvalue(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
     match e {
         Expr::Var(name) => {
-            if name == "gl_FragColor" || name == "fragColor" {
+            if env.ptrs.contains(name) {
+                Ok((format!("(*p_{})", sanitize(name)), env.get(name)))
+            } else if name == "gl_FragColor" || name == "fragColor" {
                 Ok(("frag_color".to_string(), Shape::V4))
             } else {
                 var_ref(name, env)
@@ -2243,7 +2347,78 @@ fn assign_sym(op: &AssignOp) -> &'static str {
         AssignOp::MulEq => "*=",
         AssignOp::DivEq => "/=",
         AssignOp::ModEq => "%=",
+        AssignOp::BitAndEq => "&=",
+        AssignOp::BitOrEq => "|=",
+        AssignOp::BitXorEq => "^=",
+        AssignOp::ShiftLEq => "<<=",
+        AssignOp::ShiftREq => ">>=",
     }
+}
+
+/// Emit a scalar or component-wise vector bitwise/shift expression on `f32`-backed
+/// GLSL values, converting through WGSL integer vectors (`u32` / `vecN<u32>`).
+fn emit_bitwise_bin(sym: &str, ls: &str, rs: &str, sh: &Shape, rhs_unsigned: bool) -> String {
+    let (lhs_cast, rhs_cast, out_cast) = match sh {
+        Shape::V2 => (
+            if rhs_unsigned {
+                "vec2<u32>"
+            } else {
+                "vec2<i32>"
+            },
+            if rhs_unsigned {
+                "vec2<u32>"
+            } else {
+                "vec2<i32>"
+            },
+            "vec2f",
+        ),
+        Shape::V3 => (
+            if rhs_unsigned {
+                "vec3<u32>"
+            } else {
+                "vec3<i32>"
+            },
+            if rhs_unsigned {
+                "vec3<u32>"
+            } else {
+                "vec3<i32>"
+            },
+            "vec3f",
+        ),
+        Shape::V4 => (
+            if rhs_unsigned {
+                "vec4<u32>"
+            } else {
+                "vec4<i32>"
+            },
+            if rhs_unsigned {
+                "vec4<u32>"
+            } else {
+                "vec4<i32>"
+            },
+            "vec4f",
+        ),
+        _ => (
+            if rhs_unsigned { "u32" } else { "i32" },
+            if rhs_unsigned { "u32" } else { "i32" },
+            "f32",
+        ),
+    };
+    format!("{out_cast}({lhs_cast}({ls}) {sym} {rhs_cast}({rs}))")
+}
+
+/// Lower compound bitwise assignments (`v ^= rhs`, `v >>= rhs`, etc.) on
+/// `f32`-backed GLSL variables (scalars or vectors) into WGSL integer bit ops.
+fn bitwise_assign_rhs(op: &AssignOp, target: &str, rv: &str, sh: &Shape) -> Option<String> {
+    let sym = match op {
+        AssignOp::BitAndEq => "&",
+        AssignOp::BitOrEq => "|",
+        AssignOp::BitXorEq => "^",
+        AssignOp::ShiftLEq => "<<",
+        AssignOp::ShiftREq => ">>",
+        _ => return None,
+    };
+    Some(emit_bitwise_bin(sym, target, rv, sh, true))
 }
 
 /// The arithmetic operator a compound assignment is built from (`a *= b`
@@ -2256,6 +2431,11 @@ fn bin_sym(op: &AssignOp) -> &'static str {
         AssignOp::MulEq => "*",
         AssignOp::DivEq => "/",
         AssignOp::ModEq => "%",
+        AssignOp::BitAndEq => "&",
+        AssignOp::BitOrEq => "|",
+        AssignOp::BitXorEq => "^",
+        AssignOp::ShiftLEq => "<<",
+        AssignOp::ShiftREq => ">>",
     }
 }
 
@@ -2263,6 +2443,15 @@ fn bin_sym(op: &AssignOp) -> &'static str {
 /// statement that consumes their values.
 fn flush_hoist(env: &mut Env, wgsl: &mut String, indent: &str) {
     let lines = std::mem::take(&mut *env.hoist.borrow_mut());
+    for line in lines {
+        let _ = writeln!(wgsl, "{indent}{line}");
+    }
+}
+
+/// Emit any deferred write-backs right after the statement that invoked an
+/// `out`/`inout` call on a `var<private>` variable.
+fn flush_post_hoist(env: &mut Env, wgsl: &mut String, indent: &str) {
+    let lines = std::mem::take(&mut *env.post_hoist.borrow_mut());
     for line in lines {
         let _ = writeln!(wgsl, "{indent}{line}");
     }
@@ -2299,9 +2488,15 @@ fn emit_stmt(
                 };
                 if declared.contains(&emit_name) {
                     env.locals.insert(d.name.clone());
+                    let target_shape = if emit_name == "frag_color" {
+                        Shape::V4
+                    } else {
+                        env.shapes.get(&d.name).cloned().unwrap_or(tsh)
+                    };
+                    env.shapes.insert(d.name.clone(), target_shape.clone());
                     if let Some(init) = &d.init {
                         let (v, vsh) = texpr(init, env)?;
-                        let v = coerce(v, vsh, env.get(&d.name));
+                        let v = coerce(v, vsh, target_shape);
                         flush_hoist(env, wgsl, &indent);
                         let _ = writeln!(wgsl, "{indent}{emit_name} = {v};");
                     }
@@ -2397,6 +2592,7 @@ fn emit_stmt(
                 } else {
                     let _ = writeln!(wgsl, "{indent}_ = {call_str};");
                 }
+                flush_post_hoist(env, wgsl, &indent);
                 return Ok(());
             }
             let (v, _) = texpr(e, env)?;
@@ -2404,6 +2600,7 @@ fn emit_stmt(
             if !v.is_empty() && !matches!(e, Expr::Assign { .. }) {
                 let _ = writeln!(wgsl, "{indent}_ = {v};");
             }
+            flush_post_hoist(env, wgsl, &indent);
         }
         Stmt::Assign { lhs, op, rhs } => {
             if let Expr::Member { base, field } = lhs {
@@ -2495,10 +2692,12 @@ fn emit_stmt(
             }
             let rv = coerce(rv, rsh, tsh.clone());
             flush_hoist(env, wgsl, &indent);
-            let sym = assign_sym(op);
             if *op == AssignOp::Eq {
                 let _ = writeln!(wgsl, "{indent}{target} = {rv};");
+            } else if let Some(bw_rhs) = bitwise_assign_rhs(op, &target, &rv, &tsh) {
+                let _ = writeln!(wgsl, "{indent}{target} = {bw_rhs};");
             } else {
+                let sym = assign_sym(op);
                 let _ = writeln!(wgsl, "{indent}{target} {sym} {rv};");
             }
         }
@@ -2645,38 +2844,37 @@ fn scoped<T>(
 }
 
 /// Order `funcs` so every callee precedes its callers (post-order DFS).
-fn topo_order<'a>(funcs: &'a [Function], names: &BTreeSet<String>) -> Vec<&'a Function> {
+fn topo_order<'a>(
+    funcs: &'a [Function],
+    names: &BTreeSet<String>,
+    entry_fn: &'a Function,
+    globals: &[Global],
+) -> Vec<&'a Function> {
     fn callees(f: &Function, names: &BTreeSet<String>) -> Vec<String> {
         let mut out = Vec::new();
-        fn walk(e: &Expr, names: &BTreeSet<String>, out: &mut Vec<String>) {
-            if let Expr::Call { name, args } = e {
-                if names.contains(name) {
-                    out.push(name.clone());
-                }
-                for a in args {
-                    walk(a, names, out);
-                }
-            }
-        }
         fn walk_s(s: &Stmt, names: &BTreeSet<String>, out: &mut Vec<String>) {
             match s {
-                Stmt::Expr(e) | Stmt::Assign { rhs: e, .. } => walk(e, names, out),
+                Stmt::Expr(e) => walk_expr_calls(e, names, out),
+                Stmt::Assign { lhs, rhs, .. } => {
+                    walk_expr_calls(lhs, names, out);
+                    walk_expr_calls(rhs, names, out);
+                }
                 Stmt::Decls(ds) => {
                     for d in ds {
                         if let Some(i) = &d.init {
-                            walk(i, names, out);
+                            walk_expr_calls(i, names, out);
                         }
                     }
                 }
                 Stmt::If { cond, then, else_ } => {
-                    walk(cond, names, out);
+                    walk_expr_calls(cond, names, out);
                     walk_s(then, names, out);
                     if let Some(e) = else_ {
                         walk_s(e, names, out);
                     }
                 }
                 Stmt::While { cond, body } | Stmt::DoWhile { body, cond } => {
-                    walk(cond, names, out);
+                    walk_expr_calls(cond, names, out);
                     walk_s(body, names, out);
                 }
                 Stmt::For {
@@ -2689,7 +2887,7 @@ fn topo_order<'a>(funcs: &'a [Function], names: &BTreeSet<String>) -> Vec<&'a Fu
                         walk_s(i, names, out);
                     }
                     if let Some(c) = cond {
-                        walk(c, names, out);
+                        walk_expr_calls(c, names, out);
                     }
                     if let Some(s) = step {
                         walk_s(s, names, out);
@@ -2701,7 +2899,7 @@ fn topo_order<'a>(funcs: &'a [Function], names: &BTreeSet<String>) -> Vec<&'a Fu
                         walk_s(x, names, out);
                     }
                 }
-                Stmt::Return(Some(e)) => walk(e, names, out),
+                Stmt::Return(Some(e)) => walk_expr_calls(e, names, out),
                 Stmt::Return(None) | Stmt::Break | Stmt::Continue | Stmt::Discard => {}
             }
         }
@@ -2745,11 +2943,54 @@ fn topo_order<'a>(funcs: &'a [Function], names: &BTreeSet<String>) -> Vec<&'a Fu
         visited.insert(k);
         order.push(f);
     }
-    for f in funcs {
-        let mut stack = BTreeSet::new();
-        visit(f, funcs, names, &mut visited, &mut order, &mut stack);
+    let mut root_callees: Vec<String> = Vec::new();
+    for g in globals {
+        if let Some(init) = &g.init {
+            walk_expr_calls(init, names, &mut root_callees);
+        }
+    }
+    let mut stack = BTreeSet::new();
+    visit(entry_fn, funcs, names, &mut visited, &mut order, &mut stack);
+    for c in root_callees {
+        for callee in funcs.iter().filter(|x| x.name == c) {
+            visit(callee, funcs, names, &mut visited, &mut order, &mut stack);
+        }
     }
     order
+}
+
+fn walk_expr_calls(e: &Expr, names: &BTreeSet<String>, out: &mut Vec<String>) {
+    match e {
+        Expr::Call { name, args } => {
+            if names.contains(name) {
+                out.push(name.clone());
+            }
+            for a in args {
+                walk_expr_calls(a, names, out);
+            }
+        }
+        Expr::Unary { inner, .. } | Expr::Member { base: inner, .. } => {
+            walk_expr_calls(inner, names, out);
+        }
+        Expr::Binary { l, r, .. } => {
+            walk_expr_calls(l, names, out);
+            walk_expr_calls(r, names, out);
+        }
+        Expr::Ternary { cond, t, f } => {
+            walk_expr_calls(cond, names, out);
+            walk_expr_calls(t, names, out);
+            walk_expr_calls(f, names, out);
+        }
+        Expr::Index { base, index } => {
+            walk_expr_calls(base, names, out);
+            walk_expr_calls(index, names, out);
+        }
+        Expr::Assign { lhs, rhs, .. } => {
+            walk_expr_calls(lhs, names, out);
+            walk_expr_calls(rhs, names, out);
+        }
+        Expr::Num(_) | Expr::Bool(_) | Expr::Var(_) => {}
+    }
 }
 
 fn emit_function(f: &Function, wgsl: &mut String, env: &Env) -> Result<(), GenError> {
@@ -2795,12 +3036,14 @@ fn emit_function(f: &Function, wgsl: &mut String, env: &Env) -> Result<(), GenEr
         ptrs: BTreeSet::new(),
         pass_index: env.pass_index,
         hoist: RefCell::new(Vec::new()),
+        post_hoist: RefCell::new(Vec::new()),
         swizzle_counter: RefCell::new(0),
         shadertoy_params: false,
         entry_color: None,
         entry_coord: None,
         is_entry: false,
         channel_kinds: env.channel_kinds.clone(),
+        flipped_y_channels: env.flipped_y_channels.clone(),
     };
     let mut declared = BTreeSet::new();
     let mut param_copy = String::new();
@@ -2886,12 +3129,14 @@ pub fn render_wgsl(program: &GlslProgram, config: &GlslConfig) -> Result<String,
         ptrs: BTreeSet::new(),
         pass_index: config.pass_index,
         hoist: RefCell::new(Vec::new()),
+        post_hoist: RefCell::new(Vec::new()),
         swizzle_counter: RefCell::new(0),
         shadertoy_params: false,
         entry_color: None,
         entry_coord: None,
         is_entry: false,
         channel_kinds: config.channel_kinds.clone(),
+        flipped_y_channels: config.flipped_y_channels.clone(),
     };
     for s in &program.structs {
         env.structs.insert(s.name.clone(), s.clone());
@@ -3135,6 +3380,12 @@ pub fn render_wgsl(program: &GlslProgram, config: &GlslConfig) -> Result<String,
                 "var<private> {}: array<{elem}, {len}>;",
                 sanitize(&g.name)
             );
+            if let Some(init) = &g.init {
+                let (v, _) = texpr(init, &env)?;
+                if v.starts_with("array<") {
+                    global_decls.push(format!("{} = {v};", sanitize(&g.name)));
+                }
+            }
             continue;
         }
         let _ = writeln!(
@@ -3159,8 +3410,10 @@ pub fn render_wgsl(program: &GlslProgram, config: &GlslConfig) -> Result<String,
         let _ = writeln!(wgsl);
     }
 
-    // Helper functions.
-    for f in topo_order(&program.funcs, &func_names) {
+    // Helper functions reachable from the entry point (or global initializers).
+    // Skipping unreachable helpers avoids compiling unused ShaderToy `Common`
+    // routines whose sampler parameters don't exist in this pass.
+    for f in topo_order(&program.funcs, &func_names, entry_fn, &program.globals) {
         if matches!(
             f.name.as_str(),
             "main" | "mainImage" | "mainVR" | "mainSound"
@@ -3632,6 +3885,42 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         assert!(
             wgsl.contains("var tex_iChannel1: texture_2d<f32>;"),
             "default must stay 2D:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl:\n{wgsl}");
+    }
+
+    #[test]
+    fn global_const_array_emits_initializer_in_entry() {
+        let src = r#"
+const float lut[4] = float[4](1.0, 2.0, 3.0, 4.0);
+void main() {
+    gl_FragColor = vec4(lut[0], lut[1], lut[2], lut[3]);
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let wgsl = render_wgsl(&program, &GlslConfig::default()).unwrap();
+        assert!(
+            wgsl.contains("lut = array<f32, 4>(1.0, 2.0, 3.0, 4.0);"),
+            "global array initializer must be emitted:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl:\n{wgsl}");
+    }
+
+    #[test]
+    fn helper_out_param_named_frag_color_writes_through_pointer() {
+        let src = r#"
+void shade(out vec4 fragColor, vec2 uv) {
+    fragColor = vec4(uv, 0.5, 1.0);
+}
+void main() {
+    shade(gl_FragColor, gl_FragCoord.xy / RENDERSIZE);
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let wgsl = render_wgsl(&program, &GlslConfig::default()).unwrap();
+        assert!(
+            wgsl.contains("(*p_fragColor) = vec4f("),
+            "out param named fragColor must dereference pointer:\n{wgsl}"
         );
         assert!(validate(&wgsl).is_ok(), "wgsl:\n{wgsl}");
     }

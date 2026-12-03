@@ -13,9 +13,12 @@ use isf_frontend::ast::{IsfInput, IsfMetadata};
 pub struct IsfOutcome {
     /// The ISF metadata header (inputs, passes, version), if any.
     pub metadata: Option<IsfMetadata>,
-    /// The emitted fragment WGSL module.
+    /// The emitted fragment WGSL module for the final (or sole) pass.
     pub wgsl: String,
-    /// Emitted module passes naga validation.
+    /// Per-pass WGSL modules (one per entry in `metadata.passes`), empty for
+    /// single-pass shaders that declare no `PASSES` array.
+    pub passes: Vec<String>,
+    /// All emitted pass modules pass naga validation.
     pub validated: bool,
     /// Human-readable diagnostic when validation failed.
     pub error: Option<String>,
@@ -34,7 +37,12 @@ fn naga_validate(wgsl: &str) -> Result<(), String> {
         .map_err(|e| format!("naga validate: {e:?}"))
 }
 
-/// Transpile an ISF shader source string (`.fs`) to a naga-valid WGSL module.
+/// Transpile an ISF shader source string (`.fs`) to naga-valid WGSL module(s).
+///
+/// Multi-pass ISF shaders (those declaring `PASSES`) emit one specialized WGSL
+/// fragment module per pass in [`IsfOutcome::passes`] and validate every pass;
+/// [`IsfOutcome::wgsl`] holds the final pass (or sole pass when no `PASSES`
+/// array is present).
 ///
 /// Returns `Err` on structural failure (GLSL parse or codegen); a successful
 /// module that fails naga validation is reported through [`IsfOutcome`] fields
@@ -43,15 +51,31 @@ fn naga_validate(wgsl: &str) -> Result<(), String> {
 pub fn transpile_isf(src: &str) -> Result<IsfOutcome, String> {
     let program = isf_frontend::parse_shader(src).map_err(|e| e.to_string())?;
     let metadata = program.metadata.first().cloned();
-    let wgsl = isf_to_wgsl::render_wgsl(&program).map_err(|e| e.to_string())?;
-    let validated = naga_validate(&wgsl);
-    let (validated, error) = match validated {
-        Ok(()) => (true, None),
-        Err(e) => (false, Some(e)),
+    let passes = isf_to_wgsl::render_passes_wgsl(&program).map_err(|e| e.to_string())?;
+    let (wgsl, validated, error) = if passes.is_empty() {
+        let wgsl = isf_to_wgsl::render_wgsl(&program).map_err(|e| e.to_string())?;
+        let (validated, error) = match naga_validate(&wgsl) {
+            Ok(()) => (true, None),
+            Err(e) => (false, Some(e)),
+        };
+        (wgsl, validated, error)
+    } else {
+        let mut validated = true;
+        let mut error = None;
+        for (idx, pass_wgsl) in passes.iter().enumerate() {
+            if let Err(e) = naga_validate(pass_wgsl) {
+                validated = false;
+                error = Some(format!("pass {idx}: {e}"));
+                break;
+            }
+        }
+        let wgsl = passes.last().cloned().unwrap_or_default();
+        (wgsl, validated, error)
     };
     Ok(IsfOutcome {
         metadata,
         wgsl,
+        passes,
         validated,
         error,
     })

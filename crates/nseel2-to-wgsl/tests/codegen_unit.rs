@@ -411,8 +411,8 @@ fn shape_exec_uses_center_y_flip() {
         l_viz_nseel2_to_wgsl::render_geometry_contract_wgsl(&[shape_spec], &[], false, false)
             .unwrap();
     assert!(
-        info.wgsl.contains("let cyg = y * -2.0 + 1.0;"),
-        "shape_exec must use y-flip: let cyg = y * -2.0 + 1.0;\n{}",
+        info.wgsl.contains("let _lv_cyg = y * -2.0 + 1.0;"),
+        "shape_exec must use y-flip: let _lv_cyg = y * -2.0 + 1.0;\n{}",
         info.wgsl
     );
 }
@@ -444,19 +444,19 @@ fn wave_exec_uses_inv_aspect_and_y_flip() {
     let info = l_viz_nseel2_to_wgsl::render_geometry_contract_wgsl(&[], &[wave_spec], false, false)
         .unwrap();
     assert!(
-        info.wgsl.contains("let inv_aspect_x = geom_consts[5];"),
-        "wave_exec must load inv_aspect_x from geom_consts[5]:\n{}",
+        info.wgsl.contains("let _lv_inv_ax = geom_consts[5];"),
+        "wave_exec must load _lv_inv_ax from geom_consts[5]:\n{}",
         info.wgsl
     );
     assert!(
-        info.wgsl.contains("let inv_aspect_y = geom_consts[6];"),
-        "wave_exec must load inv_aspect_y from geom_consts[6]:\n{}",
+        info.wgsl.contains("let _lv_inv_ay = geom_consts[6];"),
+        "wave_exec must load _lv_inv_ay from geom_consts[6]:\n{}",
         info.wgsl
     );
     assert!(
         info.wgsl
-            .contains("(wave_data[3072u + i * 2u + 1u] * -2.0 + 1.0) * inv_aspect_y"),
-        "wave_exec must apply y-flip and inv_aspect_y:\n{}",
+            .contains("(wave_data[3072u + _lv_i * 2u + 1u] * -2.0 + 1.0) * _lv_inv_ay"),
+        "wave_exec must apply y-flip and _lv_inv_ay:\n{}",
         info.wgsl
     );
     assert!(
@@ -517,11 +517,103 @@ fn wave_exec_persists_per_point_state_after_loop() {
         .unwrap();
     let last_loop_end = info
         .wgsl
-        .rfind("wave_data[4096u + i * 4u + 3u] = a;")
+        .rfind("wave_data[4096u + _lv_i * 4u + 3u] = a;")
         .expect("per-point loop present");
     let after_loop = &info.wgsl[last_loop_end..];
     assert!(
         after_loop.contains("shape_state[0u + 0u] = mx;"),
         "wave_exec must persist per-point state vars after the per-point loop:\n{after_loop}"
     );
+}
+
+#[test]
+fn user_vars_w_h_sc_i_j_phase_do_not_collide_with_internal_wgsl_locals() {
+    let pf = nseel2::parse("w = 1; h = 2; sc = 3; i = 4; q1 = w + h + sc + i;").unwrap();
+    let wgsl = l_viz_nseel2_to_wgsl::render_per_frame_contract_wgsl(&pf, &Default::default())
+        .expect("per-frame codegen");
+    let module = naga::front::wgsl::parse_str(&wgsl).expect("per-frame WGSL parses");
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .expect("per-frame WGSL validates");
+
+    let wave_pf = nseel2::parse("sc = 0.5; w = 1.0; h = 2.0;").unwrap();
+    let wave_pp = nseel2::parse("i = 0.0; i = i + 1; sc = sc + 0.1; x = 0.5 + i * 0.01;").unwrap();
+    let shape_pf = nseel2::parse("j = 1; phase = 0.5; vi = 2;").unwrap();
+    let seeds = vec![
+        ("r".to_string(), 1.0),
+        ("g".to_string(), 1.0),
+        ("b".to_string(), 1.0),
+        ("a".to_string(), 1.0),
+        ("x".to_string(), 0.5),
+        ("y".to_string(), 0.5),
+        ("samples".to_string(), 16.0),
+        ("sep".to_string(), 0.0),
+        ("scaling".to_string(), 1.0),
+        ("smoothing".to_string(), 0.5),
+    ];
+    let shape_state = vec!["j".to_string(), "phase".to_string(), "vi".to_string()];
+    let wave_state = vec![
+        "sc".to_string(),
+        "w".to_string(),
+        "h".to_string(),
+        "i".to_string(),
+    ];
+    let shape_seeds: Vec<(String, f64)> = [
+        ("x", 0.5),
+        ("y", 0.5),
+        ("sides", 4.0),
+        ("ang", 0.0),
+        ("rad", 0.1),
+        ("r", 1.0),
+        ("g", 1.0),
+        ("b", 1.0),
+        ("a", 1.0),
+        ("r2", 1.0),
+        ("g2", 1.0),
+        ("b2", 1.0),
+        ("a2", 1.0),
+        ("border_r", 1.0),
+        ("border_g", 1.0),
+        ("border_b", 1.0),
+        ("border_a", 0.0),
+        ("thickoutline", 0.0),
+        ("tex_ang", 0.0),
+        ("tex_zoom", 1.0),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect();
+    let shape_spec = l_viz_nseel2_to_wgsl::ShapeGpuSpec {
+        slot: 0,
+        textured: false,
+        seeds: &shape_seeds,
+        state_vars: &shape_state,
+        program: &shape_pf,
+    };
+    let wave_spec = l_viz_nseel2_to_wgsl::WaveGpuSpec {
+        slot: 0,
+        bspectrum: false,
+        busedots: false,
+        seeds: &seeds,
+        state_vars: &wave_state,
+        per_frame: &wave_pf,
+        per_point: &wave_pp,
+    };
+    let info = l_viz_nseel2_to_wgsl::render_geometry_contract_wgsl(
+        &[shape_spec],
+        &[wave_spec],
+        false,
+        false,
+    )
+    .expect("geometry codegen");
+    let module = naga::front::wgsl::parse_str(&info.wgsl).expect("geometry WGSL parses");
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .expect("geometry WGSL validates");
 }
