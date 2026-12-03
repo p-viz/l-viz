@@ -1,6 +1,6 @@
 //! Configuration and environment options for GLSL -> WGSL lowering.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Shape of a GLSL / WGSL value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +107,10 @@ pub struct GlslConfig {
     /// Per-channel dimensionality override (channel index -> kind).
     /// Channels absent from the map default to [`ChannelKind::D2`].
     pub channel_kinds: BTreeMap<u32, ChannelKind>,
+    /// 2D channel indices whose vertical texture coordinate should be flipped
+    /// (`1.0 - uv.y`) when sampled, aligning OpenGL/ISF bottom-left render
+    /// targets with wgpu's top-left texture UV origin.
+    pub flipped_y_channels: BTreeSet<u32>,
 }
 
 impl GlslConfig {
@@ -117,6 +121,7 @@ impl GlslConfig {
             custom_uniform_block: None,
             channel_bindings: BTreeMap::new(),
             channel_kinds: BTreeMap::new(),
+            flipped_y_channels: BTreeSet::new(),
         }
     }
 
@@ -127,6 +132,7 @@ impl GlslConfig {
             custom_uniform_block: None,
             channel_bindings: BTreeMap::new(),
             channel_kinds: BTreeMap::new(),
+            flipped_y_channels: BTreeSet::new(),
         }
     }
 }

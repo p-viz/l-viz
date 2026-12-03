@@ -49,6 +49,11 @@ pub enum Sym {
     StarEq,
     SlashEq,
     PercentEq,
+    AmpEq,
+    PipeEq,
+    CaretEq,
+    ShiftLEq,
+    ShiftREq,
     AmpAmp,
     PipePipe,
     CaretCaret,
@@ -95,6 +100,11 @@ impl Sym {
             Sym::StarEq => "*=",
             Sym::SlashEq => "/=",
             Sym::PercentEq => "%=",
+            Sym::AmpEq => "&=",
+            Sym::PipeEq => "|=",
+            Sym::CaretEq => "^=",
+            Sym::ShiftLEq => "<<=",
+            Sym::ShiftREq => ">>=",
             Sym::AmpAmp => "&&",
             Sym::PipePipe => "||",
             Sym::CaretCaret => "^^",
@@ -260,6 +270,10 @@ fn combine_two_char_ops(toks: Vec<Token>) -> Vec<Token> {
                         iter.next();
                         Some(Sym::AmpAmp)
                     }
+                    Some(TokKind::Sym(Sym::Eq)) => {
+                        iter.next();
+                        Some(Sym::AmpEq)
+                    }
                     _ => None,
                 },
                 TokKind::Sym(Sym::Pipe) => match iter.peek().map(|t| &t.kind) {
@@ -267,12 +281,20 @@ fn combine_two_char_ops(toks: Vec<Token>) -> Vec<Token> {
                         iter.next();
                         Some(Sym::PipePipe)
                     }
+                    Some(TokKind::Sym(Sym::Eq)) => {
+                        iter.next();
+                        Some(Sym::PipeEq)
+                    }
                     _ => None,
                 },
                 TokKind::Sym(Sym::Caret) => match iter.peek().map(|t| &t.kind) {
                     Some(TokKind::Sym(Sym::Caret)) => {
                         iter.next();
                         Some(Sym::CaretCaret)
+                    }
+                    Some(TokKind::Sym(Sym::Eq)) => {
+                        iter.next();
+                        Some(Sym::CaretEq)
                     }
                     _ => None,
                 },
@@ -289,8 +311,15 @@ fn combine_two_char_ops(toks: Vec<Token>) -> Vec<Token> {
                         Some(Sym::LessEq)
                     }
                     Some(TokKind::Sym(Sym::Less)) => {
-                        iter.next();
-                        Some(Sym::ShiftL)
+                        let second = iter.next().unwrap();
+                        if iter.peek().is_some_and(|t| {
+                            t.pos == second.pos + 1 && t.kind == TokKind::Sym(Sym::Eq)
+                        }) {
+                            iter.next();
+                            Some(Sym::ShiftLEq)
+                        } else {
+                            Some(Sym::ShiftL)
+                        }
                     }
                     _ => None,
                 },
@@ -300,8 +329,15 @@ fn combine_two_char_ops(toks: Vec<Token>) -> Vec<Token> {
                         Some(Sym::GreaterEq)
                     }
                     Some(TokKind::Sym(Sym::Greater)) => {
-                        iter.next();
-                        Some(Sym::ShiftR)
+                        let second = iter.next().unwrap();
+                        if iter.peek().is_some_and(|t| {
+                            t.pos == second.pos + 1 && t.kind == TokKind::Sym(Sym::Eq)
+                        }) {
+                            iter.next();
+                            Some(Sym::ShiftREq)
+                        } else {
+                            Some(Sym::ShiftR)
+                        }
                     }
                     _ => None,
                 },

@@ -35,13 +35,19 @@ pub struct IsfInput {
     pub default: Option<serde_json::Value>,
 }
 
-/// The per-pass `TARGET` / `PERSISTENT` metadata.
+/// The per-pass `TARGET` / `PERSISTENT` / `FLOAT` / `WIDTH` / `HEIGHT` metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Deserialize)]
 pub struct Pass {
     #[serde(alias = "TARGET")]
     pub target: Option<String>,
     #[serde(default, alias = "PERSISTENT")]
     pub persistent: bool,
+    #[serde(default, alias = "FLOAT")]
+    pub float: bool,
+    #[serde(default, alias = "WIDTH")]
+    pub width: Option<serde_json::Value>,
+    #[serde(default, alias = "HEIGHT")]
+    pub height: Option<serde_json::Value>,
 }
 
 /// The `/*{ ... */` JSON metadata block at the head of an ISF shader.

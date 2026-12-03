@@ -1,6 +1,6 @@
 //! Lowering of Shadertoy programs to WGSL fragment shaders.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use glsl_frontend::ast::GlslProgram;
 pub use glsl_to_wgsl::{
@@ -22,6 +22,7 @@ pub fn render_pass_wgsl(pass: &ShadertoyPass) -> Result<String, GenError> {
     // are cube-sampled (vec3 direction) and `volume` channels are 3D textures;
     // everything else is a plain 2D texture.
     let mut channel_kinds = BTreeMap::new();
+    let mut flipped_y_channels = BTreeSet::new();
     for inp in &pass.inputs {
         let kind = match inp.type_.as_str() {
             "cubemap" => ChannelKind::Cube,
@@ -29,6 +30,12 @@ pub fn render_pass_wgsl(pass: &ShadertoyPass) -> Result<String, GenError> {
             _ => ChannelKind::D2,
         };
         channel_kinds.insert(inp.channel as u32, kind);
+        // Buffer passes render with OpenGL bottom-left coordinates
+        // (`frag_coord.y = H - pos.y`), so sampling a buffer channel must flip
+        // `v` (`1.0 - uv.y`) to align with wgpu's top-left texture origin.
+        if inp.type_ == "buffer" {
+            flipped_y_channels.insert(inp.channel as u32);
+        }
     }
     let config = GlslConfig {
         entry_convention: EntryConvention::MainImage,
@@ -36,6 +43,7 @@ pub fn render_pass_wgsl(pass: &ShadertoyPass) -> Result<String, GenError> {
         custom_uniform_block: None,
         channel_bindings,
         channel_kinds,
+        flipped_y_channels,
     };
     glsl_to_wgsl::render_wgsl(&pass.program, &config)
 }
@@ -142,6 +150,34 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         assert!(
             !wgsl.contains("samplerCube") && !wgsl.contains("sampler3D"),
             "GLSL sampler type names must not leak into WGSL:\n{wgsl}"
+        );
+    }
+
+    #[test]
+    fn buffer_channel_flips_y_while_audio_channel_does_not() {
+        let json = r#"{"ver":"0.1","renderpass":[
+            {"name":"Buffer A","type":"buffer","code":"void mainImage(out vec4 fragColor, in vec2 fragCoord){ vec2 uv = fragCoord / iResolution.xy; vec4 a = texture(iChannel0, vec2(uv.x, 0.0)); vec4 prev = texture(iChannel3, uv); fragColor = a + prev; }","inputs":[{"channel":0,"type":"mic","id":"XdXGRr"},{"channel":3,"type":"buffer","id":"4dXGR8"}],"outputs":[{"channel":0,"id":"4dXGR8"}]},
+            {"name":"Image","type":"image","code":"void mainImage(out vec4 fragColor, in vec2 fragCoord){ vec2 uv = fragCoord / iResolution.xy; fragColor = texture(iChannel0, uv); }","inputs":[{"channel":0,"type":"buffer","id":"4dXGR8"}],"outputs":[{"channel":0,"id":"4dfGRr"}]}
+        ]}"#;
+        let prog = parse_json(json).unwrap();
+        let passes = render_effect_wgsl(&prog).unwrap();
+        assert_eq!(passes.len(), 2);
+        let (_, buf_wgsl) = passes.iter().find(|(n, _)| n == "Buffer A").unwrap();
+        let (_, img_wgsl) = passes.iter().find(|(n, _)| n == "Image").unwrap();
+        assert!(validate(buf_wgsl).is_ok(), "buf_wgsl:\n{buf_wgsl}");
+        assert!(validate(img_wgsl).is_ok(), "img_wgsl:\n{img_wgsl}");
+        assert!(
+            buf_wgsl.contains("textureSample(tex_iChannel3, samp_iChannel3, vec2f(")
+                && buf_wgsl.contains("1.0 - ("),
+            "Buffer A feedback channel 3 must flip Y:\n{buf_wgsl}"
+        );
+        assert!(
+            buf_wgsl.contains("textureSample(tex_iChannel0, samp_iChannel0, vec2f(uv.x, 0.0))"),
+            "Buffer A audio channel 0 must NOT flip Y:\n{buf_wgsl}"
+        );
+        assert!(
+            img_wgsl.contains("1.0 - ("),
+            "Image buffer channel 0 must flip Y:\n{img_wgsl}"
         );
     }
 }

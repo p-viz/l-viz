@@ -119,6 +119,11 @@ pub enum AssignOp {
     MulEq,
     DivEq,
     ModEq,
+    BitAndEq,
+    BitOrEq,
+    BitXorEq,
+    ShiftLEq,
+    ShiftREq,
 }
 
 /// Assignment operators expanded to binary terms by the parser.
@@ -286,6 +291,11 @@ pub fn expr(e: &Expr) -> String {
                 AssignOp::MulEq => "*=",
                 AssignOp::DivEq => "/=",
                 AssignOp::ModEq => "%=",
+                AssignOp::BitAndEq => "&=",
+                AssignOp::BitOrEq => "|=",
+                AssignOp::BitXorEq => "^=",
+                AssignOp::ShiftLEq => "<<=",
+                AssignOp::ShiftREq => ">>=",
             },
             expr(rhs)
         ),

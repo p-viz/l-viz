@@ -1,6 +1,6 @@
 //! Mapping of ISF metadata to `GlslConfig` and lowering via `glsl-to-wgsl`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub use glsl_to_wgsl::{
     CustomUniformBlock, CustomUniformField, EntryConvention, GenError, GlslConfig, Shape, sanitize,
@@ -43,18 +43,8 @@ fn uniform_field_type_of(ty: &Ty) -> String {
     }
 }
 
-/// Lower a whole ISF program to a naga-valid WGSL fragment module.
-pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
+fn build_isf_config(program: &IsfProgram, pass_index: f64) -> GlslConfig {
     let header = program.metadata.first();
-    let last_pass_index = if let Some(m) = header {
-        if !m.passes.is_empty() {
-            (m.passes.len() - 1) as f64
-        } else {
-            0.0
-        }
-    } else {
-        0.0
-    };
 
     let has_audio = header
         .map(|m| {
@@ -65,6 +55,7 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         .unwrap_or(false);
 
     let mut channel_bindings = BTreeMap::new();
+    let mut flipped_y_channels = BTreeSet::new();
     let mut next_channel = if has_audio { 2u32 } else { 0u32 };
     if let Some(m) = header {
         for p in &m.inputs {
@@ -88,6 +79,11 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
                 let ch = next_channel.min(9);
                 next_channel += 1;
                 channel_bindings.insert(target.clone(), ch);
+                // Render-target pass buffers are written with bottom-left GLSL
+                // coordinates (`frag_coord.y = H - pos.y`), so sampling them
+                // in subsequent passes flips `v` to align with wgpu's top-left
+                // texture UV origin.
+                flipped_y_channels.insert(ch);
             }
         }
     }
@@ -122,15 +118,47 @@ pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
         })
     };
 
-    let config = GlslConfig {
+    GlslConfig {
         entry_convention: EntryConvention::Auto,
-        pass_index: last_pass_index,
+        pass_index,
         custom_uniform_block,
         channel_bindings,
         channel_kinds: Default::default(),
-    };
+        flipped_y_channels,
+    }
+}
 
+/// Lower a whole ISF program to a single naga-valid WGSL fragment module
+/// (specializing `PASSINDEX` to the final pass when `PASSES` is declared).
+pub fn render_wgsl(program: &IsfProgram) -> Result<String, GenError> {
+    let header = program.metadata.first();
+    let last_pass_index = header
+        .map(|m| m.passes.len().saturating_sub(1) as f64)
+        .unwrap_or(0.0);
+    let config = build_isf_config(program, last_pass_index);
     glsl_to_wgsl::render_wgsl(&program.to_glsl(), &config)
+}
+
+/// Lower every pass declared in `PASSES` to its own WGSL fragment module
+/// (`pass_index = 0.0, 1.0, ..., N - 1`).
+///
+/// Returns an empty `Vec` when the shader declares no `PASSES` block.
+pub fn render_passes_wgsl(program: &IsfProgram) -> Result<Vec<String>, GenError> {
+    let pass_count = program
+        .metadata
+        .first()
+        .map(|m| m.passes.len())
+        .unwrap_or(0);
+    if pass_count == 0 {
+        return Ok(Vec::new());
+    }
+    let glsl = program.to_glsl();
+    let mut out = Vec::with_capacity(pass_count);
+    for idx in 0..pass_count {
+        let config = build_isf_config(program, idx as f64);
+        out.push(glsl_to_wgsl::render_wgsl(&glsl, &config)?);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -323,5 +351,75 @@ void main() {
 "#;
         let wgsl = render_wgsl(&parse_shader(src).unwrap()).unwrap();
         assert!(validate(&wgsl).is_ok(), "wgsl: {wgsl}");
+    }
+
+    #[test]
+    fn multipass_isf_emits_per_pass_wgsl_with_frameindex_and_flipped_y() {
+        let src = r#"/*{
+  "INPUTS": [
+    { "NAME": "speed", "TYPE": "float", "DEFAULT": 1.0 }
+  ],
+  "PASSES": [
+    { "TARGET": "timeBuffer", "PERSISTENT": true, "FLOAT": true, "WIDTH": 1, "HEIGHT": 1 },
+    { "TARGET": "sceneBuffer", "FLOAT": true },
+    { "TARGET": "finalOutput" }
+  ],
+  "ISFVSN": "2"
+}*/
+vec4 blur(sampler2D tex, vec2 uv) {
+    return texture(tex, uv);
+}
+void main() {
+    if (PASSINDEX == 0) {
+        vec4 prev = IMG_NORM_PIXEL(timeBuffer, vec2(0.5));
+        float t = (FRAMEINDEX == 0) ? 0.0 : prev.r + speed * TIMEDELTA;
+        gl_FragColor = vec4(t, 0.0, 0.0, 1.0);
+    } else if (PASSINDEX == 1) {
+        float t = IMG_PIXEL(timeBuffer, vec2(0.5)).r;
+        vec2 sz = IMG_SIZE(timeBuffer);
+        gl_FragColor = vec4(sin(t), sz.x, 0.0, 1.0);
+    } else {
+        gl_FragColor = blur(sceneBuffer, isf_FragNormCoord);
+    }
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let passes = render_passes_wgsl(&program).unwrap();
+        assert_eq!(passes.len(), 3);
+        for (idx, wgsl) in passes.iter().enumerate() {
+            assert!(
+                validate(wgsl).is_ok(),
+                "pass {idx} failed naga validation:\n{wgsl}"
+            );
+            assert!(
+                wgsl.contains("f32(audio.frame)"),
+                "pass {idx} should lower FRAMEINDEX to f32(audio.frame):\n{wgsl}"
+            );
+            assert!(
+                wgsl.contains("textureDimensions(tex_iChannel0, 0u)"),
+                "pass {idx} should use textureDimensions for IMG_PIXEL/IMG_SIZE:\n{wgsl}"
+            );
+            assert!(
+                wgsl.contains("1.0 - ("),
+                "pass {idx} should flip Y when sampling pass targets:\n{wgsl}"
+            );
+        }
+        assert_ne!(passes[0], passes[1], "pass 0 and pass 1 must differ");
+        assert_ne!(passes[1], passes[2], "pass 1 and pass 2 must differ");
+        assert!(
+            passes[0].contains("0.0 == 0.0") || passes[0].contains("0.0 == 0"),
+            "pass 0 should specialize PASSINDEX to 0.0:\n{}",
+            passes[0]
+        );
+        assert!(
+            passes[1].contains("1.0 == 1.0") || passes[1].contains("1.0 == 1"),
+            "pass 1 should specialize PASSINDEX to 1.0:\n{}",
+            passes[1]
+        );
+        assert!(
+            passes[2].contains("2.0 == 1.0") || passes[2].contains("2.0 == 1"),
+            "pass 2 should specialize PASSINDEX to 2.0:\n{}",
+            passes[2]
+        );
     }
 }

@@ -785,6 +785,11 @@ impl Parser {
             Sym::StarEq => AssignOp::MulEq,
             Sym::SlashEq => AssignOp::DivEq,
             Sym::PercentEq => AssignOp::ModEq,
+            Sym::AmpEq => AssignOp::BitAndEq,
+            Sym::PipeEq => AssignOp::BitOrEq,
+            Sym::CaretEq => AssignOp::BitXorEq,
+            Sym::ShiftLEq => AssignOp::ShiftLEq,
+            Sym::ShiftREq => AssignOp::ShiftREq,
             _ => return None,
         };
         Some(op)
