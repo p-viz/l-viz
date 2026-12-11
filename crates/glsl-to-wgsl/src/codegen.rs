@@ -1057,7 +1057,7 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
                             .borrow_mut()
                             .push(format!("{base}.{ch} = {tmp}[{i}];"));
                     }
-                    return Ok((target, tsh));
+                    return Ok((tmp, sw_shape));
                 }
             }
             let rv = coerce(rv, rsh, tsh.clone());
@@ -1070,13 +1070,21 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
                 format!("{target} {sym} {rv};")
             };
             env.hoist.borrow_mut().push(line);
-            Ok((target, tsh))
+            let snap = env.next_swizzle_tmp();
+            env.hoist
+                .borrow_mut()
+                .push(format!("let {snap}: {} = {target};", shape_wgsl(&tsh)));
+            Ok((snap, tsh))
         }
         Expr::Unary { op, inner } => match op {
             UnOp::PreInc => {
                 let (target, tsh) = lvalue(inner, env)?;
-                env.hoist.borrow_mut().push(format!("{target} += 1.0;"));
-                Ok((target, tsh))
+                let tmp = env.next_swizzle_tmp();
+                env.hoist.borrow_mut().push(format!(
+                    "{target} += 1.0;\nlet {tmp}: {} = {target};",
+                    shape_wgsl(&tsh)
+                ));
+                Ok((tmp, tsh))
             }
             UnOp::PostInc => {
                 let (target, tsh) = lvalue(inner, env)?;
@@ -1089,8 +1097,12 @@ fn texpr(e: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
             }
             UnOp::PreDec => {
                 let (target, tsh) = lvalue(inner, env)?;
-                env.hoist.borrow_mut().push(format!("{target} -= 1.0;"));
-                Ok((target, tsh))
+                let tmp = env.next_swizzle_tmp();
+                env.hoist.borrow_mut().push(format!(
+                    "{target} -= 1.0;\nlet {tmp}: {} = {target};",
+                    shape_wgsl(&tsh)
+                ));
+                Ok((tmp, tsh))
             }
             UnOp::PostDec => {
                 let (target, tsh) = lvalue(inner, env)?;
@@ -1785,6 +1797,7 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
         // Coerce each argument toward the chosen overload's parameter type
         // (GLSL implicit scalar/vector conversions).
         let mut coerced = Vec::new();
+        let mut writebacks = Vec::new();
         for (i, p) in parts.iter().enumerate() {
             let is_ptr = sig
                 .params
@@ -1821,9 +1834,7 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
                                 "var {tmp}: {} = {priv_name};",
                                 shape_wgsl(&target_sh)
                             ));
-                            env.post_hoist
-                                .borrow_mut()
-                                .push(format!("{priv_name} = {tmp};"));
+                            writebacks.push(format!("{priv_name} = {tmp};"));
                             coerced.push(format!("&{tmp}"));
                         } else {
                             coerced.push(format!("&{}", sanitize(var_name)));
@@ -1841,6 +1852,38 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
                         "var {tmp}: {} = {p_coerced};",
                         shape_wgsl(&target_sh)
                     ));
+                    // WGSL cannot take a pointer to a swizzle, struct field
+                    // sub-expression, or array element; stage through `tmp` and
+                    // copy the mutated value back into the caller's lvalue.
+                    if let Some(arg_expr) = args.get(i)
+                        && matches!(arg_expr, Expr::Member { .. } | Expr::Index { .. })
+                        && is_writable_lvalue(arg_expr, env)
+                        && let Ok((target, tsh)) = lvalue(arg_expr, env)
+                    {
+                        let val = coerce(tmp.clone(), target_sh.clone(), tsh.clone());
+                        if (is_swizzle_expr(arg_expr, env) || target.starts_with("frag_coord."))
+                            && target.contains('.')
+                            && let Some(dot) = target.rfind('.')
+                        {
+                            let field = &target[dot + 1..];
+                            if is_swizzle(field) && field.chars().count() >= 2 {
+                                let wgsl_field = swizzle_field(field);
+                                let base = &target[..dot];
+                                let idx_val = if val == tmp {
+                                    val.clone()
+                                } else {
+                                    format!("({val})")
+                                };
+                                for (ci, ch) in wgsl_field.chars().enumerate() {
+                                    writebacks.push(format!("{base}.{ch} = {idx_val}[{ci}];"));
+                                }
+                            } else {
+                                writebacks.push(format!("{target} = {val};"));
+                            }
+                        } else {
+                            writebacks.push(format!("{target} = {val};"));
+                        }
+                    }
                     coerced.push(format!("&{tmp}"));
                 }
             } else {
@@ -1861,10 +1904,22 @@ fn tcall(name: &str, args: &[Expr], env: &Env) -> Result<(String, Shape), GenErr
                 }
             }
         }
-        return Ok((
-            format!("{}({})", sig.emit, coerced.join(", ")),
-            sig.ret.clone(),
-        ));
+        let call_str = format!("{}({})", sig.emit, coerced.join(", "));
+        if !writebacks.is_empty() {
+            if sig.is_void {
+                env.hoist.borrow_mut().push(format!("{call_str};"));
+                env.hoist.borrow_mut().extend(writebacks);
+                return Ok((String::new(), Shape::S));
+            }
+            let res_tmp = env.next_swizzle_tmp();
+            env.hoist.borrow_mut().push(format!(
+                "let {res_tmp}: {} = {call_str};",
+                shape_wgsl(&sig.ret)
+            ));
+            env.hoist.borrow_mut().extend(writebacks);
+            return Ok((res_tmp, sig.ret.clone()));
+        }
+        return Ok((call_str, sig.ret.clone()));
     }
 
     // Intrinsics.
@@ -2172,12 +2227,38 @@ fn expr_has_side_effects(e: &Expr) -> bool {
     }
 }
 
+/// Lower binary operands left-to-right; if lowering `r` emits hoisted
+/// side-effect statements (e.g. `texture(..., p.xz * s) / (s += s)`), freeze
+/// `l`'s value in a `let` temporary *before* `r`'s side effects run so `l`
+/// observes the pre-mutation state matching GLSL evaluation order.
+fn lower_bin_operands(
+    l: &Expr,
+    r: &Expr,
+    env: &Env,
+) -> Result<(String, Shape, String, Shape), GenError> {
+    let (mut ls, lsh) = texpr(l, env)?;
+    let saved_hoist = std::mem::take(&mut *env.hoist.borrow_mut());
+    let res = texpr(r, env);
+    let rhs_hoist = std::mem::replace(&mut *env.hoist.borrow_mut(), saved_hoist);
+    let (rs, rsh) = res?;
+    if !rhs_hoist.is_empty() && !ls.is_empty() {
+        let tmp = env.next_swizzle_tmp();
+        env.hoist
+            .borrow_mut()
+            .push(format!("let {tmp}: {} = {ls};", shape_wgsl(&lsh)));
+        env.hoist.borrow_mut().extend(rhs_hoist);
+        ls = tmp;
+    } else if !rhs_hoist.is_empty() {
+        env.hoist.borrow_mut().extend(rhs_hoist);
+    }
+    Ok((ls, lsh, rs, rsh))
+}
+
 fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), GenError> {
     use BinOp::*;
     match op {
         BitAnd | BitOr | BitXor => {
-            let (ls, lsh) = texpr(l, env)?;
-            let (rs, rsh) = texpr(r, env)?;
+            let (ls, lsh, rs, rsh) = lower_bin_operands(l, r, env)?;
             let sym = match op {
                 BitAnd => "&",
                 BitOr => "|",
@@ -2190,8 +2271,7 @@ fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), 
             Ok((emit_bitwise_bin(sym, &ls, &rs, &to, false), to))
         }
         ShiftL | ShiftR => {
-            let (ls, lsh) = texpr(l, env)?;
-            let (rs, rsh) = texpr(r, env)?;
+            let (ls, lsh, rs, rsh) = lower_bin_operands(l, r, env)?;
             let sym = match op {
                 ShiftL => "<<",
                 ShiftR => ">>",
@@ -2203,16 +2283,14 @@ fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), 
             Ok((emit_bitwise_bin(sym, &ls, &rs, &to, true), to))
         }
         And | Or => {
-            let (ls, lsh) = texpr(l, env)?;
-            let (rs, rsh) = texpr(r, env)?;
+            let (ls, lsh, rs, rsh) = lower_bin_operands(l, r, env)?;
             let ll = format!("{} != 0.0", scalarize(ls, lsh));
             let rr = format!("{} != 0.0", scalarize(rs, rsh));
             let cond = format!("(({ll}) {} ({rr}))", if op == And { "&&" } else { "||" });
             Ok((bool_num(cond), Shape::S))
         }
         LogicalXor => {
-            let (ls, lsh) = texpr(l, env)?;
-            let (rs, rsh) = texpr(r, env)?;
+            let (ls, lsh, rs, rsh) = lower_bin_operands(l, r, env)?;
             let ll = format!("{} != 0.0", scalarize(ls, lsh));
             let rr = format!("{} != 0.0", scalarize(rs, rsh));
             let cond = format!("(({ll}) != ({rr}))");
@@ -2224,8 +2302,7 @@ fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), 
             Ok((rv, rsh))
         }
         Lt | LtEq | Gt | GtEq | EqEq | NotEq => {
-            let (ls, lsh) = texpr(l, env)?;
-            let (rs, rsh) = texpr(r, env)?;
+            let (ls, lsh, rs, rsh) = lower_bin_operands(l, r, env)?;
             let to = max_shape(lsh.clone(), rsh.clone());
             let ls = coerce(ls, lsh, to.clone());
             let rs = coerce(rs, rsh, to.clone());
@@ -2241,8 +2318,7 @@ fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), 
             Ok((bool_num_shape(format!("{ls} {sym} {rs}"), to.clone()), to))
         }
         Add | Sub | Mul | Div | Mod => {
-            let (ls, lsh) = texpr(l, env)?;
-            let (rs, rsh) = texpr(r, env)?;
+            let (ls, lsh, rs, rsh) = lower_bin_operands(l, r, env)?;
             let sym = match op {
                 Add => "+",
                 Sub => "-",
@@ -2284,6 +2360,27 @@ fn tbinary(op: BinOp, l: &Expr, r: &Expr, env: &Env) -> Result<(String, Shape), 
             let rs = coerce(rs, rsh, to.clone());
             Ok((format!("({ls} {sym} {rs})"), to))
         }
+    }
+}
+
+/// Check whether `e` refers to a writable WGSL storage location (local `var`,
+/// `inout`/`out` pointer parameter, `var<private>` global, or entry I/O) as
+/// opposed to a read-only `var<uniform>` or constant.
+fn is_writable_lvalue(e: &Expr, env: &Env) -> bool {
+    match e {
+        Expr::Var(name) => {
+            env.ptrs.contains(name)
+                || env.locals.contains(name)
+                || env.private_globals.contains(name)
+                || matches!(
+                    name.as_str(),
+                    "gl_FragColor" | "fragColor" | "gl_FragCoord" | "fragCoord"
+                )
+                || env.entry_color.as_deref() == Some(name.as_str())
+                || env.entry_coord.as_deref() == Some(name.as_str())
+        }
+        Expr::Member { base, .. } | Expr::Index { base, .. } => is_writable_lvalue(base, env),
+        _ => false,
     }
 }
 
@@ -2572,25 +2669,32 @@ fn emit_stmt(
             if let Expr::Call { name, args } = e {
                 let (call_str, _) = tcall(name, args, env)?;
                 flush_hoist(env, wgsl, &indent);
-                // Voidness must come from the *resolved overload* (matched
-                // by emitted callee name), not blindly the first registered
-                // signature — `sphere(v2)` vs `sphere(v2, f, out v3, out v3)`
-                // overloads differ in return type.
-                let callee = call_str.split('(').next().unwrap_or("");
-                let is_void = env
-                    .funcs
-                    .get(name)
-                    .and_then(|sigs| {
-                        sigs.iter()
-                            .find(|sig| sig.emit == callee)
-                            .or_else(|| sigs.first())
-                    })
-                    .map(|sig| sig.is_void)
-                    .unwrap_or(false);
-                if is_void {
-                    let _ = writeln!(wgsl, "{indent}{call_str};");
-                } else {
+                if call_str.is_empty() {
+                    // Void call + inout/out writebacks already flushed via hoist.
+                } else if !call_str.contains('(') {
+                    // Non-void call + inout/out writebacks were hoisted into a temp.
                     let _ = writeln!(wgsl, "{indent}_ = {call_str};");
+                } else {
+                    // Voidness must come from the *resolved overload* (matched
+                    // by emitted callee name), not blindly the first registered
+                    // signature — `sphere(v2)` vs `sphere(v2, f, out v3, out v3)`
+                    // overloads differ in return type.
+                    let callee = call_str.split('(').next().unwrap_or("");
+                    let is_void = env
+                        .funcs
+                        .get(name)
+                        .and_then(|sigs| {
+                            sigs.iter()
+                                .find(|sig| sig.emit == callee)
+                                .or_else(|| sigs.first())
+                        })
+                        .map(|sig| sig.is_void)
+                        .unwrap_or(false);
+                    if is_void {
+                        let _ = writeln!(wgsl, "{indent}{call_str};");
+                    } else {
+                        let _ = writeln!(wgsl, "{indent}_ = {call_str};");
+                    }
                 }
                 flush_post_hoist(env, wgsl, &indent);
                 return Ok(());
@@ -3963,6 +4067,81 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         assert!(
             wgsl.contains("3.4028235e38"),
             "oversized literal clamps:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl must naga-validate:\n{wgsl}");
+    }
+
+    #[test]
+    fn inout_swizzle_writes_back_for_void_and_non_void_calls() {
+        let src = r#"
+void rot2(inout vec2 p, float a) {
+    float c = cos(a), s = sin(a);
+    p = mat2(c, -s, s, c) * p;
+}
+float mod1(inout float p, float size) {
+    float halfsize = size * 0.5;
+    float c = floor((p + halfsize) / size);
+    p = mod(p + halfsize, size) - halfsize;
+    return c;
+}
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec3 p = vec3(fragCoord.xy, iTime);
+    rot2(p.xz, iTime);
+    float cell = mod1(p.z, 2.0);
+    fragColor = vec4(p, cell);
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let wgsl = render_wgsl(
+            &program,
+            &GlslConfig {
+                entry_convention: EntryConvention::MainImage,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            wgsl.contains("p.x = ") && wgsl.contains("p.z = "),
+            "inout swizzle p.xz and p.z must write mutated temp back to p:\n{wgsl}"
+        );
+        assert!(validate(&wgsl).is_ok(), "wgsl must naga-validate:\n{wgsl}");
+    }
+
+    #[test]
+    fn inline_compound_assign_preserves_lhs_and_snapshots_rhs() {
+        let src = r#"
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    float f = 0.0, s = 1.0;
+    for (int i = 0; i < 4; i++) {
+        f += sin(fragCoord.x * s) / (s += s);
+    }
+    float g = (s += 1.0) + (s += 2.0);
+    fragColor = vec4(f, g, s, 1.0);
+}
+"#;
+        let program = parse_shader(src).unwrap();
+        let wgsl = render_wgsl(
+            &program,
+            &GlslConfig {
+                entry_convention: EntryConvention::MainImage,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // `sin(fragCoord.x * s)` must be captured in a `let` BEFORE `s += s;`.
+        let sin_pos = wgsl
+            .find("sin((frag_coord.x * s))")
+            .expect("sin lhs missing");
+        let add_pos = wgsl.find("s += s;").expect("s += s missing");
+        assert!(
+            sin_pos < add_pos,
+            "LHS must be evaluated before RHS compound assignment:\n{wgsl}"
+        );
+        // The two inline `(s += 1.0) + (s += 2.0)` assignments must snapshot
+        // into distinct `let` bindings rather than both reading `s` at the end.
+        assert!(
+            wgsl.contains("s += 1.0;") && wgsl.contains("s += 2.0;"),
+            "compound assignments missing:\n{wgsl}"
         );
         assert!(validate(&wgsl).is_ok(), "wgsl must naga-validate:\n{wgsl}");
     }

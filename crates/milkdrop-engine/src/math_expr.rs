@@ -36,23 +36,105 @@ pub fn find_matching_paren(
     None
 }
 
+/// True when the first non-whitespace construct in `s` is a top-level
+/// assignment (`ident = ...`, `ident += ...`, `megabuf(...) = ...`, `a[i] = ...`).
+fn starts_with_assignment(s: &str) -> bool {
+    let trimmed = s.trim_start();
+    let bytes = trimmed.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return false;
+    }
+    let mut i = 1;
+    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+        i += 1;
+    }
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+        i += 1;
+    }
+    if i < bytes.len() && (bytes[i] == b'(' || bytes[i] == b'[') {
+        let close = if bytes[i] == b'(' { b')' } else { b']' };
+        let Some(end) = find_matching_paren(trimmed, i, bytes[i], close) else {
+            return false;
+        };
+        i = end + 1;
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+            i += 1;
+        }
+    }
+    if i >= bytes.len() {
+        return false;
+    }
+    if bytes[i] == b'=' {
+        return i + 1 >= bytes.len() || bytes[i + 1] != b'=';
+    }
+    if matches!(bytes[i], b'+' | b'-' | b'*' | b'/' | b'%')
+        && i + 1 < bytes.len()
+        && bytes[i + 1] == b'='
+    {
+        return i + 2 >= bytes.len() || bytes[i + 2] != b'=';
+    }
+    false
+}
+
 pub fn find_rhs_end(s: &str, start_idx: usize) -> usize {
     let mut level = 0;
     let bytes = s.as_bytes();
+    let mut seen_non_ws = false;
+    let mut last_non_ws: Option<u8> = None;
     for (idx, &b) in bytes.iter().enumerate().skip(start_idx) {
         if b == b'(' || b == b'[' {
             level += 1;
+            seen_non_ws = true;
+            last_non_ws = Some(b);
         } else if b == b')' || b == b']' {
             level -= 1;
             if level < 0 {
                 return idx;
             }
-        } else if level == 0 && (b == b';' || b == b',' || b == b'\n') {
-            // Newlines terminate the RHS exactly like the statement splitter
-            // (`split_top_level_statements`): without this, rewriting joined
-            // multi-line sources glues a megabuf write's RHS onto the
-            // following lines, producing malformed `assign_megabuf` calls.
+            seen_non_ws = true;
+            last_non_ws = Some(b);
+        } else if level == 0 && (b == b';' || b == b',') {
             return idx;
+        } else if level == 0 && b == b'\n' {
+            // Allow multi-line megabuf assignments when the RHS begins on the
+            // next line (e.g. `megabuf(i) = // comment\n expr;`) or wraps after
+            // a binary continuation operator, while still stopping before a
+            // separate statement on the next line.
+            if !seen_non_ws
+                || matches!(
+                    last_non_ws,
+                    Some(
+                        b'+' | b'-' | b'*' | b'/' | b'%' | b'|' | b'&' | b'^' | b'=' | b'?' | b':'
+                    )
+                )
+            {
+                let rest = &s[idx + 1..];
+                let next_non_ws = rest
+                    .as_bytes()
+                    .iter()
+                    .copied()
+                    .find(|c| !c.is_ascii_whitespace());
+                if matches!(next_non_ws, None | Some(b';' | b',' | b')' | b']')) {
+                    return idx;
+                }
+                if !seen_non_ws && starts_with_assignment(rest) {
+                    return idx;
+                }
+                continue;
+            }
+            let rest = &bytes[idx + 1..];
+            if let Some(next_b) = rest.iter().copied().find(|c| !c.is_ascii_whitespace())
+                && matches!(next_b, b'+' | b'*' | b'/' | b'%' | b'|' | b'&' | b'^')
+            {
+                continue;
+            }
+            return idx;
+        } else if !b.is_ascii_whitespace() {
+            seen_non_ws = true;
+            last_non_ws = Some(b);
         }
     }
     s.len()
@@ -113,7 +195,20 @@ pub fn find_base_start(s: &str, bracket_idx: usize) -> usize {
 }
 
 pub fn rewrite_buffer_expressions(eq: &str) -> String {
-    let mut s = eq.to_string();
+    // Strip `//` line comments before rewriting so inline comments after `=`
+    // (e.g. `megabuf(i) = // note\n expr;`) neither swallow the closing `)` of
+    // `assign_megabuf(...)` nor look like an empty RHS on the GPU path.
+    let mut s = if eq.contains("//") {
+        eq.split('\n')
+            .map(|line| match line.find("//") {
+                Some(pos) => &line[..pos],
+                None => line,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        eq.to_string()
+    };
 
     s = RE_HEX
         .replace_all(&s, |caps: &regex::Captures| {
@@ -1421,5 +1516,26 @@ mod tests {
             rewrite_buffer_expressions("megabuf(5) = Q1 * 2.0\ngmegabuf(10) = 99.9"),
             "assign_megabuf(5, Q1 * 2.0)\nassign_gmegabuf(10, 99.9)"
         );
+    }
+
+    #[test]
+    fn megabuf_write_multiline_rhs_with_comment_after_equals() {
+        let src = "loop(ylen,\n  megabuf(i) = // scratch slot\n  dec_med * (gmegabuf(i) +\n  gmegabuf(j));\n  i = i + 1;\n);";
+        let rewritten = rewrite_buffer_expressions(src);
+        assert!(
+            rewritten
+                .contains("assign_megabuf(i, dec_med * (read_gmegabuf(i) +\n  read_gmegabuf(j)))"),
+            "rewritten: {rewritten}"
+        );
+        let (prog, warnings) = nseel2::parse_block_tolerant(&rewritten);
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert_eq!(prog.0.len(), 1);
+    }
+
+    #[test]
+    fn megabuf_write_commented_out_before_next_assignment_still_drops() {
+        let src = "megabuf(5) = // disabled\nx = 1;";
+        let rewritten = rewrite_buffer_expressions(src);
+        assert_eq!(rewritten, "0\nx = 1;");
     }
 }
