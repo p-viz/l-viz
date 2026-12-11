@@ -405,7 +405,7 @@ dependencies = [
 
 [[package]]
 name = "l-viz"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "l-viz-glsl-frontend",
  "l-viz-glsl-to-wgsl",
@@ -426,7 +426,7 @@ dependencies = [
 
 [[package]]
 name = "l-viz-cli"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "anyhow",
  "clap",
@@ -447,7 +447,7 @@ dependencies = [
 
 [[package]]
 name = "l-viz-glsl-frontend"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "insta",
  "thiserror",
@@ -455,7 +455,7 @@ dependencies = [
 
 [[package]]
 name = "l-viz-glsl-to-wgsl"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "l-viz-glsl-frontend",
  "naga",
@@ -464,14 +464,14 @@ dependencies = [
 
 [[package]]
 name = "l-viz-hlsl-frontend"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "l-viz-hlsl-to-wgsl"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "insta",
  "l-viz-hlsl-frontend",
@@ -483,7 +483,7 @@ dependencies = [
 
 [[package]]
 name = "l-viz-isf-frontend"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "l-viz-glsl-frontend",
  "naga",
@@ -494,7 +494,7 @@ dependencies = [
 
 [[package]]
 name = "l-viz-isf-to-wgsl"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "l-viz-glsl-to-wgsl",
  "l-viz-isf-frontend",
@@ -504,7 +504,7 @@ dependencies = [
 
 [[package]]
 name = "l-viz-milk-ir"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "insta",
  "l-viz-milk-parser",
@@ -518,7 +518,7 @@ dependencies = [
 
 [[package]]
 name = "l-viz-milk-parser"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "insta",
  "thiserror",
@@ -526,7 +526,7 @@ dependencies = [
 
 [[package]]
 name = "l-viz-milkdrop-engine"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "bytemuck",
  "evalexpr",
@@ -538,7 +538,7 @@ dependencies = [
 
 [[package]]
 name = "l-viz-nseel2"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "insta",
  "l-viz-milk-parser",
@@ -546,7 +546,7 @@ dependencies = [
 
 [[package]]
 name = "l-viz-nseel2-to-wgsl"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "insta",
  "l-viz-milk-parser",
@@ -556,7 +556,7 @@ dependencies = [
 
 [[package]]
 name = "l-viz-shadertoy-frontend"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "l-viz-glsl-frontend",
  "naga",
@@ -568,7 +568,7 @@ dependencies = [
 
 [[package]]
 name = "l-viz-shadertoy-to-wgsl"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
  "l-viz-glsl-frontend",
  "l-viz-glsl-to-wgsl",

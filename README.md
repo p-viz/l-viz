@@ -1,6 +1,6 @@
 # `l-viz` (lib-viz)
 
-[![Crates.io](https://img.shields.io/badge/crates.io-v0.8.5-orange)](https://crates.io/crates/l-viz)
+[![Crates.io](https://img.shields.io/badge/crates.io-v0.8.6-orange)](https://crates.io/crates/l-viz)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-2024%20%2F%201.98%2B-purple)](Cargo.toml)
 [![Naga](https://img.shields.io/badge/naga-v30%20valid-success)](crates/hlsl-to-wgsl)
@@ -179,7 +179,7 @@ Add `l-viz` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-l-viz = "0.8.5"
+l-viz = "0.8.6"
 ```
 
 ### Transpiling a MilkDrop (`.milk`) Preset

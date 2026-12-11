@@ -166,7 +166,7 @@ pub fn generate_warp_field(per_vertex_prog: &Program, context: &nseel2::Scope, o
             let ts = e_rot.sin();
             let trot_x = tw_x * tc - tw_y * ts;
             let trot_y = tw_x * ts + tw_y * tc;
-            let z = e_zoom.max(0.001);
+            let z = if e_zoom.abs() < 0.001 { 0.001 } else { e_zoom };
             let mut tzoom_x = trot_x / z;
             let mut tzoom_y = trot_y / z;
             if e_sx != 0.0 {
@@ -176,11 +176,44 @@ pub fn generate_warp_field(per_vertex_prog: &Program, context: &nseel2::Scope, o
                 tzoom_y /= e_sy;
             }
             let uv_new_x = tzoom_x + e_cx - e_dx;
-            let uv_new_y = tzoom_y + e_cy + e_dy;
+            let uv_new_y = tzoom_y + e_cy - e_dy;
             let flow_x = x - uv_new_x;
             let flow_y = y - uv_new_y;
             out.push(flow_x as f32);
             out.push(flow_y as f32);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn negative_zoom_mirrors_instead_of_clamping_to_tiny_positive() {
+        let prog = nseel2::parse("zoom = -1.0;").unwrap();
+        let mut ctx = nseel2::Scope::new();
+        ctx.set("cx", 0.5);
+        ctx.set("cy", 0.5);
+        let mut field = Vec::new();
+        generate_warp_field(&prog, &ctx, &mut field);
+        assert_eq!(field.len(), WARP_FIELD_NX * WARP_FIELD_NY * 2);
+        // At corner (x=0, y=0), zoom=-1 mirrors around (0.5, 0.5) to uv_new=(1, 1),
+        // giving flow = (0 - 1, 0 - 1) = (-1, -1) rather than exploding to ~+500.
+        assert!((field[0] - (-1.0)).abs() < 1e-4, "flow_x = {}", field[0]);
+        assert!((field[1] - (-1.0)).abs() < 1e-4, "flow_y = {}", field[1]);
+    }
+
+    #[test]
+    fn positive_dy_scrolls_downward_matching_dx_sign() {
+        let prog = nseel2::parse("dx = 0.05; dy = 0.05;").unwrap();
+        let mut ctx = nseel2::Scope::new();
+        ctx.set("cx", 0.5);
+        ctx.set("cy", 0.5);
+        let mut field = Vec::new();
+        generate_warp_field(&prog, &ctx, &mut field);
+        // With zoom=1, rot=0, uv_new = uv - (dx, dy), so flow = uv - uv_new = (+dx, +dy).
+        assert!((field[0] - 0.05).abs() < 1e-4, "flow_x = {}", field[0]);
+        assert!((field[1] - 0.05).abs() < 1e-4, "flow_y = {}", field[1]);
     }
 }

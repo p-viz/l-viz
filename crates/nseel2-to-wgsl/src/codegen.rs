@@ -2999,13 +2999,13 @@ fn _per_vertex_field_fill() {
             let ts = sin(_pv_nine[8]);
             let trot_x = tw_x * tc - tw_y * ts;
             let trot_y = tw_x * ts + tw_y * tc;
-            let z = max(_pv_nine[7], 0.001);
+            let z = select(_pv_nine[7], 0.001, abs(_pv_nine[7]) < 0.001);
             var tzoom_x = trot_x / z;
             var tzoom_y = trot_y / z;
             if (_pv_nine[4] != 0.0) { tzoom_x /= _pv_nine[4]; }
             if (_pv_nine[5] != 0.0) { tzoom_y /= _pv_nine[5]; }
             let uv_new_x = tzoom_x + _pv_nine[2] - _pv_nine[0];
-            let uv_new_y = tzoom_y + _pv_nine[3] + _pv_nine[1];
+            let uv_new_y = tzoom_y + _pv_nine[3] - _pv_nine[1];
             let fl_x = fxn - uv_new_x;
             let fl_y = fy - uv_new_y;
             warp_field[(j * 32u + i) * 2u] = fl_x;

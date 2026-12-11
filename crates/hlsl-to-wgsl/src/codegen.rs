@@ -2998,14 +2998,15 @@ pub fn render_contract_wgsl(
             let tc = cos(q_vars[40]);
             let ts = sin(q_vars[40]);
             let trot = vec2f((tw.x * tc - tw.y * ts), (tw.x * ts + tw.y * tc));
-            var tzoom = trot / max(q_vars[39], 0.001);
+            let _z = select(q_vars[39], 0.001, abs(q_vars[39]) < 0.001);
+            var tzoom = trot / _z;
             if (q_vars[36] != 0.0) { tzoom.x /= q_vars[36]; }
             if (q_vars[37] != 0.0) { tzoom.y /= q_vars[37]; }
             if (q_vars[38] > 0.0) {
                 tzoom.x += sin((uv.x * 30.0 + uv.y * 25.0)) * 0.002 * q_vars[38];
                 tzoom.y += cos((uv.x * 25.0 + uv.y * 30.0)) * 0.002 * q_vars[38];
             }
-            uv = tzoom + vec2f(q_vars[34], q_vars[35]) - vec2f(q_vars[32], -q_vars[33]);
+            uv = tzoom + vec2f(q_vars[34], q_vars[35]) - vec2f(q_vars[32], q_vars[33]);
         }
     }
 "#,
