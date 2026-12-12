@@ -1,6 +1,6 @@
 # `l-viz` (lib-viz)
 
-[![Crates.io](https://img.shields.io/badge/crates.io-v0.8.6-orange)](https://crates.io/crates/l-viz)
+[![Crates.io](https://img.shields.io/badge/crates.io-v0.9.0--beta.1-orange)](https://crates.io/crates/l-viz)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-2024%20%2F%201.98%2B-purple)](Cargo.toml)
 [![Naga](https://img.shields.io/badge/naga-v30%20valid-success)](crates/hlsl-to-wgsl)
@@ -65,7 +65,7 @@ Downstream applications only need to depend on [`l-viz`](crates/l-viz); all inte
 
 ## The Frozen Render Contract
 
-`l-viz` compiles shaders against a **deterministic, frozen WebGPU render contract** (full specification in [`docs/RENDER-CONTRACT.md`](docs/RENDER-CONTRACT.md)). Any rendering host (`t-viz`, `g-viz`, or custom `wgpu` engines) implementing this contract executes `l-viz` output without per-format special casing.
+`l-viz` compiles shaders against a **deterministic, frozen WebGPU render contract** (full specification in [`docs/RENDER-CONTRACT.md`](docs/RENDER-CONTRACT.md)). Any rendering host (`t-viz`, `g-viz`, or custom `wgpu` engines) implementing this contract executes `l-viz` output without per-format special casing. For preset authors, see [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md) (format support & constraints) and [`docs/SHADER-DEVELOPMENT.md`](docs/SHADER-DEVELOPMENT.md) (authoring native WGSL, ISF, Shadertoy, and MilkDrop presets).
 
 ### 1. MilkDrop Render Graph Pipeline
 
@@ -179,7 +179,7 @@ Add `l-viz` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-l-viz = "0.8.6"
+l-viz = "0.9.0-beta.1"
 ```
 
 ### Transpiling a MilkDrop (`.milk`) Preset
@@ -250,21 +250,30 @@ cargo run -p l-viz-cli -- shadertoy-report shaders/shadertoy/test-shaders
 
 ## Verification & Status
 
-- **MilkDrop:** **9,721 / 9,802 (99.2%)** visually verified working presets in `p-viz-preset-pack/milkdrop`; **47/47 (100%)** CI regression fixtures (`70/70` blocks) and **81/81 (100%)** debugging presets parse and pass Naga validation. Direct HLSL/NS-EEL2 AST → WGSL compilation with GPU compute per-frame, per-vertex warp field, custom waves, custom shapes, builtin waves, and motion vectors.
-- **ISF 2.x:** **363/363 (100%)** full preset pack and **54/54 (100%)** CI regression fixtures parse and pass Naga validation, including full multi-pass ISF 2.0 (`PASSES`, `PASSINDEX`, `FLOAT` buffers, custom `WIDTH`/`HEIGHT`, persistent ping-pong targets, and `sampler2D` helper specialization; see [`docs/ISF-TEST-SHADERS.md`](docs/ISF-TEST-SHADERS.md)).
-- **Shadertoy:** **321/321 (100%)** full preset pack and **24/24 (100%)** CI regression fixtures parse and pass Naga validation, including linear float multipass buffers (`Buffer A..D`), `Common`, cubemaps, volume textures, `iFrame` / `FRAMEINDEX` contract binding, and `sampler2D` helper parameters (see [`docs/SHADERTOY-TEST-SHADERS.md`](docs/SHADERTOY-TEST-SHADERS.md)).
+- **MilkDrop:** **9,713 / 9,713 (100%)** curated presets in `p-viz-preset-pack/milkdrop` and **47/47 (100%)** CI regression fixtures (`70/70` blocks) parse and pass Naga validation (see [`docs/MILKDROP-TEST-SHADERS.md`](docs/MILKDROP-TEST-SHADERS.md)). Direct HLSL/NS-EEL2 AST → WGSL compilation with GPU compute per-frame, per-vertex warp field, custom waves, custom shapes, builtin waves, and motion vectors.
+- **ISF 2.x:** **395 / 395 (100%)** curated presets in `p-viz-preset-pack/isf` and **54/54 (100%)** CI regression fixtures parse and pass Naga validation, including full multi-pass ISF 2.0 (`PASSES`, `PASSINDEX`, `FLOAT` buffers, custom `WIDTH`/`HEIGHT`, persistent ping-pong targets, and `sampler2D` helper specialization; see [`docs/ISF-TEST-SHADERS.md`](docs/ISF-TEST-SHADERS.md)).
+- **Shadertoy:** **351 / 351 (100%)** curated presets in `p-viz-preset-pack/shadertoy` and **24/24 (100%)** CI regression fixtures parse and pass Naga validation, including linear float multipass buffers (`Buffer A..D`), `Common`, cubemaps, volume textures, `iFrame` / `FRAMEINDEX` contract binding, and `sampler2D` helper parameters (see [`docs/SHADERTOY-TEST-SHADERS.md`](docs/SHADERTOY-TEST-SHADERS.md)).
+- **Total Verified Pack:** **10,459 / 10,459 (100%)** across [p-viz-preset-pack](https://github.com/p-viz/p-viz-preset-pack).
 - **Zero GLSL Intermediary:** Direct AST → WGSL lowering validated via Naga `v30`.
 
 ---
 
 ## Acknowledgments & References
 
-Development of `l-viz` referenced the following open-source projects for MilkDrop, NS-EEL2, and HLSL semantics and visual parity (see [`docs/REFERENCES.md`](docs/REFERENCES.md)):
+Development of `l-viz` referenced the following open-source projects for MilkDrop, NS-EEL2, and HLSL semantics and visual parity:
 
 - [**projectM**](https://github.com/projectM-visualizer/projectm) — MilkDrop rendering semantics, blur/aspect conventions, and test fixtures.
 - [**projectm-eval**](https://github.com/projectM-visualizer/projectm-eval) — NS-EEL2 math evaluation and control-flow parity reference.
 - [**Unknown Worlds `hlslparser`**](https://github.com/unknownworlds/hlslparser) (and [projectM's vendored fork](https://github.com/projectM-visualizer/projectm/tree/master/vendor/hlslparser)) — HLSL shader grammar and MilkDrop intrinsic reference.
 - [**MilkDrop3**](https://github.com/milkdrop2077/MilkDrop3) — Preset behavior and visual parity reference.
+
+---
+
+## Support
+
+If you enjoy the **p-viz** ecosystem and would like to support ongoing development:
+
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/W8X72CBCCI)
 
 ---
 
@@ -274,4 +283,4 @@ This project is licensed under the [MIT License](LICENSE).
 
 **Third-party test fixtures and presets (repository only, excluded from published crates):**
 - MilkDrop regression fixtures `000`–`261` and `300` in [`shaders/milkdrop/test-shaders/`](shaders/milkdrop/test-shaders) are adapted from [projectM](https://github.com/projectM-visualizer/projectm)'s test suite (LGPL-2.1) and are used solely as repository regression fixtures; they are not included in published `crates.io` packages. All remaining fixtures in `shaders/milkdrop/test-shaders/` and all fixtures in `shaders/isf/test-shaders/` and `shaders/shadertoy/test-shaders/` are original to this project.
-- Community shader presets under `shaders/*/debugging/` are provided unmodified by their original authors for regression debugging and remain subject to their original license terms.
+- Temporary triage presets placed under `shaders/*/debugging/` during development remain unmodified from their original authors and are excluded from published crates.

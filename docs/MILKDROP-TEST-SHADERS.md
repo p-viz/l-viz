@@ -1,4 +1,4 @@
-# Test Shader Suite & Validation Plan — l-viz
+# MilkDrop Test Shader Suite & Validation Plan — l-viz
 
 Every `.milk` file below is enforced by the **permanent CI regression gate**
 (`crates/l-viz/tests/regression.rs`): each preset must parse, and every
@@ -62,7 +62,7 @@ cargo run -p l-viz-cli -- report shaders/milkdrop/test-shaders --json report.jso
 ### Category 8: Beat Detection
 | File | What It Tests | Status |
 |------|---------------|--------|
-| `300-beatdetect-bassmidtreb.milk` | Bass/mid/treble beat detection in `per_point` wave equations
+| `300-beatdetect-bassmidtreb.milk` | Bass/mid/treble beat detection in `per_point` wave equations | `WGSL emit + naga PASS` |
 
 ### Category 9: Corpus-mined Regressions (full-shader-suite triage)
 | File | What It Tests | Status |
@@ -72,7 +72,7 @@ cargo run -p l-viz-cli -- report shaders/milkdrop/test-shaders --json report.jso
 | `322-composite-getpixel-preproc.milk` | Composite body with `#if defined(...)/#else`, `GetPixel` + `tex2D` sampling | `WGSL emit + naga PASS` |
 | `323-nseel-loop-megabuf.milk` | NS-EEL2 `loop (count, ...)` statement and `megabuf`/`gmegabuf` read+write (stubbed) | `WGSL emit + naga PASS` |
 
-These mine the largest failure classes found across the 9,802-preset corpus (see `PRD.md` §28): `rand()` in equations, HLSL `#if/#else/#endif` preprocessing, and the pre-`shader_body` declaration preamble.
+These mine the largest failure classes found across the full MilkDrop preset corpus: `rand()` in equations, HLSL `#if/#else/#endif` preprocessing, and the pre-`shader_body` declaration preamble.
 
 ### Attribution
 

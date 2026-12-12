@@ -6,7 +6,7 @@ Every `.fs` file below is enforced by the **permanent CI regression gate**
 an AST, lower to WGSL, and the emitted module must pass naga validation. The
 suite mirrors the MilkDrop `shaders/milkdrop/test-shaders/` layout and growth
 strategy: minimal primitives first, then features built on them, then
-corpus-mined regressions (see `docs/TEST-SHADERS.md` for the MilkDrop
+corpus-mined regressions (see `docs/MILKDROP-TEST-SHADERS.md` for the MilkDrop
 counterpart).
 
 Batch validation across a corpus:

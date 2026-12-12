@@ -33,7 +33,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Test workspace (includes the 43-fixture regression gate)
+      - name: Test workspace (includes curated MilkDrop, ISF & Shadertoy regression gates)
         run: cargo test --workspace
 
       # Smoke-test the CLI gates directly against the curated per-format
@@ -44,3 +44,9 @@ jobs:
           cargo run -q -p l-viz-cli -- report shaders/milkdrop/test-shaders
           cargo run -q -p l-viz-cli -- isf-report shaders/isf/test-shaders
           cargo run -q -p l-viz-cli -- shadertoy-report shaders/shadertoy/test-shaders
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@cargo-audit
+
+      - name: cargo audit
+        run: cargo audit
